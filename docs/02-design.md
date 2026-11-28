@@ -8,7 +8,7 @@ Status: draft for review, 2026-11-28. Crate versions are the latest stable on th
             browser (behind Cloudflare Access)
                    │ HTTPS, through the Cloudflare Tunnel
 ┌──────────────────▼───────────────────────────┐
-│ halite-server (control plane) — one Rust binary  │
+│ halite-cicd (control plane) — one Rust binary  │
 │  • web: axum + Maud + htmx (port A, local)   │
 │  • agent listener: TLS 1.3 + mTLS (port B)   │
 │  • SQLite: users, projects, jobs, audit      │
@@ -34,21 +34,21 @@ Principles:
 ## 2.2 Repository layout (Cargo workspace)
 
 ```
-halite/
+halite-cicd/                 (repository; shared crates come from halite-common)
   Cargo.toml                 workspace
   crates/
-    halite-proto/                messages, framing, version parsing (no I/O) — shared, fuzzed
-    halite-agent/                agent binary
-    halite-server/               control plane binary
-  assets/                    css, htmx, hl-fill.js (embedded into halite-server at build time)
+    halite-cicd-proto/       messages, framing, version parsing (no I/O) — shared, fuzzed
+    halite-agent/            agent binary
+    halite-cicd/             control plane binary (uses halite-ui, halite-auth, halite-audit, halite-core from halite-common)
+  assets/                    css, htmx, hl-fill.js (embedded into halite-cicd at build time)
   migrations/                SQLite migrations
-  fuzz/                      cargo-fuzz targets for halite-proto
+  fuzz/                      cargo-fuzz targets for halite-cicd-proto
   bench/                     footprint harness (from prototypes/), run in CI
   docs/
   prototypes/                the C/Rust/Go comparison (kept for reference)
 ```
 
-## 2.3 Protocol (halite-proto)
+## 2.3 Protocol (halite-cicd-proto)
 
 - Transport: TLS 1.3 only, mutual authentication, over TCP. One long-lived connection per agent.
 - Framing: 4-byte big-endian length (1..=65,536) + payload. Larger or zero-length frames close the connection (as in the prototypes).
@@ -106,7 +106,7 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 - **Enrolment:** the agent generates its key pair locally (P-256), sends a CSR with the one-time token, receives its certificate; the private key never leaves the host. Certificates last 90 days and renew automatically at two-thirds of their life.
 - **Packaging:** static musl binary + systemd unit (hardening in the security model).
 
-## 2.5 Control plane (halite-server)
+## 2.5 Control plane (halite-cicd)
 
 - **Stack:** axum 0.8, tokio, tower-http (compression, timeouts, security headers), Maud 0.27 for HTML, sqlx 0.9 with SQLite (compile-time-checked queries, offline mode in CI), tower-sessions with a SQLite store, argon2 (Argon2id), totp-rs, rcgen for the internal CA, oci-client for the registry, tracing for logs.
 - **Two listeners:**
@@ -120,7 +120,7 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 
 ## 2.6 Frontend (axum + Maud + htmx)
 
-- **Components** are Rust functions returning `Markup` with typed props (`fn deploy_row(d: &Deployment) -> Markup`), in `halite-server/src/ui/`. A small in-house set: layout, nav, button, badge, table, dialog, form fields, toast, skeleton, log viewer.
+- **Components** are Rust functions returning `Markup` with typed props (`fn deploy_row(d: &Deployment) -> Markup`), in `halite-cicd/src/ui/`. A small in-house set: layout, nav, button, badge, table, dialog, form fields, toast, skeleton, log viewer.
 - **Navigation without reloads:** `hx-boost="true"` on the body. An `HxRequest` extractor tells handlers whether to return the whole page or only `#content`; `HX-Push-Url`/title handled centrally. The `preload` extension fetches on hover.
 - **Streamed holes (PPR-style):** a `suspense(id, skeleton, future)` helper.
   - Full page load: the response streams the pre-rendered shell first (rendered once at startup and kept as bytes), then each hole's HTML as its future completes, in any order, wrapped in `<hl-fill for="id">`. A ≈ 20-line custom element (`assets/hl-fill.js`) moves it into place. No inline scripts.
@@ -132,6 +132,6 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 
 ## 2.7 Deployment of the system itself
 
-- halite-server runs on the Forgejo VPS as its own system user, data in `/var/lib/halite-server` (0700), as a systemd service with the hardening from the security model; separated from the CI runners (D4).
+- halite-cicd runs on the Forgejo VPS as its own system user, data in `/var/lib/halite-cicd` (0700), as a systemd service with the hardening from the security model; separated from the CI runners (D4).
 - halite-agent runs on each application VPS as its own system user.
 - Releases of Halite itself: tagged binaries built in CI (x86-64 and arm64, musl). The agent can't update itself in v0.1.

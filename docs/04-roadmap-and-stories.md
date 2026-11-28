@@ -6,7 +6,7 @@ Status: draft for review, 2026-11-28. Story IDs follow `E<epic>-S<story>`; branc
 
 | Epic | Goal | Done when |
 |---|---|---|
-| **E1 Foundations** | workspace, CI, protocol crate | CI green with fmt/clippy/tests/deny/audit/fuzz; `halite-proto` complete and fuzzed |
+| **E1 Foundations** | workspace, CI, protocol crate | CI green with fmt/clippy/tests/deny/audit/fuzz; `halite-cicd-proto` complete and fuzzed |
 | **E2 Agent** | an agent that deploys and rolls back a compose project, remotely and by hand | Virtual Clubroom deploys and rolls back on a test stack via `halite-agent` CLI and via a test control plane |
 | **E3 Control plane core** | server skeleton, agent hub, CA and enrolment, accounts, audit | agent enrols and stays connected; admin signs in with TOTP; audit records it all |
 | **E4 Dashboard** | the web interface | deploy/rollback from the browser with live logs; history; PPR-style streamed pages |
@@ -18,7 +18,7 @@ Dependency outside this repo: Virtual Clubroom needs versioned images in a regis
 ## 4.2 Stories
 
 ### E1 Foundations
-- **E1-S1 Workspace and CI** — Cargo workspace with the three crates; `rust-toolchain.toml` pinned; CI (GitHub Actions now, Forgejo Actions later) running `cargo fmt --check`, `clippy -D warnings`, tests, `cargo deny`, `cargo audit`; `#![forbid(unsafe_code)]`; licence file; README.
+- **E1-S1 Workspace and CI** — create `halite-common` (shared crates halite-core and halite-ui as skeletons, tagged `v0.1.0`) and this repo's Cargo workspace with its three crates depending on it by git tag; `rust-toolchain.toml` pinned; CI (GitHub Actions now, Forgejo Actions later) running `cargo fmt --check`, `clippy -D warnings`, tests, `cargo deny`, `cargo audit`; `#![forbid(unsafe_code)]`; licence file; README.
   *Acceptance:* a pull request with a clippy warning or a vulnerable dependency fails CI.
 - **E1-S2 Protocol crate** — frame codec (limits as in the prototypes), message enums with serde, version grammar, protocol versioning; property tests (round-trip) and cargo-fuzz targets for the frame decoder, message decoding and version parser.
   *Acceptance:* every malformed input from the prototype suite is rejected; fuzzers run 10 minutes without a finding; 100 % of message variants round-trip.
@@ -40,7 +40,7 @@ Dependency outside this repo: Virtual Clubroom needs versioned images in a regis
 - **E3-S1 Server skeleton** — axum app, config, SQLite + migrations (sqlx offline), embedded assets, `/healthz`, structured logging, security headers.
 - **E3-S2 Internal CA and agent listener** — CA creation on first run (rcgen), mutual-TLS listener, agent hub, enrolment endpoint with one-time tokens, revocation.
 - **E3-S3 Jobs** — job table and state machine, one-active-job-per-project rule, `lost` handling on reconnect.
-- **E3-S4 Accounts** — admin bootstrap CLI, Argon2id passwords, mandatory TOTP enrolment, sessions (tower-sessions + SQLite), CSRF, roles, rate limiting.
+- **E3-S4 Accounts** — admin bootstrap CLI, Argon2id passwords, mandatory TOTP enrolment, sessions (tower-sessions + SQLite), CSRF, roles, rate limiting. Built as the `halite-auth` crate in halite-common, because Halite ID (phase 2) will reuse the same account code and add OpenID Connect on top; when ID ships, halite-cicd switches to signing in through it and keeps one local admin account for break-glass access.
 - **E3-S5 Audit log** — insert-only table with triggers, recording from all of the above.
 
 ### E4 Dashboard
