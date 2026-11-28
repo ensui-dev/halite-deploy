@@ -355,3 +355,37 @@ async fn logins_matching_no_account_are_never_written_to_the_audit_log() {
             .all(|e| !e.actor.contains("secret") && !e.detail.as_deref().unwrap_or("").contains("secret"))
     );
 }
+
+#[tokio::test]
+async fn failures_from_one_address_do_not_lock_the_owner_out_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = halite_cicd::db::open(&dir.path().join("data")).await.unwrap();
+    let state = AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), ORIGIN, Some("x-client"));
+    let app = router(state);
+    accounts::add(&pool, "mario-f", Role::Admin).await.unwrap();
+    let attempt = |from: &'static str, password: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::post("/login")
+                .header(header::ORIGIN, ORIGIN)
+                .header("x-client", from)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("login=mario-f&password={password}")))
+                .unwrap();
+            app.oneshot(req).await.unwrap().status()
+        }
+    };
+    for _ in 0..5 {
+        attempt("203.0.113.66", "wrong").await;
+    }
+    assert_eq!(
+        attempt("203.0.113.66", "wrong").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the attacking address is locked out"
+    );
+    assert_eq!(
+        attempt("198.51.100.7", "wrong").await,
+        StatusCode::UNAUTHORIZED,
+        "the owner elsewhere is not"
+    );
+}

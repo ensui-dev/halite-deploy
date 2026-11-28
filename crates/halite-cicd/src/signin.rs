@@ -32,7 +32,7 @@ use crate::web::{AppState, html_response, page};
 /// Lockouts for sign-in: one limiter for logins, one for client addresses.
 #[derive(Debug, Default)]
 pub struct Limits {
-    /// Keyed by login.
+    /// Keyed by login and client address (see `login_key`).
     pub logins: Limiter,
     /// Keyed by client address.
     pub addresses: Limiter,
@@ -202,10 +202,20 @@ async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
     html_response(StatusCode::OK, login_form(None, ""))
 }
 
+/// The lockout key for a login: per login *and* client address, so failures from one
+/// place can't lock the account's owner out everywhere else. Without a known address,
+/// the login alone.
+fn login_key(login: &str, address: Option<&str>) -> String {
+    match address {
+        Some(a) => format!("{login}\u{1f}{a}"),
+        None => login.to_owned(),
+    }
+}
+
 fn locked(limits: &SharedLimits, login: &str, address: Option<&str>) -> Option<std::time::Duration> {
     let l = limits.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    let by_login = l.logins.check(login, now).err();
+    let by_login = l.logins.check(&login_key(login, address), now).err();
     let by_address = address.and_then(|a| l.addresses.check(a, now).err());
     by_login.max(by_address)
 }
@@ -213,7 +223,7 @@ fn locked(limits: &SharedLimits, login: &str, address: Option<&str>) -> Option<s
 fn failed(limits: &SharedLimits, login: &str, address: Option<&str>) {
     let mut l = limits.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    l.logins.failure(login, now);
+    l.logins.failure(&login_key(login, address), now);
     if let Some(a) = address {
         l.addresses.failure(a, now);
     }
