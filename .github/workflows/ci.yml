@@ -91,9 +91,12 @@ jobs:
           # 30 s per target on pull requests and pushes, 10 min on the weekly run (keeps Actions minutes low on a private repo).
           SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '600' || '30' }}
         run: |
+          # cargo-fuzz defaults to the target it was itself built for; the prebuilt binary is musl,
+          # which this toolchain has no standard library for. Build for the toolchain's own host.
+          host=$(rustc +nightly-2026-11-20 -vV | sed -n 's/^host: //p')
           for target in $(cargo +nightly-2026-11-20 fuzz list); do
             echo "::group::$target"
-            cargo +nightly-2026-11-20 fuzz run -O "$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=1024 -max_len=8192
+            cargo +nightly-2026-11-20 fuzz run -O --target "$host" "$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=1024 -max_len=8192
             echo "::endgroup::"
           done
       - name: Keep crashing inputs
