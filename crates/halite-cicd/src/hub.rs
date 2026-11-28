@@ -1,0 +1,515 @@
+//! The agent listener and hub: accepts agents over mutual TLS, enrols new ones, keeps
+//! track of connected ones, and keeps their connections healthy.
+//!
+//! - TLS 1.3 only, with this control plane's server certificate. A client certificate is
+//!   optional at the TLS level so new agents can enrol, but a connection without one may
+//!   only send `enrol`; anything else is refused.
+//! - With a certificate, the agent must be the current, unrevoked holder of it (checked
+//!   by fingerprint), say `hello` with a compatible protocol, and gets `welcome`.
+//! - The hub pings every [`HubTiming::ping`] (agents drop a connection after 60 s of
+//!   silence), drops agents silent for [`HubTiming::silence`], and re-checks every
+//!   [`HubTiming::recheck`] that the agent is still the holder (revoked or enrolled
+//!   again elsewhere means disconnected). A newer connection from the same agent
+//!   replaces an older one.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use halite_cicd_proto::{
+    AgentMessage, FrameDecoder, LogLine, PROTOCOL_VERSION, Pem, ProjectName, ServerMessage, decode, encode,
+    is_compatible,
+};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::WebPkiClientVerifier;
+use sqlx::SqlitePool;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, info, warn};
+
+use crate::agents::{self, AgentRow};
+use crate::ca::{Ca, sha256_hex};
+
+/// Timings of agent connections. Defaults are for production; tests shorten them.
+#[derive(Debug, Clone)]
+pub struct HubTiming {
+    /// Limit for the TLS handshake.
+    pub handshake: Duration,
+    /// Limit for the first message (hello or enrol).
+    pub first_message: Duration,
+    /// How often the hub pings each agent (agents give up after 60 s of silence).
+    pub ping: Duration,
+    /// Silence after which the hub drops an agent (agents heartbeat every 15 s).
+    pub silence: Duration,
+    /// How often a connected agent is re-checked against the registry.
+    pub recheck: Duration,
+    /// How often `last_seen_at` is written while connected.
+    pub seen_every: Duration,
+}
+
+impl Default for HubTiming {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(10),
+            first_message: Duration::from_secs(10),
+            ping: Duration::from_secs(20),
+            silence: Duration::from_mins(1),
+            recheck: Duration::from_secs(10),
+            seen_every: Duration::from_mins(1),
+        }
+    }
+}
+
+/// Most agent connections open at once (including ones still handshaking).
+pub const MAX_CONNECTIONS: usize = 256;
+const READ_BUF: usize = 16 * 1024;
+
+/// What the hub knows about a connected agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connected {
+    /// The agent's ID in the registry.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// Where it connected from.
+    pub address: SocketAddr,
+    /// The agent version it reported.
+    pub version: String,
+    /// The projects it reported.
+    pub projects: Vec<ProjectName>,
+}
+
+struct Session {
+    serial: u64,
+    info: Connected,
+    commands: mpsc::Sender<ServerMessage>,
+    kick: watch::Sender<Option<String>>,
+}
+
+/// The hub shared by every agent connection.
+pub struct Hub {
+    pool: SqlitePool,
+    ca: Arc<Ca>,
+    timing: HubTiming,
+    sessions: Mutex<HashMap<i64, Session>>,
+    serials: AtomicU64,
+    slots: Arc<Semaphore>,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub").field("connected", &self.connected().len()).finish_non_exhaustive()
+    }
+}
+
+/// The listener couldn't be set up.
+#[derive(Debug, thiserror::Error)]
+pub enum HubError {
+    /// The CA's server certificate or key couldn't be used.
+    #[error("agent listener TLS setup failed: {0}")]
+    Tls(String),
+}
+
+/// Why a session ended (logged).
+enum End {
+    Closed(String),
+    Refused(String),
+}
+
+impl Hub {
+    /// A hub using `pool` for the registry and `ca` for enrolment and renewal.
+    #[must_use]
+    pub fn new(pool: SqlitePool, ca: Arc<Ca>, timing: HubTiming) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            ca,
+            timing,
+            sessions: Mutex::new(HashMap::new()),
+            serials: AtomicU64::new(0),
+            slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        })
+    }
+
+    /// The TLS acceptor for the agent listener: TLS 1.3, this CA's server certificate,
+    /// client certificates from this CA verified when presented (optional, for enrolment).
+    ///
+    /// # Errors
+    /// [`HubError::Tls`] if the certificate, key or CA can't be used.
+    pub fn acceptor(&self) -> Result<TlsAcceptor, HubError> {
+        let tls = |e: &dyn std::fmt::Display| HubError::Tls(e.to_string());
+        let chain: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(self.ca.server_chain_pem.as_bytes())
+                .collect::<Result<_, _>>()
+                .map_err(|e| tls(&e))?;
+        let key = PrivateKeyDer::from_pem_slice(self.ca.server_key_pem.as_bytes()).map_err(|e| tls(&e))?;
+        let mut roots = rustls::RootCertStore::empty();
+        for ca in CertificateDer::pem_slice_iter(self.ca.cert_pem.as_bytes()) {
+            roots.add(ca.map_err(|e| tls(&e))?).map_err(|e| tls(&e))?;
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .allow_unauthenticated()
+            .build()
+            .map_err(|e| tls(&e))?;
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| tls(&e))?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(chain, key)
+            .map_err(|e| tls(&e))?;
+        Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+
+    /// The agents connected now.
+    #[must_use]
+    pub fn connected(&self) -> Vec<Connected> {
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<Connected> = sessions.values().map(|s| s.info.clone()).collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all
+    }
+
+    /// Sends a message to a connected agent. Returns false if it isn't connected.
+    pub async fn send(&self, agent_id: i64, message: ServerMessage) -> bool {
+        let tx = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&agent_id)
+            .map(|s| s.commands.clone());
+        match tx {
+            Some(tx) => tx.send(message).await.is_ok(),
+            None => false,
+        }
+    }
+
+    /// Accepts agent connections until `shutdown` turns true.
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        acceptor: TlsAcceptor,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        loop {
+            let (tcp, address) = tokio::select! {
+                _ = shutdown.changed() => break,
+                accepted = listener.accept() => match accepted {
+                    Ok(a) => a,
+                    Err(e) => {
+                        warn!("agent listener: accept failed: {e}");
+                        continue;
+                    }
+                },
+            };
+            let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+                warn!("agent listener: {address} refused, {MAX_CONNECTIONS} connections already open");
+                continue;
+            };
+            let (hub, acceptor, shutdown) = (self.clone(), acceptor.clone(), shutdown.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                hub.connection(tcp, address, &acceptor, shutdown).await;
+            });
+        }
+        let kicks: Vec<_> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|s| s.kick.clone())
+            .collect();
+        for k in kicks {
+            let _ = k.send(Some("the control plane is stopping".into()));
+        }
+    }
+
+    async fn connection(
+        &self,
+        tcp: TcpStream,
+        address: SocketAddr,
+        acceptor: &TlsAcceptor,
+        shutdown: watch::Receiver<bool>,
+    ) {
+        let _ = tcp.set_nodelay(true);
+        let tls = match timeout(self.timing.handshake, acceptor.accept(tcp)).await {
+            Ok(Ok(tls)) => tls,
+            Ok(Err(e)) => return debug!("agent listener: {address}: TLS handshake failed: {e}"),
+            Err(_) => return debug!("agent listener: {address}: TLS handshake timed out"),
+        };
+        let fingerprint =
+            tls.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| sha256_hex(c.as_ref()));
+        let (mut rd, mut wr) = tokio::io::split(tls);
+        let mut decoder = FrameDecoder::new();
+        let mut buf = vec![0u8; READ_BUF];
+        let first = match timeout(self.timing.first_message, next(&mut rd, &mut decoder, &mut buf)).await {
+            Ok(Ok(m)) => m,
+            Ok(Err(e)) => return debug!("agent listener: {address}: {e}"),
+            Err(_) => return debug!("agent listener: {address}: no first message"),
+        };
+        let end = match fingerprint {
+            None => self.enrolment(first, address, &mut wr).await,
+            Some(fingerprint) => {
+                self.session(
+                    first,
+                    fingerprint,
+                    address,
+                    (&mut rd, &mut wr),
+                    (&mut decoder, &mut buf),
+                    shutdown,
+                )
+                .await
+            }
+        };
+        match end {
+            End::Closed(why) => info!("agent connection from {address} ended: {why}"),
+            End::Refused(why) => {
+                info!("agent connection from {address} refused: {why}");
+                let _ = send(&mut wr, &ServerMessage::Refused { reason: LogLine::truncate(&why) }).await;
+            }
+        }
+        let _ = timeout(Duration::from_secs(2), wr.shutdown()).await;
+    }
+
+    /// A connection without a certificate: only `enrol` is allowed.
+    async fn enrolment<W: AsyncWrite + Unpin>(
+        &self,
+        first: AgentMessage,
+        address: SocketAddr,
+        wr: &mut W,
+    ) -> End {
+        let AgentMessage::Enrol { token, csr, agent_version } = first else {
+            return End::Refused(
+                "this connection has no client certificate: only enrolment is allowed".into(),
+            );
+        };
+        match agents::enrol(&self.pool, &self.ca, &token, csr.as_str(), &address.to_string()).await {
+            Ok((name, issued)) => {
+                let (Ok(certificate), Ok(ca), Ok(label)) =
+                    (issued.pem.parse::<Pem>(), self.ca.cert_pem.parse::<Pem>(), name.parse())
+                else {
+                    return End::Closed("issued certificate couldn't be sent".into());
+                };
+                info!("agent {name} enrolled from {address} (agent {agent_version})");
+                let _ = send(wr, &ServerMessage::Enrolled { name: label, certificate, ca }).await;
+                End::Closed(format!("enrolled {name}"))
+            }
+            Err(e) => End::Refused(e.to_string()),
+        }
+    }
+
+    /// A connection with a certificate: hello, welcome, then the session.
+    async fn session<R, W>(
+        &self,
+        first: AgentMessage,
+        fingerprint: String,
+        address: SocketAddr,
+        (rd, wr): (&mut R, &mut W),
+        (decoder, buf): (&mut FrameDecoder, &mut Vec<u8>),
+        mut shutdown: watch::Receiver<bool>,
+    ) -> End
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let Ok(Some(agent)) = agents::authenticate(&self.pool, &fingerprint).await else {
+            return End::Refused(
+                "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
+            );
+        };
+        let AgentMessage::Hello { agent_version, protocol, projects } = first else {
+            return End::Refused("expected hello".into());
+        };
+        if !is_compatible(protocol) {
+            return End::Refused(format!(
+                "protocol {protocol} isn't supported; this control plane speaks {PROTOCOL_VERSION}"
+            ));
+        }
+        let version = agent_version.to_string();
+        if let Err(e) =
+            agents::connected(&self.pool, agent.id, &address.to_string(), &version, &projects).await
+        {
+            warn!("cannot record agent {}: {e}", agent.name);
+        }
+        let (commands, mut queued) = mpsc::channel(64);
+        let (kick, mut kicked) = watch::channel(None);
+        let serial = self.register(&agent, address, version, projects, commands, kick);
+        if send(wr, &ServerMessage::Welcome { protocol: PROTOCOL_VERSION }).await.is_err() {
+            self.unregister(agent.id, serial);
+            return End::Closed("couldn't send welcome".into());
+        }
+        info!("agent {} connected from {address}", agent.name);
+        let end = self
+            .run(&agent, fingerprint, (rd, wr), (decoder, buf), &mut queued, &mut kicked, &mut shutdown)
+            .await;
+        self.unregister(agent.id, serial);
+        let _ = agents::seen(&self.pool, agent.id).await;
+        end
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run<R, W>(
+        &self,
+        agent: &AgentRow,
+        mut fingerprint: String,
+        (rd, wr): (&mut R, &mut W),
+        (decoder, buf): (&mut FrameDecoder, &mut Vec<u8>),
+        queued: &mut mpsc::Receiver<ServerMessage>,
+        kicked: &mut watch::Receiver<Option<String>>,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> End
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let mut ping = interval(self.timing.ping);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        ping.tick().await;
+        let mut recheck = interval(self.timing.recheck);
+        recheck.tick().await;
+        let (mut last_heard, mut last_seen) = (Instant::now(), Instant::now());
+        loop {
+            let outgoing = tokio::select! {
+                _ = shutdown.changed() => return End::Closed("the control plane is stopping".into()),
+                _ = kicked.changed() => {
+                    let why = kicked.borrow().clone().unwrap_or_else(|| "disconnected".into());
+                    return End::Refused(why);
+                }
+                _ = ping.tick() => Some(ServerMessage::Ping {}),
+                Some(command) = queued.recv() => Some(command),
+                _ = recheck.tick() => {
+                    match agents::authenticate(&self.pool, &fingerprint).await {
+                        Ok(Some(a)) if a.id == agent.id => None,
+                        Ok(_) => return End::Refused("this agent was revoked or enrolled again".into()),
+                        Err(e) => {
+                            warn!("cannot re-check agent {}: {e}", agent.name);
+                            None
+                        }
+                    }
+                }
+                m = next(rd, decoder, buf) => {
+                    let message = match m {
+                        Ok(m) => m,
+                        Err(e) => return End::Closed(e),
+                    };
+                    last_heard = Instant::now();
+                    if last_seen.elapsed() >= self.timing.seen_every {
+                        last_seen = Instant::now();
+                        let _ = agents::seen(&self.pool, agent.id).await;
+                    }
+                    match self.handle(agent, message, &mut fingerprint).await {
+                        Ok(reply) => reply,
+                        Err(end) => return end,
+                    }
+                }
+                () = sleep_until(last_heard + self.timing.silence) => {
+                    return End::Closed(format!("nothing heard for {} s", self.timing.silence.as_secs()));
+                }
+            };
+            if let Some(m) = outgoing
+                && let Err(e) = send(wr, &m).await
+            {
+                return End::Closed(format!("cannot send: {e}"));
+            }
+        }
+    }
+
+    /// The hub's answer to a message from a connected agent, if any.
+    async fn handle(
+        &self,
+        agent: &AgentRow,
+        message: AgentMessage,
+        fingerprint: &mut String,
+    ) -> Result<Option<ServerMessage>, End> {
+        match message {
+            AgentMessage::Heartbeat { .. } | AgentMessage::Pong {} => Ok(None),
+            AgentMessage::Renew { csr } => {
+                match agents::renew(&self.pool, &self.ca, agent, csr.as_str()).await {
+                    Ok(issued) => {
+                        info!("agent {} renewed its certificate", agent.name);
+                        fingerprint.clone_from(&issued.fingerprint);
+                        match issued.pem.parse::<Pem>() {
+                            Ok(certificate) => Ok(Some(ServerMessage::Renewed { certificate })),
+                            Err(_) => Ok(None),
+                        }
+                    }
+                    Err(agents::EnrolError::Invalid) => Err(End::Refused("this agent was revoked".into())),
+                    Err(e) => {
+                        warn!("agent {}: renewal refused: {e}", agent.name);
+                        Ok(None)
+                    }
+                }
+            }
+            // Jobs arrive with story E3-S3; until then their messages are only logged.
+            m @ (AgentMessage::JobLog { .. }
+            | AgentMessage::JobResult { .. }
+            | AgentMessage::StatusReport { .. }
+            | AgentMessage::StatusError { .. }) => {
+                debug!("agent {}: {m:?}", agent.name);
+                Ok(None)
+            }
+            AgentMessage::Hello { .. } | AgentMessage::Enrol { .. } => {
+                Err(End::Refused("unexpected hello or enrol in an established session".into()))
+            }
+        }
+    }
+
+    fn register(
+        &self,
+        agent: &AgentRow,
+        address: SocketAddr,
+        version: String,
+        projects: Vec<ProjectName>,
+        commands: mpsc::Sender<ServerMessage>,
+        kick: watch::Sender<Option<String>>,
+    ) -> u64 {
+        let serial = self.serials.fetch_add(1, Ordering::Relaxed);
+        let info = Connected { id: agent.id, name: agent.name.clone(), address, version, projects };
+        let previous = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(agent.id, Session { serial, info, commands, kick });
+        if let Some(old) = previous {
+            let _ = old.kick.send(Some("replaced by a newer connection from the same agent".into()));
+        }
+        serial
+    }
+
+    fn unregister(&self, agent_id: i64, serial: u64) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if sessions.get(&agent_id).is_some_and(|s| s.serial == serial) {
+            sessions.remove(&agent_id);
+        }
+    }
+}
+
+/// Reads until a whole message has arrived. Cancel-safe: bytes are only consumed into
+/// `decoder`, which outlives this future.
+async fn next<R: AsyncRead + Unpin>(
+    rd: &mut R,
+    decoder: &mut FrameDecoder,
+    buf: &mut [u8],
+) -> Result<AgentMessage, String> {
+    loop {
+        if let Some(frame) = decoder.next_frame().map_err(|e| format!("protocol error: {e}"))? {
+            return decode(&frame).map_err(|e| format!("protocol error: {e}"));
+        }
+        let n = rd.read(buf).await.map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 {
+            return Err("the agent closed the connection".into());
+        }
+        decoder.push(&buf[..n]).map_err(|e| format!("protocol error: {e}"))?;
+    }
+}
+
+async fn send<W: AsyncWrite + Unpin>(wr: &mut W, message: &ServerMessage) -> std::io::Result<()> {
+    let frame = encode(message).map_err(std::io::Error::other)?;
+    wr.write_all(&frame).await?;
+    wr.flush().await
+}

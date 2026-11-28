@@ -13,7 +13,7 @@ pub mod types;
 
 pub use frame::{DecodeError, EncodeError, FrameDecoder, FrameError, decode, encode};
 pub use messages::{AgentMessage, JobId, Outcome, ServerMessage, Stream};
-pub use types::{InvalidValue, Label, LogLine, Login, ProjectName, Version, VersionLabel};
+pub use types::{InvalidValue, Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
 
 /// Protocol version sent in the agent's `Hello`; the control plane refuses agents it can't speak to.
 pub const PROTOCOL_VERSION: u16 = 1;

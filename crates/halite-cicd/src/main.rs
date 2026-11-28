@@ -4,11 +4,24 @@
 //! - `halite-cicd check [--config PATH]`: validate the configuration
 //! - `halite-cicd serve [--config PATH]`: open the database (applying migrations) and
 //!   serve the dashboard until SIGTERM or Ctrl-C. Log level from `HALITE_LOG`.
+//!
+//! Agents (servers running halite-agent):
+//! - `halite-cicd agent add <name> [--config PATH]`: register a server and print its
+//!   one-time enrolment command (valid 15 minutes)
+//! - `halite-cicd agent token <name> [--config PATH]`: a new enrolment command, to enrol
+//!   the same server again (e.g. after reinstalling it)
+//! - `halite-cicd agent list [--config PATH]`
+//! - `halite-cicd agent revoke <name> [--config PATH]`: stop accepting it (a connected
+//!   agent is disconnected within seconds)
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use halite_cicd::agents::{self, AgentRow};
+use halite_cicd::ca::{Ca, unix_now};
+use halite_cicd::hub::{Hub, HubTiming};
 use halite_cicd::{AppState, Config, config, db, router};
+use halite_cicd_proto::ProjectName;
 use halite_core::About;
 use tracing::{error, info};
 
@@ -19,7 +32,16 @@ enum Command {
     Version,
     Check { config: PathBuf },
     Serve { config: PathBuf },
+    Agent { config: PathBuf, action: AgentAction },
     Usage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AgentAction {
+    Add(ProjectName),
+    Token(ProjectName),
+    List,
+    Revoke(ProjectName),
 }
 
 fn parse(args: &[String]) -> Command {
@@ -36,13 +58,33 @@ fn parse(args: &[String]) -> Command {
         [cmd, rest @ ..] if cmd == "serve" => {
             config(rest).map_or(Command::Usage, |config| Command::Serve { config })
         }
+        [cmd, sub, rest @ ..] if cmd == "agent" => {
+            let (action, rest) = match (sub.as_str(), rest) {
+                ("list", rest) => (Some(AgentAction::List), rest),
+                (verb @ ("add" | "token" | "revoke"), [name, rest @ ..]) => {
+                    let Ok(name) = name.parse::<ProjectName>() else { return Command::Usage };
+                    let action = match verb {
+                        "add" => AgentAction::Add(name),
+                        "token" => AgentAction::Token(name),
+                        _ => AgentAction::Revoke(name),
+                    };
+                    (Some(action), rest)
+                }
+                _ => (None, rest),
+            };
+            match (action, config(rest)) {
+                (Some(action), Some(config)) => Command::Agent { config, action },
+                _ => Command::Usage,
+            }
+        }
         _ => Command::Usage,
     }
 }
 
 fn usage() -> String {
     format!(
-        "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]   (default {1})",
+        "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
+         {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -92,14 +134,104 @@ fn check(path: &Path) -> ExitCode {
 
 async fn serve(config: Config) -> Result<(), String> {
     let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
-    let app = router(AppState { db: pool.clone(), about: ABOUT, https: config.https() });
-    let listener = tokio::net::TcpListener::bind(config.web.listen)
+    let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+    let hub = Hub::new(pool.clone(), std::sync::Arc::new(ca), HubTiming::default());
+    let acceptor = hub.acceptor().map_err(|e| e.to_string())?;
+    let agent_listener = tokio::net::TcpListener::bind(config.agents.listen)
+        .await
+        .map_err(|e| format!("cannot listen for agents on {}: {e}", config.agents.listen))?;
+    let web_listener = tokio::net::TcpListener::bind(config.web.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.web.listen))?;
-    info!("{ABOUT}: dashboard on http://{} (public {})", config.web.listen, config.web.public_url);
-    axum::serve(listener, app).with_graceful_shutdown(wait_for_signal()).await.map_err(|e| e.to_string())?;
+
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
+    let app = router(AppState { db: pool.clone(), about: ABOUT, https: config.https() });
+    info!(
+        "{ABOUT}: dashboard on http://{} (public {}), agents on {} ({})",
+        config.web.listen, config.web.public_url, config.agents.listen, config.agents.address
+    );
+    let mut web_stopping = stopping.clone();
+    let web = axum::serve(web_listener, app).with_graceful_shutdown(async move {
+        let _ = web_stopping.changed().await;
+    });
+    let signal = async {
+        wait_for_signal().await;
+        let _ = stop.send(true);
+    };
+    let (web_result, ()) = tokio::join!(web, signal);
+    web_result.map_err(|e| e.to_string())?;
+    let _ = agents_task.await;
     pool.close().await;
     info!("stopped");
+    Ok(())
+}
+
+/// Prints the command an admin runs on the server to enrol it.
+fn print_enrolment(config: &Config, ca: &Ca, name: &ProjectName, token: &halite_cicd_proto::Token) {
+    println!(
+        "On {name}, as root, within {} minutes:\n\n  halite-agent enrol --server {} --token {} --ca-sha256 {}\n",
+        agents::TOKEN_LIFETIME.as_secs() / 60,
+        config.agents.address,
+        token.expose(),
+        ca.fingerprint
+    );
+}
+
+fn ago(t: Option<i64>) -> String {
+    let Some(t) = t else { return "never".into() };
+    let secs = i64::try_from(unix_now()).unwrap_or(i64::MAX).saturating_sub(t).max(0);
+    match secs {
+        0..60 => format!("{secs} s ago"),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86_400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+fn describe(a: &AgentRow) -> String {
+    let state = if a.revoked_at.is_some() {
+        "revoked".to_owned()
+    } else if a.enrolled_at.is_none() {
+        "waiting for enrolment".to_owned()
+    } else {
+        format!("enrolled, last seen {}", ago(a.last_seen_at))
+    };
+    let version = a.agent_version.as_deref().map_or(String::new(), |v| format!(", agent {v}"));
+    let projects = if a.projects == "[]" { String::new() } else { format!(", projects {}", a.projects) };
+    format!("{}: {state}{version}{projects}", a.name)
+}
+
+async fn agent_command(config: &Config, action: AgentAction) -> Result<(), String> {
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let ca = || Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string());
+    match action {
+        AgentAction::Add(name) => {
+            let ca = ca()?;
+            let token = agents::add(&pool, &name).await.map_err(|e| e.to_string())?;
+            println!("Agent {name} added.");
+            print_enrolment(config, &ca, &name, &token);
+        }
+        AgentAction::Token(name) => {
+            let ca = ca()?;
+            let token = agents::token(&pool, &name).await.map_err(|e| e.to_string())?;
+            print_enrolment(config, &ca, &name, &token);
+        }
+        AgentAction::List => {
+            let all = agents::list(&pool).await.map_err(|e| e.to_string())?;
+            if all.is_empty() {
+                println!("No agents yet: add one with `halite-cicd agent add <name>`.");
+            }
+            for a in &all {
+                println!("{}", describe(a));
+            }
+        }
+        AgentAction::Revoke(name) => {
+            agents::revoke(&pool, &name).await.map_err(|e| e.to_string())?;
+            println!("Agent {name} revoked: its certificate is no longer accepted.");
+        }
+    }
+    pool.close().await;
     Ok(())
 }
 
@@ -139,6 +271,27 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::Agent { config, action } => {
+            let config = match Config::load(&config) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(agent_command(&config, action)));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Usage => {
             eprintln!("{}", usage());
             ExitCode::from(2)
@@ -164,7 +317,25 @@ mod tests {
             parse(&args(&["serve", "--config", "/a"])),
             Command::Serve { config: PathBuf::from("/a") }
         );
-        for bad in [&[][..], &["run"], &["serve", "x"], &["--version", "x"]] {
+        assert_eq!(
+            parse(&args(&["agent", "add", "prod", "--config", "/a"])),
+            Command::Agent { config: PathBuf::from("/a"), action: AgentAction::Add("prod".parse().unwrap()) }
+        );
+        assert_eq!(
+            parse(&args(&["agent", "list"])),
+            Command::Agent { config: PathBuf::from(config::DEFAULT_PATH), action: AgentAction::List }
+        );
+        for bad in [
+            &[][..],
+            &["run"],
+            &["serve", "x"],
+            &["--version", "x"],
+            &["agent"],
+            &["agent", "add"],
+            &["agent", "add", "Bad Name"],
+            &["agent", "remove", "x"],
+            &["agent", "list", "x"],
+        ] {
             assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
         }
         assert!(usage().contains("serve [--config PATH]"));

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Label, LogLine, Login, ProjectName, Version, VersionLabel};
+use crate::types::{Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
 
 /// Identifies a job (one deploy or rollback); assigned by the control plane.
 pub type JobId = u64;
@@ -54,6 +54,21 @@ pub enum ServerMessage {
         /// Which project.
         project: ProjectName,
     },
+    /// Reply to `Enrol`: this agent's certificate (and the CA to pin from now on). The
+    /// connection closes after this; the agent reconnects with the certificate.
+    Enrolled {
+        /// The agent's name on the control plane.
+        name: Label,
+        /// The agent's certificate (PEM).
+        certificate: Pem,
+        /// The control plane's CA certificate (PEM).
+        ca: Pem,
+    },
+    /// Reply to `Renew`: a fresh certificate for the same key.
+    Renewed {
+        /// The new certificate (PEM).
+        certificate: Pem,
+    },
     /// Liveness check; the agent answers `Pong`. (An empty struct variant, not a unit
     /// variant, so unknown fields are rejected here too.)
     Ping {},
@@ -97,6 +112,21 @@ pub enum AgentMessage {
         protocol: u16,
         /// The projects in its local config.
         projects: Vec<ProjectName>,
+    },
+    /// First message of an enrolment connection (no client certificate yet): a one-time
+    /// token and a certificate request for a key the agent generated itself.
+    Enrol {
+        /// The one-time token from `halite-cicd agent add`.
+        token: Token,
+        /// Certificate signing request (PEM) for the agent's new key.
+        csr: Pem,
+        /// The agent's own version.
+        agent_version: Label,
+    },
+    /// Asks for a fresh certificate before the current one expires (for the same key).
+    Renew {
+        /// Certificate signing request (PEM).
+        csr: Pem,
     },
     /// Sent every 15 seconds.
     Heartbeat {

@@ -31,6 +31,7 @@ tower-http = { version = "0.7.1", features = ["set-header", "trace", "timeout", 
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 maud = "0.27.0"
 http-body-util = "0.1"
+ring = "0.17.14"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 tempfile = "3.27.0"
 

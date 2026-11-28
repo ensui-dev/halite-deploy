@@ -204,6 +204,102 @@ checked_string!(
     label_char
 );
 
+/// A one-time enrolment token: `hl1_` followed by 64 lowercase hex digits (256 random
+/// bits). It's a secret: [`fmt::Debug`] never shows it.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Token(String);
+
+impl Token {
+    /// The prefix every token starts with (versions the format).
+    pub const PREFIX: &'static str = "hl1_";
+
+    /// The secret text (only for sending it and hashing it).
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(hl1_…)")
+    }
+}
+
+impl FromStr for Token {
+    type Err = InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let ok = s.len() == Self::PREFIX.len() + 64
+            && s.starts_with(Self::PREFIX)
+            && s[Self::PREFIX.len()..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        // The rejected text isn't echoed: it may be a real token with a typo.
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(InvalidValue::new("token", "", "expected hl1_ and 64 hex digits"))
+        }
+    }
+}
+
+impl TryFrom<String> for Token {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<Token> for String {
+    fn from(v: Token) -> Self {
+        v.0
+    }
+}
+
+/// Longest PEM text (certificate chain or certificate request) in bytes.
+pub const MAX_PEM: usize = 16 * 1024;
+
+/// PEM text: a certificate, chain or certificate request. Printable ASCII and line
+/// breaks only, at most [`MAX_PEM`] bytes, with at least one `-----BEGIN` line.
+/// (Whether the content is a valid certificate is checked by whoever uses it.)
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Pem(String);
+
+impl Pem {
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Pem {
+    type Err = InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let ok = s.len() <= MAX_PEM
+            && s.contains("-----BEGIN ")
+            && s.bytes().all(|b| b == b'\n' || b == b'\r' || (0x20..0x7f).contains(&b));
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(InvalidValue::new("PEM text", s, "expected PEM, printable ASCII, at most 16 KiB"))
+        }
+    }
+}
+
+impl TryFrom<String> for Pem {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<Pem> for String {
+    fn from(v: Pem) -> Self {
+        v.0
+    }
+}
+
 /// A version as reported by a deploy script: a release, or another label such as `main@abc1234`.
 ///
 /// Only [`VersionLabel::Release`] values are ever offered as deploy targets.
@@ -393,6 +489,35 @@ mod tests {
         let long = LogLine::truncate(&"é".repeat(MAX_LOG_LINE));
         assert!(long.as_str().len() <= MAX_LOG_LINE && long.as_str().ends_with('…'));
         assert!(LogLine::try_from(long.as_str().to_owned()).is_ok());
+    }
+
+    #[test]
+    fn tokens_are_strict_and_never_shown() {
+        let good = format!("hl1_{}", "a1".repeat(32));
+        let t: Token = good.parse().unwrap();
+        assert_eq!(t.expose(), good);
+        assert_eq!(format!("{t:?}"), "Token(hl1_…)");
+        for bad in [
+            String::new(),
+            "hl1_".into(),
+            format!("hl2_{}", "a".repeat(64)),
+            format!("hl1_{}", "A".repeat(64)),
+            format!("hl1_{}", "a".repeat(63)),
+            format!("hl1_{} ", "a".repeat(64)),
+        ] {
+            let err = bad.parse::<Token>().unwrap_err();
+            assert_eq!(err.preview, "", "rejected tokens aren't echoed");
+        }
+    }
+
+    #[test]
+    fn pem_text_is_bounded_ascii() {
+        let pem = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
+        assert!(pem.parse::<Pem>().is_ok());
+        assert!("not pem".parse::<Pem>().is_err());
+        assert!(format!("-----BEGIN X-----\n{}", "A".repeat(MAX_PEM)).parse::<Pem>().is_err());
+        assert!("-----BEGIN X-----\u{0}".parse::<Pem>().is_err());
+        assert!("-----BEGIN X-----é".parse::<Pem>().is_err());
     }
 
     #[test]
