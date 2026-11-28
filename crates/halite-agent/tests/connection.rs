@@ -51,6 +51,8 @@ struct Pki {
     _dir: tempfile::TempDir,
     server: ServerConfig,
     acceptor: TlsAcceptor,
+    state_dir: std::path::PathBuf,
+    script: std::path::PathBuf,
 }
 
 fn pki_with_server_ca(port: u16, server_ca: Option<&Ca>) -> Pki {
@@ -60,6 +62,9 @@ fn pki_with_server_ca(port: u16, server_ca: Option<&Ca>) -> Pki {
     std::fs::write(dir.path().join("ca.pem"), &ca.cert_pem).unwrap();
     std::fs::write(dir.path().join("agent.pem"), agent_pem).unwrap();
     std::fs::write(dir.path().join("agent.key"), agent_key.serialize_pem()).unwrap();
+    let script = dir.path().join("deploy.sh");
+    std::fs::write(&script, "#!/bin/sh\necho done \"$@\"\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     // The server's certificate normally comes from the same CA; a different one simulates an impostor.
     let (_, server_der, server_key) =
@@ -88,6 +93,8 @@ fn pki_with_server_ca(port: u16, server_ca: Option<&Ca>) -> Pki {
             key: dir.path().join("agent.key"),
         },
         acceptor: TlsAcceptor::from(Arc::new(config)),
+        state_dir: dir.path().join("state"),
+        script,
         _dir: dir,
     }
 }
@@ -105,12 +112,21 @@ fn fast() -> Timing {
 }
 
 fn agent(pki: &Pki, timing: Timing) -> Agent {
-    Agent {
-        config: Config { server: pki.server.clone() },
-        timing,
-        about: About::new("halite-agent", "0.1.0"),
-        projects: vec!["vclubroom".parse().unwrap()],
-    }
+    let s = &pki.server;
+    let text = format!(
+        "state_dir = \"{state}\"\n[server]\naddress = \"{}\"\nname = \"{}\"\nca = \"{}\"\ncert = \"{}\"\nkey = \"{}\"\n\
+         [[project]]\nname = \"vclubroom\"\ndriver = \"script\"\nscript = \"{script}\"\n",
+        s.address,
+        s.name,
+        s.ca.display(),
+        s.cert.display(),
+        s.key.display(),
+        state = pki.state_dir.display(),
+        script = pki.script.display(),
+    );
+    let config = Config::parse(&text).unwrap();
+    assert_eq!(config.validate(), Vec::<String>::new());
+    Agent::new(config, timing, About::new("halite-agent", "0.1.0")).unwrap()
 }
 
 struct Running {
