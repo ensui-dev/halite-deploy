@@ -86,8 +86,18 @@ pub async fn check_origin(State(state): State<AppState>, request: Request, next:
     // Webhooks come from other services (no Origin); they're authenticated by signature.
     let webhook = request.uri().path().starts_with("/hooks/");
     if unsafe_method && !webhook {
-        let origin = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
-        if origin != Some(state.public_origin.as_str()) {
+        let headers = request.headers();
+        let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        // Browsers send `Origin: null` for some same-origin form posts (e.g. under a strict
+        // referrer policy); `Sec-Fetch-Site` is set by the browser itself and can't be
+        // forged by a page, so `same-origin` there is accepted when Origin says nothing.
+        let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+        let same_origin = match origin {
+            Some(o) if o == state.public_origin => true,
+            None | Some("null") => fetch_site == Some("same-origin"),
+            Some(_) => false,
+        };
+        if !same_origin {
             return (StatusCode::FORBIDDEN, "Forbidden: this request didn't come from the dashboard.")
                 .into_response();
         }

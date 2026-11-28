@@ -28,7 +28,9 @@ struct Web {
 /// A control plane with a connected agent `prod` reporting `vclubroom`, the project
 /// `vclubroom` with v1.2.0 live, and cached versions v2.0.0, v1.3.0, v1.2.0.
 async fn web() -> (Web, Peer, i64) {
-    let plane = plane(fast()).await;
+    // The raw agent here never answers pings: allow a long silence, or under load (slow
+    // password hashing while creating users) the hub drops it before the test acts.
+    let plane = plane(halite_cicd::hub::HubTiming { silence: Duration::from_mins(2), ..fast() }).await;
     let id = enrol(&plane, "prod").await;
     let mut peer = connect(&plane, Some(&id)).await;
     peer.hello().await;

@@ -37,7 +37,7 @@ done
 [ -x "$binary" ] || die "no executable halite-cicd binary at $binary"
 version=$("$binary" --version) || die "$binary doesn't run on this machine (wrong architecture?)"
 # Reading version lists from registries over HTTPS needs the system's CA certificates.
-if ! ls /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt >/dev/null 2>&1; then
+if [ ! -e /etc/ssl/certs/ca-certificates.crt ] && [ ! -e /etc/pki/tls/certs/ca-bundle.crt ]; then
     printf 'install-cicd.sh: warning: no system CA certificates found; install the ca-certificates package or versions from registries cannot be read\n' >&2
 fi
 
@@ -68,6 +68,11 @@ chmod -R g-w,o-rwx /etc/halite-cicd
 install -m 0644 -o root -g root "$here/halite-cicd.service" /etc/systemd/system/halite-cicd.service.new
 mv -f /etc/systemd/system/halite-cicd.service.new /etc/systemd/system/halite-cicd.service
 say "installed /etc/systemd/system/halite-cicd.service"
+for unit in halite-cicd-backup.service halite-cicd-backup.timer; do
+  install -m 0644 -o root -g root "$here/$unit" "/etc/systemd/system/$unit.new"
+  mv -f "/etc/systemd/system/$unit.new" "/etc/systemd/system/$unit"
+done
+say "installed the daily backup timer (backups in /var/lib/halite-cicd/backups)"
 
 as_service() { runuser -u "$user" -- /usr/local/bin/halite-cicd "$@"; }
 
@@ -82,6 +87,7 @@ fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
   systemctl enable halite-cicd >/dev/null 2>&1
+  systemctl enable --now halite-cicd-backup.timer >/dev/null 2>&1
   if [ "$start" = 1 ]; then
     if systemctl is-active --quiet halite-cicd; then systemctl restart halite-cicd; else systemctl start halite-cicd; fi
     say "halite-cicd is running: journalctl -u halite-cicd -f"
@@ -94,3 +100,5 @@ say ""
 say "Remember: open the agent port${port:+ ($port)} in the firewall only to your agents' addresses (IPv4 and IPv6)."
 say "Admin commands run as the service user, e.g.:"
 say "  sudo -u $user halite-cicd agent add <server> --config $config"
+say "Backups run daily into /var/lib/halite-cicd/backups; copy them off this server too, encrypted"
+say "(each holds the CA key and secret.key)."

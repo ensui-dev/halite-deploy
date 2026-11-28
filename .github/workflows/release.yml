@@ -80,7 +80,7 @@ jobs:
           cicd=halite-cicd-$ref-linux-${{ matrix.arch }}
           mkdir "$cicd"
           cp target/${{ matrix.target }}/release/halite-cicd "$cicd/"
-          cp packaging/install-cicd.sh packaging/halite-cicd.service packaging/cicd.config.example.toml LICENSE "$cicd/"
+          cp packaging/install-cicd.sh packaging/halite-cicd.service packaging/halite-cicd-backup.service packaging/halite-cicd-backup.timer packaging/cicd.config.example.toml LICENSE "$cicd/"
           for name in "$agent" "$cicd"; do
             tar -czf "$name.tar.gz" "$name"
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"

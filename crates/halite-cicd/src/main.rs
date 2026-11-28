@@ -16,6 +16,13 @@
 //! - `halite-cicd agent revoke <name> [--config PATH]`: stop accepting it (a connected
 //!   agent is disconnected within seconds)
 //!
+//! Backups (see the backup module):
+//! - `halite-cicd backup [--to DIR] [--keep N] [--config PATH]`: a consistent copy of the
+//!   database, the CA and secret.key under DIR (default `<data_dir>/backups`), keeping the
+//!   newest N (default 14); safe while serving
+//! - `halite-cicd restore <backup> [--config PATH]`: verify, then restore (control plane
+//!   stopped; replaced files are kept in `<data_dir>/pre-restore-<time>/`)
+//!
 //! Private container registries (to list versions):
 //! - `halite-cicd registry login <host> --username <user> [--config PATH]`: reads the
 //!   password or token from standard input (never the command line) and stores it sealed
@@ -46,6 +53,8 @@ enum Command {
     User { config: PathBuf, action: UserAction },
     Audit { config: PathBuf, limit: i64 },
     Registry { config: PathBuf, action: RegistryAction },
+    Backup { config: PathBuf, to: Option<PathBuf>, keep: usize },
+    Restore { config: PathBuf, from: PathBuf },
     Usage,
 }
 
@@ -139,6 +148,22 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
+        [cmd, rest @ ..] if cmd == "backup" => {
+            let (mut to, mut keep, mut rest) = (None, 14, rest);
+            loop {
+                match rest {
+                    [flag, dir, more @ ..] if flag == "--to" => (to, rest) = (Some(PathBuf::from(dir)), more),
+                    [flag, n, more @ ..] if flag == "--keep" => match n.parse::<usize>() {
+                        Ok(n) if (1..=1000).contains(&n) => (keep, rest) = (n, more),
+                        _ => return Command::Usage,
+                    },
+                    _ => break,
+                }
+            }
+            config(rest).map_or(Command::Usage, |config| Command::Backup { config, to, keep })
+        }
+        [cmd, from, rest @ ..] if cmd == "restore" && !from.starts_with("--") => config(rest)
+            .map_or(Command::Usage, |config| Command::Restore { config, from: PathBuf::from(from) }),
         [cmd, sub, rest @ ..] if cmd == "registry" => {
             let (action, rest): (Option<RegistryAction>, &[String]) = match (sub.as_str(), rest) {
                 ("list", rest) => (Some(RegistryAction::List), rest),
@@ -159,6 +184,31 @@ fn parse(args: &[String]) -> Command {
         }
         _ => Command::Usage,
     }
+}
+
+async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Result<(), String> {
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let into = to.unwrap_or_else(|| config.data_dir.join("backups"));
+    let done =
+        halite_cicd::backup::create(&pool, &config.data_dir, &into, keep).await.map_err(|e| e.to_string())?;
+    audit_cli(&pool, "backup.create", &done.display().to_string(), None).await;
+    println!(
+        "Backup written to {} (keeping the newest {keep}). Copy it off this server too, encrypted: it holds the CA key and secret.key.",
+        done.display()
+    );
+    Ok(())
+}
+
+async fn restore_command(config: &Config, from: &Path) -> Result<(), String> {
+    let aside = halite_cicd::backup::restore(from, &config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    audit_cli(&pool, "backup.restore", &from.display().to_string(), None).await;
+    println!("Restored {} into {}.", from.display(), config.data_dir.display());
+    if let Some(a) = aside {
+        println!("The files it replaced are in {}.", a.display());
+    }
+    println!("Start the control plane again: systemctl start halite-cicd");
+    Ok(())
 }
 
 async fn registry_command(config: &Config, action: RegistryAction) -> Result<(), String> {
@@ -209,7 +259,8 @@ fn usage() -> String {
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
          {0} audit [--limit N] [--config PATH]\n       \
          {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
-         {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n(default config {1})",
+         {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n       \
+         {0} backup [--to DIR] [--keep N] [--config PATH]\n       {0} restore <backup dir> [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -258,6 +309,20 @@ fn check(path: &Path) -> ExitCode {
 }
 
 async fn serve(config: Config) -> Result<(), String> {
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&config.data_dir)
+            .map_err(|e| format!("{}: {e}", config.data_dir.display()))?;
+    }
+    let _lock = halite_cicd::backup::lock(&config.data_dir).map_err(|e| match e {
+        halite_cicd::backup::BackupError::Running(p) => {
+            format!("another halite-cicd is already serving this data directory (it holds {})", p.display())
+        }
+        other => other.to_string(),
+    })?;
     let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
     let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
     let ca_fingerprint = ca.fingerprint.clone();
@@ -549,6 +614,12 @@ fn main() -> ExitCode {
         Command::Agent { config, action } => {
             admin(&config, |c| async move { agent_command(&c, action).await })
         }
+        Command::Backup { config, to, keep } => {
+            admin(&config, |c| async move { backup_command(&c, to, keep).await })
+        }
+        Command::Restore { config, from } => {
+            admin(&config, |c| async move { restore_command(&c, &from).await })
+        }
         Command::Registry { config, action } => {
             admin(&config, |c| async move { registry_command(&c, action).await })
         }
@@ -593,6 +664,20 @@ mod tests {
             Command::Usage
         );
         assert_eq!(parse(&args(&["registry", "logout", "bad host"])), Command::Usage);
+        assert_eq!(
+            parse(&args(&["backup", "--keep", "3", "--to", "/b"])),
+            Command::Backup {
+                config: PathBuf::from(config::DEFAULT_PATH),
+                to: Some(PathBuf::from("/b")),
+                keep: 3
+            }
+        );
+        assert_eq!(parse(&args(&["backup", "--keep", "0"])), Command::Usage);
+        assert_eq!(
+            parse(&args(&["restore", "/b/20261128T101500Z", "--config", "/c"])),
+            Command::Restore { config: PathBuf::from("/c"), from: PathBuf::from("/b/20261128T101500Z") }
+        );
+        assert_eq!(parse(&args(&["restore"])), Command::Usage);
         assert_eq!(
             parse(&args(&["agent", "list"])),
             Command::Agent { config: PathBuf::from(config::DEFAULT_PATH), action: AgentAction::List }
