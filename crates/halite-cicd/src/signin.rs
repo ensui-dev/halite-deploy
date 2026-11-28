@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Form, Router};
@@ -82,25 +82,11 @@ pub fn cookie_value(headers: &HeaderMap, https: bool) -> Option<String> {
 
 /// Rejects state-changing requests whose `Origin` isn't the dashboard's own.
 pub async fn check_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let unsafe_method = !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     // Webhooks come from other services (no Origin); they're authenticated by signature.
     let webhook = request.uri().path().starts_with("/hooks/");
-    if unsafe_method && !webhook {
-        let headers = request.headers();
-        let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-        // Browsers send `Origin: null` for some same-origin form posts (e.g. under a strict
-        // referrer policy); `Sec-Fetch-Site` is set by the browser itself and can't be
-        // forged by a page, so `same-origin` there is accepted when Origin says nothing.
-        let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
-        let same_origin = match origin {
-            Some(o) if o == state.public_origin => true,
-            None | Some("null") => fetch_site == Some("same-origin"),
-            Some(_) => false,
-        };
-        if !same_origin {
-            return (StatusCode::FORBIDDEN, "Forbidden: this request didn't come from the dashboard.")
-                .into_response();
-        }
+    if !webhook && !halite_ui::web::same_origin(request.method(), request.headers(), &state.public_origin) {
+        return (StatusCode::FORBIDDEN, "Forbidden: this request didn't come from the dashboard.")
+            .into_response();
     }
     next.run(request).await
 }
