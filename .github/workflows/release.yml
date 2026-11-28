@@ -1,0 +1,94 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-agent
+# binaries for x86-64 and arm64 and publishes them, packaged with the systemd unit,
+# install script and example configuration, as a GitHub release with checksums.
+# Run it by hand (workflow_dispatch) on any branch for a dry run: it builds and packages
+# but doesn't publish.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, target: x86_64-unknown-linux-musl }
+          - { arch: aarch64, target: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag must match the workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "${GITHUB_REF_NAME}" = "v${version}" ] || { echo "tag ${GITHUB_REF_NAME} doesn't match version ${version} in Cargo.toml"; exit 1; }
+      - name: Allow fetching halite-common
+        env:
+          TOKEN: ${{ secrets.HALITE_COMMON_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/ensui-dev/halite-common".insteadOf "https://github.com/ensui-dev/halite-common"
+          fi
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      # Zig as the C compiler and linker gives fully static musl builds for both
+      # architectures (ring has C and assembly parts).
+      - run: python3 -m pip install --user ziglang==0.17.1
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-zigbuild@0.24.1
+      - run: cargo zigbuild --release --locked -p halite-agent --target ${{ matrix.target }}
+      - name: Check the binary is static (and runs, on x86-64)
+        run: |
+          bin=target/${{ matrix.target }}/release/halite-agent
+          file "$bin"
+          file "$bin" | grep -q 'statically linked\|static-pie linked'
+          if [ "${{ matrix.arch }}" = x86_64 ]; then "$bin" --version; fi
+      - name: Package
+        run: |
+          name=halite-agent-${GITHUB_REF_NAME//\//-}-linux-${{ matrix.arch }}
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/halite-agent "$name/"
+          cp packaging/install.sh packaging/halite-agent.service packaging/config.example.toml LICENSE "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.arch }}
+          path: halite-agent-*.tar.gz*
+
+  publish:
+    name: publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat halite-agent-*.sha256 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "halite-agent $GITHUB_REF_NAME" \
+            --notes "Static Linux builds of halite-agent (x86-64 and arm64). Install or upgrade on a server: unpack, then \`sudo ./install.sh --user <account>\`. Verify with \`sha256sum -c SHA256SUMS\`." \
+            halite-agent-*.tar.gz SHA256SUMS

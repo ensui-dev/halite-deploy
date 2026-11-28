@@ -42,6 +42,14 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
+      - name: Packaging files are valid
+        run: |
+          sh -n packaging/install.sh
+          sed 's/@USER@/daemon/' packaging/halite-agent.service > /tmp/halite-agent.service
+          # Any finding other than the binary not being installed on this runner fails the job.
+          out=$(systemd-analyze verify --man=no /tmp/halite-agent.service 2>&1 || true)
+          rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-agent' | grep -v '^$' || true)
+          [ -z "$rest" ] || { printf '%s\n' "$rest"; exit 1; }
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 

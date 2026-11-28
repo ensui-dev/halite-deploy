@@ -1,0 +1,25 @@
+# halite-agent configuration: /etc/halite-agent/config.toml (root-owned, readable by the agent).
+# Check it with: halite-agent check --config /etc/halite-agent/config.toml
+
+# Where the agent keeps finished jobs and project locks. With the systemd unit this is
+# managed by systemd (StateDirectory=halite-agent).
+state_dir = "/var/lib/halite-agent"
+
+[server]
+# The control plane's agent port, and the name on its certificate.
+address = "halite.example.net:7443"
+name = "halite.example.net"
+# The control plane's CA (pinned), and this agent's certificate and key.
+ca = "/etc/halite-agent/ca.pem"
+cert = "/etc/halite-agent/agent.pem"
+key = "/etc/halite-agent/agent.key"
+
+# One block per project. The script must follow Halite's script-driver contract, be
+# executable, and be modifiable only by its owner.
+# [[project]]
+# name = "vclubroom"
+# driver = "script"
+# script = "/home/deploy/vclubroom/deploy/deploy.sh"
+# env = { HOME = "/home/deploy" }      # the only variables the script gets (plus PATH)
+# major_flag = "--major"               # if the script guards major versions
+# timeout = "20m"                      # default 30m
