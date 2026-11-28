@@ -123,11 +123,36 @@ impl Agent {
         self.config.projects.iter().map(|p| p.name.clone()).collect()
     }
 
-    /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is dropped).
+    /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is
+    /// dropped); then waits for running jobs to finish, so stopping or upgrading the
+    /// agent never cuts a deploy short.
     ///
     /// # Errors
     /// [`TlsError`] if the configured certificates can't be loaded; nothing else is fatal.
-    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), TlsError> {
+    pub async fn run(&self, shutdown: watch::Receiver<bool>) -> Result<(), TlsError> {
+        let result = self.serve(shutdown).await;
+        self.wait_for_jobs().await;
+        result
+    }
+
+    /// Projects with a job running now.
+    #[must_use]
+    pub fn running_jobs(&self) -> usize {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    async fn wait_for_jobs(&self) {
+        let mut announced = false;
+        while self.running_jobs() > 0 {
+            if !announced {
+                info!("waiting for {} running job(s) to finish before stopping", self.running_jobs());
+                announced = true;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn serve(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), TlsError> {
         let tls = tls::build(&self.config.server)?;
         let (tx, mut rx) = mpsc::channel(EVENT_QUEUE);
         let events = Events { tx, results: Arc::new(Notify::new()) };

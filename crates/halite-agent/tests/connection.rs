@@ -492,3 +492,23 @@ async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
     assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
+
+#[tokio::test]
+async fn stopping_waits_for_a_running_deploy_to_finish() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    let done = pki.script.with_file_name("finished");
+    set_script(
+        &pki,
+        &format!("#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\ntouch {}\n", done.display()),
+    );
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    peer.send(&deploy_message(31)).await;
+    while !matches!(peer.recv().await, AgentMessage::Heartbeat { .. }) {}
+    let asked = std::time::Instant::now();
+    running.shutdown().await; // returns only once the deploy is done
+    assert!(done.exists(), "the deploy finished before the agent stopped");
+    assert!(asked.elapsed() >= Duration::from_millis(500), "{:?}", asked.elapsed());
+}

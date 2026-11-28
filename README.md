@@ -11,6 +11,19 @@ Status: early development.
 
 `prototypes/` holds the C/Rust/Go agent prototypes and benchmark harness behind the choice of Rust; the results are written up in docs-halite (`cicd/benchmark/language-comparison.md`).
 
+## Installing the agent on a server
+
+Each release (tag `vX.Y.Z`) has static Linux builds for x86-64 and arm64. On the server:
+
+```sh
+tar -xzf halite-agent-vX.Y.Z-linux-x86_64.tar.gz && cd halite-agent-vX.Y.Z-linux-x86_64
+sha256sum -c ../SHA256SUMS --ignore-missing
+sudo ./install.sh --user deploy        # the account that owns the projects' checkouts and scripts
+sudoedit /etc/halite-agent/config.toml # then: halite-agent check, systemctl start halite-agent
+```
+
+Running `install.sh` again upgrades in place: it keeps the configuration and restarts the service, which waits for a running deploy to finish. The release workflow can be run by hand for a dry run (build and package, no release).
+
 ## Development
 
 Rust is pinned in `rust-toolchain.toml` (rustup installs it on first use in this folder). Checks CI runs on every pull request:
