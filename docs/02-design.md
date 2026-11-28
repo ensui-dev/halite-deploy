@@ -52,7 +52,7 @@ halite-cicd/                 (repository; shared crates come from halite-common)
 
 - Transport: TLS 1.3 only, mutual authentication, over TCP. One long-lived connection per agent.
 - Framing: 4-byte big-endian length (1..=65,536) + payload. Larger or zero-length frames close the connection (as in the prototypes).
-- Encoding: JSON via serde with `deny_unknown_fields` and tagged enums. Messages are tiny, so readability wins over a binary format; revisit if profiling says otherwise.
+- Encoding: JSON via serde with `deny_unknown_fields` and tagged enums (decision D8). Messages are tiny, so readability wins over a binary format; revisit if profiling says otherwise.
 - Protocol version in `Hello`; the server refuses incompatible agents with a readable reason.
 
 Control plane → agent:

@@ -13,12 +13,11 @@
 | D12 | Order: CI/CD deploys → Halite ID → Projects → CI/CD pipelines → Forge → Docs; Forgejo runs meanwhile and the old repos are rescued first | owner's choice |
 | D4 | The control plane runs on its **own OVH VPS-1** (2 vCores, 4 GB; €4.69/month with VAT), separate from the Forgejo VPS and its CI runners | removes threat T6 (CI runners next to control-plane secrets) entirely |
 | D6 | Repositories live as **private repositories on the owner's personal GitHub** until Halite Forge exists, then move | owner's choice |
+| D8 | Agent ↔ control plane messages are **JSON** (serde, `deny_unknown_fields`) | readable in logs and captures; size and speed don't matter at a few tiny messages a minute; switching later is cheap (one crate, protocol version in `Hello`) |
 | D3 | Agents reach the control plane on a public port with mutual TLS, allowlisted to the agents' addresses | works on any provider: the host firewall (nftables) is the baseline everywhere; provider firewalls (OVH Edge Network Firewall, Hetzner/DigitalOcean Cloud Firewalls, AWS Security Groups, Azure NSGs…) are an optional extra layer. Cover IPv6 too; Docker-published ports bypass ufw (not an issue: halite-cicd runs under systemd) |
 | D5 | Licence: MIT | owner's choice |
 | D7 | Name: **Halite**; crates/binaries `halite-cicd-proto`, `halite-agent`, `halite-cicd` (names free on crates.io on 2026-11-28) | owner's choice |
 
 ## Open — need the owner's answer
 
-| # | Question | Recommendation |
-|---|---|---|
-| D8 | Message encoding JSON vs a binary format (postcard) | **JSON** for v0.1; measure and switch only if it shows up in the budgets |
+None at the moment.
