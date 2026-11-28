@@ -8,6 +8,23 @@ A self-hosted deployment manager for a handful of personal projects, each runnin
 
 First user: Virtual Clubroom (production VPS). Then the other projects and the Forgejo instance.
 
+## 1.1b Product principles
+
+Virtual Clubroom is the first user, not the design centre: every feature must make sense for any project Halite will deploy, and project specifics live only in configuration and integration documents, never in Halite's code.
+
+The CI/CD flow must be efficient, easy, fast and stable, with a good experience from first setup to daily use:
+
+| Principle | Target |
+|---|---|
+| Fast to act | deploy or roll back in ≤ 3 clicks from the dashboard's home; first log line on screen < 1 s after confirming |
+| Easy to start | add a server and a project in < 10 minutes following the dashboard alone (copy-paste enrolment command, config check with clear errors) |
+| Clear at a glance | home page answers "what's live where, is it healthy, what happened last" without clicking |
+| Clear when it fails | every failure says what happened, what state production is in now, and what to do next; no raw stack traces |
+| Stable | the agent survives control-plane outages and network drops without intervention; upgrades of Halite never interrupt running apps; no deploy is ever started twice |
+| Safe by default | destructive or major actions need explicit confirmation; nothing is deployed on a webhook unless a project opts in |
+| Efficient | the footprint budgets in §1.5 |
+| Consistent | the same components and wording across all Halite apps (halite-ui) |
+
 ## 1.2 Users and roles
 
 | Role | Can |

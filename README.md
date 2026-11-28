@@ -14,5 +14,6 @@ Status: **planning** — nothing is built yet.
 3. [Security model](docs/03-security-model.md)
 4. [Roadmap and stories](docs/04-roadmap-and-stories.md)
 5. [Decisions](docs/05-decisions.md) — made and still open
+6. [Script driver contract](docs/06-script-driver-contract.md) — what a project's deploy script must do to be driven by Halite
 - [Licence: MIT](LICENSE)
 - [Language benchmark: C vs Rust vs Go](prototypes/RESULTS.md) — why it's written in Rust
