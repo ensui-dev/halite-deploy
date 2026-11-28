@@ -16,7 +16,8 @@ public_url = "https://halite.example.net"
 client_ip_header = "CF-Connecting-IP"
 
 [agents]
-# The agent port (mutual TLS). Open it in the firewall only to your agents' addresses.
-listen = "0.0.0.0:7443"
+# The agent port (mutual TLS), IPv4 and IPv6 ("[::]" accepts both on Linux). Open it in
+# the firewall only to your agents' addresses.
+listen = "[::]:7443"
 # The address agents connect to; its host name goes into the listener's certificate.
 address = "halite.example.net:7443"

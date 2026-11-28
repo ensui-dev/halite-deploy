@@ -25,7 +25,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentsConfig {
-    /// Address to listen on, e.g. `0.0.0.0:7443` (firewall it to the agents' addresses).
+    /// Address to listen on, e.g. `[::]:7443` (IPv4 and IPv6) (firewall it to the agents' addresses).
     pub listen: SocketAddr,
     /// `host:port` agents connect to; the host goes into the listener's certificate and
     /// into the enrolment command.
