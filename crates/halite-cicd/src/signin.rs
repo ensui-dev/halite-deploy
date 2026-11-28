@@ -313,8 +313,18 @@ async fn code_submit(
 
 #[derive(Debug, Deserialize)]
 struct CsrfForm {
-    #[serde(rename = "_csrf")]
+    #[serde(rename = "_csrf", default)]
     csrf: String,
+}
+
+/// The CSRF token a request carries: the form field, or the `X-CSRF-Token` header htmx
+/// adds to its requests.
+fn request_csrf<'a>(form_value: &'a str, headers: &'a HeaderMap) -> &'a str {
+    if form_value.is_empty() {
+        headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("")
+    } else {
+        form_value
+    }
 }
 
 async fn logout(
@@ -324,7 +334,7 @@ async fn logout(
     Form(form): Form<CsrfForm>,
 ) -> Response {
     if let Some((value, session)) = current(&state, &headers).await {
-        if !csrf_ok(&session, &form.csrf) {
+        if !csrf_ok(&session, request_csrf(&form.csrf, &headers)) {
             audit(
                 &state,
                 &session.user.login,

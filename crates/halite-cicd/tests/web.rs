@@ -86,6 +86,13 @@ async fn pages_are_html_that_isnt_stored_and_link_the_hashed_stylesheet() {
         StatusCode::NOT_FOUND,
         "old hashes aren't served"
     );
+    for js in [&halite_cicd::assets::HTMX, &halite_cicd::assets::HTMX_SSE, &halite_cicd::assets::HTMX_PRELOAD]
+    {
+        let r = get(&app, &js.path).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", js.path);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert!(r.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("immutable"));
+    }
 }
 
 #[tokio::test]
