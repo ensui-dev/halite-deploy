@@ -16,6 +16,13 @@
 //! - `halite-cicd agent revoke <name> [--config PATH]`: stop accepting it (a connected
 //!   agent is disconnected within seconds)
 //!
+//! The agents' certificate authority:
+//! - `halite-cicd ca show [--config PATH]`: its fingerprint and expiry
+//! - `halite-cicd ca rotate [--config PATH]`: replace it (control plane stopped): the old
+//!   one is kept in `<data_dir>/ca.old-<time>/`, users, projects and history stay, and a new
+//!   enrolment command is printed for every agent (each picks up its new certificate on
+//!   its next reconnect)
+//!
 //! Backups (see the backup module):
 //! - `halite-cicd backup [--to DIR] [--keep N] [--config PATH]`: a consistent copy of the
 //!   database, the CA and secret.key under DIR (default `<data_dir>/backups`), keeping the
@@ -55,6 +62,7 @@ enum Command {
     Registry { config: PathBuf, action: RegistryAction },
     Backup { config: PathBuf, to: Option<PathBuf>, keep: usize },
     Restore { config: PathBuf, from: PathBuf },
+    Ca { config: PathBuf, rotate: bool },
     Usage,
 }
 
@@ -83,6 +91,21 @@ enum AgentAction {
     Token(ProjectName),
     List,
     Revoke(ProjectName),
+}
+
+/// `backup`'s `--to DIR` and `--keep N` (1–1000, default 14), and what follows them.
+fn backup_options(mut rest: &[String]) -> Option<(Option<PathBuf>, usize, &[String])> {
+    let (mut to, mut keep) = (None, 14);
+    loop {
+        match rest {
+            [flag, dir, more @ ..] if flag == "--to" => (to, rest) = (Some(PathBuf::from(dir)), more),
+            [flag, n, more @ ..] if flag == "--keep" => match n.parse::<usize>() {
+                Ok(n) if (1..=1000).contains(&n) => (keep, rest) = (n, more),
+                _ => return None,
+            },
+            _ => return Some((to, keep, rest)),
+        }
+    }
 }
 
 fn parse(args: &[String]) -> Command {
@@ -148,19 +171,14 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
-        [cmd, rest @ ..] if cmd == "backup" => {
-            let (mut to, mut keep, mut rest) = (None, 14, rest);
-            loop {
-                match rest {
-                    [flag, dir, more @ ..] if flag == "--to" => (to, rest) = (Some(PathBuf::from(dir)), more),
-                    [flag, n, more @ ..] if flag == "--keep" => match n.parse::<usize>() {
-                        Ok(n) if (1..=1000).contains(&n) => (keep, rest) = (n, more),
-                        _ => return Command::Usage,
-                    },
-                    _ => break,
-                }
+        [cmd, rest @ ..] if cmd == "backup" => match backup_options(rest) {
+            Some((to, keep, rest)) => {
+                config(rest).map_or(Command::Usage, |config| Command::Backup { config, to, keep })
             }
-            config(rest).map_or(Command::Usage, |config| Command::Backup { config, to, keep })
+            None => Command::Usage,
+        },
+        [cmd, sub, rest @ ..] if cmd == "ca" && (sub == "show" || sub == "rotate") => {
+            config(rest).map_or(Command::Usage, |config| Command::Ca { config, rotate: sub == "rotate" })
         }
         [cmd, from, rest @ ..] if cmd == "restore" && !from.starts_with("--") => config(rest)
             .map_or(Command::Usage, |config| Command::Restore { config, from: PathBuf::from(from) }),
@@ -184,6 +202,69 @@ fn parse(args: &[String]) -> Command {
         }
         _ => Command::Usage,
     }
+}
+
+async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
+    let describe = |ca: &Ca| {
+        let until = ca
+            .expires_at()
+            .map_or_else(|| "unknown".to_owned(), |t| halite_cicd::backup::stamp(t)[..8].to_owned());
+        format!("fingerprint {} (valid until {until})", ca.fingerprint)
+    };
+    if !rotate {
+        let ca =
+            Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+        println!("Agents' CA: {}", describe(&ca));
+        return Ok(());
+    }
+    let _lock = halite_cicd::backup::lock(&config.data_dir).map_err(|e| match e {
+        halite_cicd::backup::BackupError::Running(_) => {
+            "the control plane is running: stop it first (systemctl stop halite-cicd), then rotate".to_owned()
+        }
+        other => other.to_string(),
+    })?;
+    let old = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+    let aside = config.data_dir.join(format!("ca.old-{}", halite_cicd::backup::stamp(unix_now())));
+    std::fs::rename(config.data_dir.join("ca"), &aside)
+        .map_err(|e| format!("cannot move the CA aside: {e}"))?;
+    let new = match Ca::load_or_create(&config.data_dir, config.agents.server_name()) {
+        Ok(ca) => ca,
+        Err(e) => {
+            // Put the old CA back rather than leave the control plane without one.
+            let _ = std::fs::remove_dir_all(config.data_dir.join("ca"));
+            let _ = std::fs::rename(&aside, config.data_dir.join("ca"));
+            return Err(format!("cannot create the new CA (the old one is back in place): {e}"));
+        }
+    };
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let detail = format!("{} -> {}", &old.fingerprint[..16], &new.fingerprint[..16]);
+    audit_cli(&pool, "ca.rotate", "agents CA", Some(&detail)).await;
+    println!("Old CA: {}\n  kept in {}", describe(&old), aside.display());
+    println!("New CA: {}\n", describe(&new));
+    let agents_now: Vec<AgentRow> = agents::list(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|a| a.revoked_at.is_none())
+        .collect();
+    if agents_now.is_empty() {
+        println!("No agents to enrol again.");
+    }
+    for a in &agents_now {
+        let Ok(name) = a.name.parse::<ProjectName>() else { continue };
+        let token = agents::token(&pool, &name).await.map_err(|e| e.to_string())?;
+        audit_cli(&pool, "agent.token", name.as_str(), Some("ca rotation")).await;
+        print_enrolment(config, &new, &name, &token);
+    }
+    println!(
+        "Next:\n  1. Start the control plane: systemctl start halite-cicd\n  \
+         2. Run each command above on its server, as root. The agent picks up its new certificate\n     \
+         on its next reconnect (within about a minute); no restart needed. Until then it can't connect.\n     \
+         An expired command can be printed again with: halite-cicd agent token <name>\n  \
+         3. When every agent is back, delete {} (it holds the old CA key; the backups keep a copy).",
+        aside.display()
+    );
+    Ok(())
 }
 
 async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Result<(), String> {
@@ -260,7 +341,8 @@ fn usage() -> String {
          {0} audit [--limit N] [--config PATH]\n       \
          {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
          {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n       \
-         {0} backup [--to DIR] [--keep N] [--config PATH]\n       {0} restore <backup dir> [--config PATH]\n(default config {1})",
+         {0} backup [--to DIR] [--keep N] [--config PATH]\n       {0} restore <backup dir> [--config PATH]\n       \
+         {0} ca show|rotate [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -617,6 +699,7 @@ fn main() -> ExitCode {
         Command::Backup { config, to, keep } => {
             admin(&config, |c| async move { backup_command(&c, to, keep).await })
         }
+        Command::Ca { config, rotate } => admin(&config, |c| async move { ca_command(&c, rotate).await }),
         Command::Restore { config, from } => {
             admin(&config, |c| async move { restore_command(&c, &from).await })
         }
@@ -678,6 +761,15 @@ mod tests {
             Command::Restore { config: PathBuf::from("/c"), from: PathBuf::from("/b/20261128T101500Z") }
         );
         assert_eq!(parse(&args(&["restore"])), Command::Usage);
+        assert_eq!(
+            parse(&args(&["ca", "rotate"])),
+            Command::Ca { config: PathBuf::from(config::DEFAULT_PATH), rotate: true }
+        );
+        assert_eq!(
+            parse(&args(&["ca", "show", "--config", "/c"])),
+            Command::Ca { config: PathBuf::from("/c"), rotate: false }
+        );
+        assert_eq!(parse(&args(&["ca", "burn"])), Command::Usage);
         assert_eq!(
             parse(&args(&["agent", "list"])),
             Command::Agent { config: PathBuf::from(config::DEFAULT_PATH), action: AgentAction::List }
