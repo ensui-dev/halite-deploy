@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-agent
-# binaries for x86-64 and arm64 and publishes them, packaged with the systemd unit,
-# install script and example configuration, as a GitHub release with checksums.
+# Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-agent and
+# halite-cicd binaries for x86-64 and arm64 and publishes them, each packaged with its
+# systemd unit, install script and example configuration, as a GitHub release with
+# checksums.
 # A dry run (build and package, no release) happens on pull requests that change this
 # workflow or the packaging, and when run by hand (workflow_dispatch, once on main).
 on:
@@ -60,25 +61,34 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-zigbuild@0.24.1
-      - run: cargo zigbuild --release --locked -p halite-agent --target ${{ matrix.target }}
-      - name: Check the binary is static (and runs, on x86-64)
+      - run: cargo zigbuild --release --locked -p halite-agent -p halite-cicd --target ${{ matrix.target }}
+      - name: Check the binaries are static (and run, on x86-64)
         run: |
-          bin=target/${{ matrix.target }}/release/halite-agent
-          file "$bin"
-          file "$bin" | grep -q 'statically linked\|static-pie linked'
-          if [ "${{ matrix.arch }}" = x86_64 ]; then "$bin" --version; fi
+          for b in halite-agent halite-cicd; do
+            bin=target/${{ matrix.target }}/release/$b
+            file "$bin"
+            file "$bin" | grep -q 'statically linked\|static-pie linked'
+            if [ "${{ matrix.arch }}" = x86_64 ]; then "$bin" --version; fi
+          done
       - name: Package
         run: |
-          name=halite-agent-${GITHUB_REF_NAME//\//-}-linux-${{ matrix.arch }}
-          mkdir "$name"
-          cp target/${{ matrix.target }}/release/halite-agent "$name/"
-          cp packaging/install.sh packaging/halite-agent.service packaging/config.example.toml LICENSE "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          ref=${GITHUB_REF_NAME//\//-}
+          agent=halite-agent-$ref-linux-${{ matrix.arch }}
+          mkdir "$agent"
+          cp target/${{ matrix.target }}/release/halite-agent "$agent/"
+          cp packaging/install.sh packaging/halite-agent.service packaging/config.example.toml LICENSE "$agent/"
+          cicd=halite-cicd-$ref-linux-${{ matrix.arch }}
+          mkdir "$cicd"
+          cp target/${{ matrix.target }}/release/halite-cicd "$cicd/"
+          cp packaging/install-cicd.sh packaging/halite-cicd.service packaging/cicd.config.example.toml LICENSE "$cicd/"
+          for name in "$agent" "$cicd"; do
+            tar -czf "$name.tar.gz" "$name"
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.arch }}
-          path: halite-agent-*.tar.gz*
+          path: halite-*.tar.gz*
 
   publish:
     name: publish the release
@@ -97,7 +107,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          cat halite-agent-*.sha256 > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "halite-agent $GITHUB_REF_NAME" \
-            --notes "Static Linux builds of halite-agent (x86-64 and arm64). Install or upgrade on a server: unpack, then \`sudo ./install.sh --user <account>\`. Verify with \`sha256sum -c SHA256SUMS\`." \
-            halite-agent-*.tar.gz SHA256SUMS
+          cat halite-*.sha256 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "Halite CI/CD $GITHUB_REF_NAME" \
+            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-cicd-*, then \`sudo ./install-cicd.sh --admin <login>\`. Agent on each server: unpack halite-agent-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-cicd agent add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
+            halite-*.tar.gz SHA256SUMS

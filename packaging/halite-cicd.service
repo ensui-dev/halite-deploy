@@ -1,0 +1,53 @@
+# halite-cicd: the Halite CI/CD control plane (dashboard + agent listener). Installed by
+# packaging/install-cicd.sh. Its data (database, CA) lives in /var/lib/halite-cicd.
+[Unit]
+Description=Halite CI/CD control plane
+Documentation=https://github.com/ensui-dev/docs-halite/blob/main/cicd/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=halite-cicd
+Group=halite-cicd
+ExecStartPre=/usr/local/bin/halite-cicd check --config /etc/halite-cicd/config.toml
+ExecStart=/usr/local/bin/halite-cicd serve --config /etc/halite-cicd/config.toml
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30s
+StateDirectory=halite-cicd
+StateDirectoryMode=0700
+UMask=0077
+Environment=HALITE_LOG=info
+# Large allocations (Argon2's 19 MiB per password check) go back to the system when freed,
+# instead of staying in glibc's heap: ~8 MB instead of ~28 MB after sign-ins.
+Environment=MALLOC_MMAP_THRESHOLD_=1048576
+
+# Sandboxing: the control plane only writes its state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

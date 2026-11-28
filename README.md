@@ -11,6 +11,18 @@ Status: early development.
 
 `prototypes/` holds the C/Rust/Go agent prototypes and benchmark harness behind the choice of Rust; the results are written up in docs-halite (`cicd/benchmark/language-comparison.md`).
 
+## Installing the control plane
+
+On the control plane's server (e.g. a small VPS), from the release's `halite-cicd-vX.Y.Z-linux-<arch>.tar.gz`:
+
+```sh
+tar -xzf halite-cicd-vX.Y.Z-linux-x86_64.tar.gz && cd halite-cicd-vX.Y.Z-linux-x86_64
+sudoedit /etc/halite-cicd/config.toml       # after a first run writes it: public_url, agents.address
+sudo ./install-cicd.sh --admin <your-login> # prints your one-time setup link
+```
+
+Admin commands run as the service user: `sudo -u halite-cicd halite-cicd agent add <server> --config /etc/halite-cicd/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the agent port in the firewall only to your agents' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
+
 ## Installing the agent on a server
 
 Each release (tag `vX.Y.Z`) has static Linux builds for x86-64 and arm64. On the server:
