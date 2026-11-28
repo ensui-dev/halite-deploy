@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use halite_cicd_proto::frame::{HEADER_LEN, MAX_BUFFERED};
 use halite_cicd_proto::{
-    AgentMessage, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome, PROTOCOL_VERSION,
-    ProjectName, ServerMessage, Stream, Version, VersionLabel, decode, encode, is_compatible,
+    AgentMessage, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome, PROTOCOL_VERSION, Pem,
+    ProjectName, ServerMessage, Stream, Token, Version, VersionLabel, decode, encode, is_compatible,
 };
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -33,6 +33,14 @@ fn version_label() -> impl Strategy<Value = VersionLabel> {
 }
 fn log_line() -> impl Strategy<Value = LogLine> {
     "[^\r\n]{0,300}".prop_map(|s| LogLine::try_from(s).unwrap())
+}
+fn pem() -> impl Strategy<Value = Pem> {
+    "[A-Za-z0-9+/=]{0,200}".prop_map(|body| {
+        format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n").parse().unwrap()
+    })
+}
+fn token() -> impl Strategy<Value = Token> {
+    "[0-9a-f]{64}".prop_map(|hex| format!("hl1_{hex}").parse().unwrap())
 }
 fn outcome() -> impl Strategy<Value = Outcome> {
     prop_oneof![
@@ -64,6 +72,12 @@ fn server_message() -> impl Strategy<Value = ServerMessage> {
         }),
         project().prop_map(|project| ServerMessage::Status { project }),
         Just(ServerMessage::Ping {}),
+        (label(), pem(), pem()).prop_map(|(name, certificate, ca)| ServerMessage::Enrolled {
+            name,
+            certificate,
+            ca
+        }),
+        pem().prop_map(|certificate| ServerMessage::Renewed { certificate }),
     ]
 }
 
@@ -103,6 +117,12 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
                 services
             }),
         (project(), log_line()).prop_map(|(project, message)| AgentMessage::StatusError { project, message }),
+        (token(), pem(), label()).prop_map(|(token, csr, agent_version)| AgentMessage::Enrol {
+            token,
+            csr,
+            agent_version
+        }),
+        pem().prop_map(|csr| AgentMessage::Renew { csr }),
     ]
 }
 
@@ -115,6 +135,8 @@ fn server_variant(m: &ServerMessage) -> &'static str {
         ServerMessage::Rollback { .. } => "rollback",
         ServerMessage::Status { .. } => "status",
         ServerMessage::Ping {} => "ping",
+        ServerMessage::Enrolled { .. } => "enrolled",
+        ServerMessage::Renewed { .. } => "renewed",
     }
 }
 fn agent_variant(m: &AgentMessage) -> &'static str {
@@ -126,6 +148,8 @@ fn agent_variant(m: &AgentMessage) -> &'static str {
         AgentMessage::JobResult { .. } => "job_result",
         AgentMessage::StatusReport { .. } => "status_report",
         AgentMessage::StatusError { .. } => "status_error",
+        AgentMessage::Enrol { .. } => "enrol",
+        AgentMessage::Renew { .. } => "renew",
     }
 }
 
@@ -196,8 +220,8 @@ fn every_variant_is_generated() {
         server.insert(server_variant(&server_message().new_tree(&mut runner).unwrap().current()));
         agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
     }
-    assert_eq!(server.len(), 6, "{server:?}");
-    assert_eq!(agent.len(), 7, "{agent:?}");
+    assert_eq!(server.len(), 8, "{server:?}");
+    assert_eq!(agent.len(), 9, "{agent:?}");
 }
 
 // ---------- the wire format ----------

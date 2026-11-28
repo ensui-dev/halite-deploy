@@ -312,9 +312,10 @@ impl Agent {
             ServerMessage::Rollback { job_id, project, by } => {
                 Ok(self.job(job_id, project, Action::Rollback { by }, events))
             }
-            other @ (ServerMessage::Welcome { .. } | ServerMessage::Refused { .. }) => {
-                Err(format!("unexpected {} after the welcome", kind(&other)))
-            }
+            other @ (ServerMessage::Welcome { .. }
+            | ServerMessage::Refused { .. }
+            | ServerMessage::Enrolled { .. }
+            | ServerMessage::Renewed { .. }) => Err(format!("unexpected {} after the welcome", kind(&other))),
         }
     }
 
@@ -439,6 +440,8 @@ fn kind(m: &ServerMessage) -> &'static str {
         ServerMessage::Rollback { .. } => "rollback",
         ServerMessage::Status { .. } => "status",
         ServerMessage::Ping {} => "ping",
+        ServerMessage::Enrolled { .. } => "enrolled",
+        ServerMessage::Renewed { .. } => "renewed",
     }
 }
 
