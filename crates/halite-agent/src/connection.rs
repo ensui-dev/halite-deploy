@@ -1,10 +1,11 @@
 //! The connection to the control plane: connect out, say hello, stay alive, answer,
 //! and reconnect with backoff whenever the connection is lost.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halite_cicd_proto::{
-    AgentMessage, FrameDecoder, Label, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage,
+    AgentMessage, FrameDecoder, JobId, Label, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage,
     decode, encode, is_compatible,
 };
 use halite_core::About;
@@ -12,10 +13,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until, timeout};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::backoff::Backoff;
 use crate::config::Config;
+use crate::state::{Finished, StateError, StateStore};
 use crate::tls::{self, Tls, TlsError};
 
 /// Timings of the connection. The defaults are for production; tests shorten them.
@@ -72,14 +74,31 @@ pub struct Agent {
     pub timing: Timing,
     /// This binary's name and version (sent in `Hello`).
     pub about: About,
-    /// Projects announced in `Hello` (from the config, from story E2-S2).
-    pub projects: Vec<ProjectName>,
+    state: Arc<Mutex<StateStore>>,
 }
 
 const READ_BUF: usize = 16 * 1024;
 const NOT_YET: &str = "this agent version can't do that yet";
 
 impl Agent {
+    /// Opens the agent's state and logs any warnings about it (damaged file, interrupted jobs).
+    ///
+    /// # Errors
+    /// [`StateError`] if the state directory or file can't be used.
+    pub fn new(config: Config, timing: Timing, about: About) -> Result<Self, StateError> {
+        let (state, warnings) = StateStore::open(&config.state_dir)?;
+        for w in warnings {
+            warn!("{w}");
+        }
+        Ok(Self { config, timing, about, state: Arc::new(Mutex::new(state)) })
+    }
+
+    /// The projects announced in `Hello`.
+    #[must_use]
+    pub fn projects(&self) -> Vec<ProjectName> {
+        self.config.projects.iter().map(|p| p.name.clone()).collect()
+    }
+
     /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is dropped).
     ///
     /// # Errors
@@ -139,7 +158,7 @@ impl Agent {
         let hello = AgentMessage::Hello {
             agent_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
             protocol: PROTOCOL_VERSION,
-            projects: self.projects.clone(),
+            projects: self.projects(),
         };
         if let Err(e) = send(&mut wr, &hello).await {
             return End::Lost(format!("cannot send hello: {e}"));
@@ -185,7 +204,7 @@ impl Agent {
                         Err(e) => return End::Lost(e),
                     };
                     last_heard = Instant::now();
-                    let reply = match reply(message) {
+                    let reply = match self.handle(message) {
                         Ok(reply) => reply,
                         Err(e) => return End::Lost(e),
                     };
@@ -204,27 +223,57 @@ impl Agent {
     }
 }
 
-/// The agent's answer to a message received after the welcome.
-fn reply(message: ServerMessage) -> Result<AgentMessage, String> {
-    match message {
-        ServerMessage::Ping {} => Ok(AgentMessage::Pong {}),
-        ServerMessage::Status { project } => {
-            Ok(AgentMessage::StatusError { project, message: LogLine::truncate(NOT_YET) })
-        }
-        ServerMessage::Deploy { job_id, .. } | ServerMessage::Rollback { job_id, .. } => {
-            Ok(AgentMessage::JobResult {
-                job_id,
-                outcome: Outcome::Rejected,
-                live: None,
-                previous: None,
-                duration_ms: 0,
-                message: Some(LogLine::truncate(NOT_YET)),
-            })
-        }
-        other @ (ServerMessage::Welcome { .. } | ServerMessage::Refused { .. }) => {
-            Err(format!("unexpected {} after the welcome", kind(&other)))
+impl Agent {
+    /// The agent's answer to a message received after the welcome.
+    fn handle(&self, message: ServerMessage) -> Result<AgentMessage, String> {
+        match message {
+            ServerMessage::Ping {} => Ok(AgentMessage::Pong {}),
+            ServerMessage::Status { project } => {
+                let text = if self.config.project(&project).is_some() {
+                    NOT_YET.to_owned()
+                } else {
+                    unknown(&project)
+                };
+                Ok(AgentMessage::StatusError { project, message: LogLine::truncate(&text) })
+            }
+            ServerMessage::Deploy { job_id, project, .. }
+            | ServerMessage::Rollback { job_id, project, .. } => Ok(self.job(job_id, project)),
+            other @ (ServerMessage::Welcome { .. } | ServerMessage::Refused { .. }) => {
+                Err(format!("unexpected {} after the welcome", kind(&other)))
+            }
         }
     }
+
+    /// Answers a deploy or rollback. A job ID seen before gets its recorded result,
+    /// never a second run.
+    fn job(&self, job_id: JobId, project: ProjectName) -> AgentMessage {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(record) = state.lookup(job_id) {
+            if record.project != project {
+                let text = format!("job {job_id} was already used for project {}", record.project);
+                return Finished::now(Outcome::Rejected, &text).to_message(job_id);
+            }
+            if let Some(finished) = &record.finished {
+                info!("job {job_id} was sent again; answering with its recorded result");
+                return finished.to_message(job_id);
+            }
+        }
+        let finished = if self.config.project(&project).is_some() {
+            // Running the project's driver arrives with story E2-S3a.
+            Finished::now(Outcome::Rejected, NOT_YET)
+        } else {
+            Finished::now(Outcome::Rejected, &unknown(&project))
+        };
+        let reply = finished.to_message(job_id);
+        if let Err(e) = state.finish(job_id, project, finished) {
+            error!("cannot record job {job_id}: {e}");
+        }
+        reply
+    }
+}
+
+fn unknown(project: &ProjectName) -> String {
+    format!("project {project} isn't configured on this agent")
 }
 
 fn kind(m: &ServerMessage) -> &'static str {
@@ -294,25 +343,57 @@ fn load_milli() -> u32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ping_gets_pong_and_jobs_are_refused_for_now() {
-        assert_eq!(reply(ServerMessage::Ping {}).unwrap(), AgentMessage::Pong {});
-        let deploy = ServerMessage::Deploy {
-            job_id: 7,
-            project: "p".parse().unwrap(),
+    fn agent(dir: &std::path::Path) -> Agent {
+        let config = Config::parse(&format!(
+            "state_dir = \"{}\"\n[server]\naddress = \"127.0.0.1:1\"\nname = \"x\"\nca = \"/x\"\ncert = \"/x\"\nkey = \"/x\"",
+            dir.display()
+        ))
+        .unwrap();
+        Agent::new(config, Timing::default(), About::new("halite-agent", "0.1.0")).unwrap()
+    }
+
+    fn deploy(job_id: JobId, project: &str) -> ServerMessage {
+        ServerMessage::Deploy {
+            job_id,
+            project: project.parse().unwrap(),
             version: "v1.0.0".parse().unwrap(),
             by: "u".parse().unwrap(),
             major: false,
-        };
-        match reply(deploy).unwrap() {
-            AgentMessage::JobResult { job_id: 7, outcome: Outcome::Rejected, message: Some(_), .. } => {}
+        }
+    }
+
+    #[test]
+    fn ping_gets_pong_unknown_projects_are_rejected_and_welcome_is_a_protocol_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = agent(dir.path());
+        assert_eq!(a.handle(ServerMessage::Ping {}).unwrap(), AgentMessage::Pong {});
+        match a.handle(deploy(7, "p")).unwrap() {
+            AgentMessage::JobResult { job_id: 7, outcome: Outcome::Rejected, message: Some(m), .. } => {
+                assert!(m.as_str().contains("isn't configured"), "{m}");
+            }
             other => panic!("{other:?}"),
         }
-        assert!(matches!(
-            reply(ServerMessage::Status { project: "p".parse().unwrap() }).unwrap(),
-            AgentMessage::StatusError { .. }
-        ));
-        assert!(reply(ServerMessage::Welcome { protocol: 1 }).is_err());
+        match a.handle(ServerMessage::Status { project: "p".parse().unwrap() }).unwrap() {
+            AgentMessage::StatusError { message, .. } => {
+                assert!(message.as_str().contains("isn't configured"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(a.handle(ServerMessage::Welcome { protocol: 1 }).is_err());
+    }
+
+    #[test]
+    fn a_repeated_job_gets_its_recorded_result_even_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = agent(dir.path()).handle(deploy(11, "p")).unwrap();
+        let again = agent(dir.path()).handle(deploy(11, "p")).unwrap();
+        assert_eq!(first, again);
+        match agent(dir.path()).handle(deploy(11, "other")).unwrap() {
+            AgentMessage::JobResult { outcome: Outcome::Rejected, message: Some(m), .. } => {
+                assert!(m.as_str().contains("already used for project p"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

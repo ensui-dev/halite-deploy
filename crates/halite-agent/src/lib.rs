@@ -5,6 +5,7 @@
 pub mod backoff;
 pub mod config;
 pub mod connection;
+pub mod state;
 pub mod tls;
 
 pub use config::Config;
