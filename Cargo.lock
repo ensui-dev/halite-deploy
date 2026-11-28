@@ -637,6 +637,7 @@ dependencies = [
 [[package]]
 name = "halite-auth"
 version = "0.1.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=b54d1ab423b84d6fd083f2c77fcc1d9bee00217a#b54d1ab423b84d6fd083f2c77fcc1d9bee00217a"
 dependencies = [
  "argon2",
  "ring",
@@ -651,11 +652,11 @@ dependencies = [
  "halite-auth",
  "halite-cicd-proto",
  "halite-core",
+ "halite-ui",
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
  "maud",
- "qrcode",
  "rcgen",
  "ring",
  "rustix",
@@ -670,7 +671,6 @@ dependencies = [
  "tokio-stream",
  "toml",
  "tower",
- "tower-http",
  "tracing",
  "tracing-subscriber",
  "x509-parser",
@@ -689,9 +689,22 @@ dependencies = [
 [[package]]
 name = "halite-core"
 version = "0.1.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.1.0#429df9e05f8d93a2c56398dce39ef39e4c9632e3"
+source = "git+https://github.com/ensui-dev/halite-common?rev=b54d1ab423b84d6fd083f2c77fcc1d9bee00217a#b54d1ab423b84d6fd083f2c77fcc1d9bee00217a"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "halite-ui"
+version = "0.1.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=b54d1ab423b84d6fd083f2c77fcc1d9bee00217a#b54d1ab423b84d6fd083f2c77fcc1d9bee00217a"
+dependencies = [
+ "axum",
+ "maud",
+ "qrcode",
+ "tokio",
+ "tokio-stream",
+ "tower-http",
 ]
 
 [[package]]
@@ -2105,9 +2118,9 @@ dependencies = [
 
 [[package]]
 name = "tokio-util"
-version = "0.7.18"
+version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
