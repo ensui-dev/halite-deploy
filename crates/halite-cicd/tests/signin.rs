@@ -63,6 +63,17 @@ impl Browser {
     }
 
     async fn post_from(&mut self, uri: &str, form: &[(&str, &str)], origin: Option<&str>) -> Page {
+        self.post_with(uri, form, origin, None).await
+    }
+
+    /// A form post with this Origin and Sec-Fetch-Site (as browsers send them).
+    async fn post_with(
+        &mut self,
+        uri: &str,
+        form: &[(&str, &str)],
+        origin: Option<&str>,
+        fetch_site: Option<&str>,
+    ) -> Page {
         let body = form
             .iter()
             .map(|(k, v)| {
@@ -82,6 +93,9 @@ impl Browser {
         let mut req = Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if let Some(o) = origin {
             req = req.header(header::ORIGIN, o);
+        }
+        if let Some(s) = fetch_site {
+            req = req.header("sec-fetch-site", s);
         }
         self.send(req, Body::from(body)).await
     }
@@ -187,6 +201,20 @@ async fn posts_from_other_origins_are_refused() {
             .post_from("/login", &[("login", "mario-f"), ("password", "a long enough passphrase")], origin)
             .await;
         assert_eq!(p.status, StatusCode::FORBIDDEN, "{origin:?}");
+    }
+    // `Origin: null` (sent by browsers for form posts under some referrer policies) or no
+    // Origin passes only with the browser's own Sec-Fetch-Site: same-origin.
+    let form = [("login", "mario-f"), ("password", "wrong but not refused by origin")];
+    for (origin, site, refused) in [
+        (Some("null"), Some("same-origin"), false),
+        (None, Some("same-origin"), false),
+        (Some("null"), Some("cross-site"), true),
+        (Some("null"), Some("same-site"), true),
+        (Some("null"), None, true),
+        (Some("https://evil.example"), Some("same-origin"), true),
+    ] {
+        let p = b.post_with("/login", &form, origin, site).await;
+        assert_eq!(p.status == StatusCode::FORBIDDEN, refused, "{origin:?} {site:?}: {}", p.status);
     }
 }
 

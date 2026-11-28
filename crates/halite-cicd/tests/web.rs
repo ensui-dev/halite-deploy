@@ -53,7 +53,7 @@ async fn every_response_carries_the_security_headers() {
         assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP, "{uri}");
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
         assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{uri}");
-        assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{uri}");
+        assert_eq!(h[header::REFERRER_POLICY], "same-origin", "{uri}");
         assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{uri}");
         assert!(h.contains_key("permissions-policy"), "{uri}");
         assert!(!h.contains_key(header::STRICT_TRANSPORT_SECURITY), "no HSTS without HTTPS");
