@@ -1,10 +1,8 @@
 //! Static files embedded in the binary, served under content-hashed URLs so browsers can
-//! cache them forever (a changed file gets a new URL).
+//! cache them forever (a changed file gets a new URL). Nothing is loaded from other
+//! origins: the Content Security Policy allows only this one.
 
 use std::sync::LazyLock;
-
-/// The stylesheet's bytes.
-const CSS: &[u8] = include_bytes!("../assets/halite.css");
 
 /// An embedded file and the URL it's served at.
 #[derive(Debug)]
@@ -29,12 +27,32 @@ const fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+fn asset(stem: &str, ext: &str, body: &'static [u8], content_type: &'static str) -> Asset {
+    Asset { path: format!("/static/{stem}-{:016x}.{ext}", fnv1a(body)), body, content_type }
+}
+
+const JS: &str = "text/javascript; charset=utf-8";
+
 /// The stylesheet.
-pub static STYLESHEET: LazyLock<Asset> = LazyLock::new(|| Asset {
-    path: format!("/static/halite-{:016x}.css", fnv1a(CSS)),
-    body: CSS,
-    content_type: "text/css; charset=utf-8",
+pub static STYLESHEET: LazyLock<Asset> = LazyLock::new(|| {
+    asset("halite", "css", include_bytes!("../assets/halite.css"), "text/css; charset=utf-8")
 });
+/// htmx 2.0.11 (see assets/vendor/VENDOR.md).
+pub static HTMX: LazyLock<Asset> =
+    LazyLock::new(|| asset("htmx", "js", include_bytes!("../assets/vendor/htmx.min.js"), JS));
+/// htmx's server-sent-events extension 2.2.4.
+pub static HTMX_SSE: LazyLock<Asset> =
+    LazyLock::new(|| asset("htmx-ext-sse", "js", include_bytes!("../assets/vendor/htmx-ext-sse.min.js"), JS));
+/// htmx's preload extension 2.1.2.
+pub static HTMX_PRELOAD: LazyLock<Asset> = LazyLock::new(|| {
+    asset("htmx-ext-preload", "js", include_bytes!("../assets/vendor/htmx-ext-preload.min.js"), JS)
+});
+
+/// Every embedded file.
+#[must_use]
+pub fn all() -> [&'static Asset; 4] {
+    [&STYLESHEET, &HTMX, &HTMX_SSE, &HTMX_PRELOAD]
+}
 
 #[cfg(test)]
 mod tests {
@@ -42,10 +60,28 @@ mod tests {
 
     #[test]
     fn urls_carry_the_content_hash() {
-        assert!(STYLESHEET.path.starts_with("/static/halite-"));
-        assert_eq!(std::path::Path::new(&STYLESHEET.path).extension().and_then(|e| e.to_str()), Some("css"));
-        assert_eq!(STYLESHEET.path.len(), "/static/halite-".len() + 16 + ".css".len());
-        assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+        for a in all() {
+            assert!(a.path.starts_with("/static/"), "{}", a.path);
+            assert!(a.path.contains(&format!("{:016x}", fnv1a(a.body))));
+        }
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+    }
+
+    /// The vendored files are exactly the ones recorded in VENDOR.md.
+    #[test]
+    fn vendored_files_match_their_recorded_hashes() {
+        let sha = |b: &[u8]| {
+            ring::digest::digest(&ring::digest::SHA256, b).as_ref().iter().fold(String::new(), |mut s, x| {
+                use std::fmt::Write as _;
+                let _ = write!(s, "{x:02x}");
+                s
+            })
+        };
+        assert_eq!(sha(HTMX.body), "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717");
+        assert_eq!(sha(HTMX_SSE.body), "98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136");
+        assert_eq!(
+            sha(HTMX_PRELOAD.body),
+            "2ac8ccf77deee4f8e87366d6b606085eed755b02513746ead7573395e717d26e"
+        );
     }
 }

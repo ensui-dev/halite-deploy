@@ -10,7 +10,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use halite_core::{About, Check, Health, Status};
-use maud::{DOCTYPE, Markup, html};
+use maud::{Markup, html};
 use sqlx::SqlitePool;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -18,7 +18,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::assets::STYLESHEET;
+use crate::assets::{self, Asset};
 use crate::db;
 
 /// Shared by every request.
@@ -81,10 +81,13 @@ pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; 
 /// The router with every route and layer.
 pub fn router(state: AppState) -> Router {
     let https = state.https;
-    let mut app = Router::new()
+    let mut app = Router::new();
+    for asset in assets::all() {
+        app = app.route(&asset.path, get(move || async move { serve_asset(asset) }));
+    }
+    let mut app = app
         .route("/", get(home))
         .route("/healthz", get(healthz))
-        .route(&STYLESHEET.path, get(stylesheet))
         .merge(crate::signin::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
@@ -115,20 +118,9 @@ pub fn router(state: AppState) -> Router {
     app.layer(TraceLayer::new_for_http())
 }
 
-/// The page frame (moves to halite-ui with the component library in E4-S1).
+/// A page for people who aren't signed in (see [`crate::ui::public_page`]).
 pub(crate) fn page(title: &str, content: &Markup) -> Markup {
-    html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · Halite CI/CD" }
-                link rel="stylesheet" href=(STYLESHEET.path);
-            }
-            body { main #content { (content) } }
-        }
-    }
+    crate::ui::public_page(title, content)
 }
 
 /// An HTML response that browsers mustn't store (pages may show private data).
@@ -144,20 +136,13 @@ async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> 
         return axum::response::Redirect::to("/login/code").into_response();
     }
     let body = html! {
-        header.top {
-            span { "Signed in as " strong { (session.user.login) } " (" (session.user.role) ")" }
-            form method="post" action="/logout" {
-                input type="hidden" name="_csrf" value=(session.csrf);
-                button.link type="submit" { "Sign out" }
-            }
-        }
-        h1 { "Halite CI/CD" }
-        div.card {
-            p { "The control plane is running." }
-            p.muted { (state.about.to_string()) }
-        }
+        h1 { "Overview" }
+        (crate::ui::card("Control plane", &html! {
+            p { (crate::ui::badge(crate::ui::Tone::Good, "running")) " " span.muted { (state.about.to_string()) } }
+        }))
+        (crate::ui::card("Projects and servers", &crate::ui::empty("Projects, servers and deploys appear here as the dashboard grows (E4-S3).")))
     };
-    html_response(StatusCode::OK, page("Home", &body))
+    html_response(StatusCode::OK, crate::ui::app_page("Overview", &session, crate::ui::Nav::Overview, &body))
 }
 
 /// The shared health report (halite-core); 503 when something is down.
@@ -171,13 +156,13 @@ async fn healthz(State(state): State<AppState>) -> Response {
     (code, [(header::CACHE_CONTROL, "no-store")], axum::Json(health)).into_response()
 }
 
-async fn stylesheet() -> Response {
+fn serve_asset(asset: &'static Asset) -> Response {
     (
         [
-            (header::CONTENT_TYPE, STYLESHEET.content_type),
+            (header::CONTENT_TYPE, asset.content_type),
             (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
-        STYLESHEET.body,
+        asset.body,
     )
         .into_response()
 }
