@@ -193,7 +193,7 @@ async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Re
         halite_cicd::backup::create(&pool, &config.data_dir, &into, keep).await.map_err(|e| e.to_string())?;
     audit_cli(&pool, "backup.create", &done.display().to_string(), None).await;
     println!(
-        "Backup written to {} (keeping the newest {keep}). Copy it off this server too.",
+        "Backup written to {} (keeping the newest {keep}). Copy it off this server too, encrypted: it holds the CA key and secret.key.",
         done.display()
     );
     Ok(())

@@ -1,7 +1,8 @@
 # halite-cicd-backup: a consistent backup of the control plane's data (database, CA,
 # secret.key) into /var/lib/halite-cicd/backups, keeping the newest 14. Run daily by
 # halite-cicd-backup.timer; safe while the control plane serves. Copy the backups off
-# this server as well (e.g. with rsync or restic from another machine).
+# this server as well, encrypted (e.g. restic, which encrypts by default): each one holds
+# the agents' CA key and secret.key.
 [Unit]
 Description=Halite CI/CD control plane backup
 Documentation=https://github.com/ensui-dev/docs-halite/blob/main/cicd/README.md
