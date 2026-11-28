@@ -22,6 +22,7 @@ use tracing::{error, info, warn};
 
 use crate::backoff::Backoff;
 use crate::config::Config;
+use crate::identity;
 use crate::lock::{LockError, ProjectLock};
 use crate::script::{self, Action};
 use crate::state::{Finished, StateError, StateStore};
@@ -45,6 +46,10 @@ pub struct Timing {
     pub backoff_max: Duration,
     /// A connection that stayed up this long resets the backoff to its minimum.
     pub stable_after: Duration,
+    /// The part of the certificate's lifetime after which it's renewed.
+    pub renew_at: f64,
+    /// How often a long-lived connection re-checks whether renewal is due.
+    pub renew_check: Duration,
 }
 
 impl Default for Timing {
@@ -57,6 +62,8 @@ impl Default for Timing {
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_mins(1),
             stable_after: Duration::from_mins(1),
+            renew_at: crate::identity::RENEW_AT,
+            renew_check: Duration::from_hours(6),
         }
     }
 }
@@ -96,6 +103,10 @@ pub struct Agent {
     pub about: About,
     state: Arc<Mutex<StateStore>>,
     running: Arc<Mutex<BTreeSet<ProjectName>>>,
+    /// The key of a renewal in flight, until the control plane answers.
+    pending_renewal: Arc<Mutex<Option<rcgen::KeyPair>>>,
+    /// A renewed certificate and key that couldn't be saved, used instead of the files.
+    identity_override: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Agent {
@@ -114,6 +125,8 @@ impl Agent {
             about,
             state: Arc::new(Mutex::new(state)),
             running: Arc::new(Mutex::new(BTreeSet::new())),
+            pending_renewal: Arc::new(Mutex::new(None)),
+            identity_override: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -152,14 +165,24 @@ impl Agent {
         }
     }
 
+    fn build_tls(&self) -> Result<Tls, TlsError> {
+        let identity = self.identity_override.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        tls::build_with(&self.config.server, identity.as_ref())
+    }
+
     async fn serve(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), TlsError> {
-        let tls = tls::build(&self.config.server)?;
+        let mut tls = self.build_tls()?;
         let (tx, mut rx) = mpsc::channel(EVENT_QUEUE);
         let events = Events { tx, results: Arc::new(Notify::new()) };
         let mut backoff = Backoff::new(self.timing.backoff_min, self.timing.backoff_max);
         loop {
             if *shutdown.borrow() {
                 return Ok(());
+            }
+            // Rebuilt for each connection, so a renewed or re-enrolled identity is picked up.
+            match self.build_tls() {
+                Ok(fresh) => tls = fresh,
+                Err(e) => warn!("keeping the previous TLS setup: {e}"),
             }
             let mut welcomed_at = None;
             match self.session(&tls, &mut shutdown, &mut welcomed_at, &events, &mut rx).await {
@@ -237,8 +260,12 @@ impl Agent {
         if let Err(e) = self.deliver_results(&mut wr).await {
             return End::Lost(e);
         }
+        if let Err(e) = self.renew_if_due(&mut wr).await {
+            return End::Lost(e);
+        }
 
         let start = Instant::now();
+        let mut renew_check = interval_at(start + self.timing.renew_check, self.timing.renew_check);
         let mut heartbeat = interval_at(start + self.timing.heartbeat, self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_heard = Instant::now();
@@ -250,6 +277,12 @@ impl Agent {
                     load_milli: load_milli(),
                 }),
                 Some(event) = rx.recv() => Some(event),
+                _ = renew_check.tick() => {
+                    if let Err(e) = self.renew_if_due(&mut wr).await {
+                        return End::Lost(e);
+                    }
+                    None
+                }
                 () = events.results.notified() => {
                     if let Err(e) = self.deliver_results(&mut wr).await {
                         return End::Lost(e);
@@ -296,6 +329,71 @@ impl Agent {
         Ok(())
     }
 
+    /// Starts a renewal when the certificate has passed its renewal point: a new key, a
+    /// request for it, `renew` sent; the key waits for the control plane's `renewed`.
+    async fn renew_if_due<W: AsyncWrite + Unpin>(&self, wr: &mut W) -> Result<(), String> {
+        if self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+            return Ok(());
+        }
+        let current = self.identity_override.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let cert_pem = match current {
+            Some((cert, _)) => cert,
+            None => match std::fs::read_to_string(&self.config.server.cert) {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("cannot read {} to check its expiry: {e}", self.config.server.cert.display());
+                    return Ok(());
+                }
+            },
+        };
+        match identity::renewal_due(&cert_pem, self.timing.renew_at, std::time::SystemTime::now()) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(e) => {
+                warn!("cannot check the certificate's expiry: {e}");
+                return Ok(());
+            }
+        }
+        // The control plane switches to the new certificate as soon as it issues it, so a
+        // renewal that couldn't be saved would lock the agent out after a restart.
+        if !identity::can_write_next_to(&self.config.server.key)
+            || !identity::can_write_next_to(&self.config.server.cert)
+        {
+            warn!(
+                "the certificate needs renewing but {} isn't writable by the agent; move agent.key and agent.pem to the state directory",
+                self.config.server.key.display()
+            );
+            return Ok(());
+        }
+        let (key, csr) = identity::new_key_and_csr().map_err(|e| e.to_string())?;
+        *self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+        info!("the certificate has passed its renewal point; asking for a new one");
+        send(wr, &AgentMessage::Renew { csr }).await.map_err(|e| format!("cannot send renew: {e}"))
+    }
+
+    /// Saves a renewed certificate with the pending key (or keeps them in memory if that fails).
+    fn renewed(&self, certificate: &halite_cicd_proto::Pem) -> Result<Option<AgentMessage>, String> {
+        let Some(key) = self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return Err("unexpected renewed: no renewal was asked for".into());
+        };
+        let server = &self.config.server;
+        match identity::save_identity(&server.key, &server.cert, &key, certificate.as_str()) {
+            Ok(()) => {
+                *self.identity_override.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                let until = identity::validity(certificate.as_str()).map_or(0, |(_, end)| end);
+                info!("certificate renewed and saved (valid until Unix time {until})");
+            }
+            Err(e) => {
+                error!(
+                    "the renewed certificate couldn't be saved ({e}); using it from memory until restarted, re-enrol if the agent restarts"
+                );
+                *self.identity_override.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((certificate.as_str().to_owned(), key.serialize_pem()));
+            }
+        }
+        Ok(None)
+    }
+
     fn lock_state(&self) -> MutexGuard<'_, StateStore> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -312,10 +410,12 @@ impl Agent {
             ServerMessage::Rollback { job_id, project, by } => {
                 Ok(self.job(job_id, project, Action::Rollback { by }, events))
             }
+            ServerMessage::Renewed { certificate } => self.renewed(&certificate),
             other @ (ServerMessage::Welcome { .. }
             | ServerMessage::Refused { .. }
-            | ServerMessage::Enrolled { .. }
-            | ServerMessage::Renewed { .. }) => Err(format!("unexpected {} after the welcome", kind(&other))),
+            | ServerMessage::Enrolled { .. }) => {
+                Err(format!("unexpected {} after the welcome", kind(&other)))
+            }
         }
     }
 

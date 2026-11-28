@@ -43,10 +43,14 @@ fn fast() -> HubTiming {
 }
 
 async fn plane(timing: HubTiming) -> Plane {
+    plane_named(timing, "halite.test").await
+}
+
+async fn plane_named(timing: HubTiming, server_name: &str) -> Plane {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let pool = db::open(&data).await.unwrap();
-    let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
+    let ca = Arc::new(Ca::load_or_create(&data, server_name).unwrap());
     let hub = Hub::new(pool.clone(), ca.clone(), timing);
     let acceptor = hub.acceptor().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -344,4 +348,118 @@ async fn the_real_agent_connects_with_an_enrolled_certificate() {
     timeout(WAIT, task).await.unwrap().unwrap().unwrap();
     eventually(|| p.hub.connected().is_empty()).await;
     assert!(p.data.join("ca/ca.key").exists());
+}
+
+// ---------- the agent's own enrolment and renewal (halite-agent enrol) ----------
+
+const EXAMPLE: &str = "# agent configuration\nstate_dir = \"STATE\"\n\n[server]\n# filled in by enrol\naddress = \"halite.example.net:7443\"\nname = \"halite.example.net\"\nca = \"/etc/halite-agent/ca.pem\"\ncert = \"/etc/halite-agent/agent.pem\"\nkey = \"/etc/halite-agent/agent.key\"\n";
+
+struct AgentFiles {
+    dir: tempfile::TempDir,
+    config: std::path::PathBuf,
+}
+
+fn agent_files() -> AgentFiles {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("etc").join("config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, EXAMPLE.replace("STATE", &dir.path().join("state").display().to_string()))
+        .unwrap();
+    AgentFiles { dir, config }
+}
+
+fn request(p: &Plane, files: &AgentFiles, token: Token, ca_sha256: &str) -> halite_agent::enrol::Request {
+    halite_agent::enrol::Request {
+        server: format!("localhost:{}", p.port),
+        token,
+        ca_sha256: ca_sha256.to_owned(),
+        config: files.config.clone(),
+        agent_version: "0.1.0".into(),
+    }
+}
+
+#[tokio::test]
+async fn the_agent_enrols_connects_and_renews_its_certificate() {
+    let p = plane_named(fast(), "localhost").await;
+    let token = agents::add(&p.pool, &"prod".parse().unwrap()).await.unwrap();
+    let files = agent_files();
+    let report = halite_agent::enrol::enrol(&request(&p, &files, token, &p.ca.fingerprint)).await.unwrap();
+    assert_eq!(report.name, "prod");
+    let config_text = std::fs::read_to_string(&files.config).unwrap();
+    assert!(
+        config_text.contains("# agent configuration")
+            && config_text.contains(&format!("localhost:{}", p.port))
+    );
+    assert_eq!(std::fs::read_to_string(&report.ca).unwrap(), p.ca.cert_pem);
+    let enrolled_fp =
+        halite_agent::identity::fingerprint(&std::fs::read_to_string(&report.cert).unwrap()).unwrap();
+    assert_eq!(
+        agents::find(&p.pool, &"prod".parse().unwrap()).await.unwrap().cert_fingerprint.unwrap(),
+        enrolled_fp
+    );
+
+    // Run it with a renewal threshold of zero: it renews right after the welcome.
+    let config = halite_agent::Config::load(&files.config).unwrap();
+    let timing = halite_agent::Timing { renew_at: 0.0, ..halite_agent::Timing::default() };
+    let agent =
+        halite_agent::Agent::new(config, timing, halite_core::About::new("halite-agent", "0.1.0")).unwrap();
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { agent.run(rx).await });
+    let pool = p.pool.clone();
+    let renewed_fp = timeout(WAIT, async {
+        loop {
+            let fp = agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().cert_fingerprint.unwrap();
+            if fp != enrolled_fp {
+                return fp;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the agent renewed");
+    eventually(|| {
+        halite_agent::identity::fingerprint(&std::fs::read_to_string(&report.cert).unwrap()).as_deref()
+            == Some(renewed_fp.as_str())
+    })
+    .await;
+    assert_eq!(p.hub.connected().len(), 1, "still connected after renewing");
+    stop.send(true).unwrap();
+    timeout(WAIT, task).await.unwrap().unwrap().unwrap();
+
+    // A restarted agent connects with the renewed identity from disk.
+    let config = halite_agent::Config::load(&files.config).unwrap();
+    let agent = halite_agent::Agent::new(
+        config,
+        halite_agent::Timing::default(),
+        halite_core::About::new("halite-agent", "0.1.0"),
+    )
+    .unwrap();
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { agent.run(rx).await });
+    eventually(|| p.hub.connected().len() == 1).await;
+    stop.send(true).unwrap();
+    timeout(WAIT, task).await.unwrap().unwrap().unwrap();
+    drop(files.dir);
+}
+
+#[tokio::test]
+async fn enrolment_with_the_wrong_ca_or_token_writes_nothing() {
+    let p = plane_named(fast(), "localhost").await;
+    let token = agents::add(&p.pool, &"prod".parse().unwrap()).await.unwrap();
+    let files = agent_files();
+    let before = std::fs::read_to_string(&files.config).unwrap();
+
+    let wrong = "0".repeat(64);
+    let err = halite_agent::enrol::enrol(&request(&p, &files, token.clone(), &wrong)).await.unwrap_err();
+    assert!(err.to_string().contains("doesn't match --ca-sha256"), "{err}");
+
+    let bad: Token = format!("hl1_{}", "f".repeat(64)).parse().unwrap();
+    let err = halite_agent::enrol::enrol(&request(&p, &files, bad, &p.ca.fingerprint)).await.unwrap_err();
+    assert!(err.to_string().contains("invalid or expired enrolment token"), "{err}");
+
+    assert_eq!(std::fs::read_to_string(&files.config).unwrap(), before, "configuration untouched");
+    assert!(!files.dir.path().join("state").join("agent.key").exists());
+    assert!(!files.dir.path().join("etc").join("ca.pem").exists());
+    // The token wasn't used up by the failed attempt with the wrong CA.
+    assert!(halite_agent::enrol::enrol(&request(&p, &files, token, &p.ca.fingerprint)).await.is_ok());
 }

@@ -5,6 +5,8 @@
 pub mod backoff;
 pub mod config;
 pub mod connection;
+pub mod enrol;
+pub mod identity;
 pub mod lock;
 pub mod script;
 pub mod state;
