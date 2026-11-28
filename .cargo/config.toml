@@ -1,0 +1,4 @@
+[net]
+# Fetch git dependencies (halite-common) with the git command line, so the
+# usual git credentials apply (the gh credential helper locally, a token in CI).
+git-fetch-with-cli = true

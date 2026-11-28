@@ -7,6 +7,19 @@ Halite CI/CD is part of the [Halite suite](../halite-common/docs/suite.md) (CI/C
 
 Status: **planning** — nothing is built yet.
 
+## Development
+
+Rust is pinned in `rust-toolchain.toml` (rustup installs it on first use in this folder). Checks CI runs on every pull request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny --locked check advisories bans licenses sources
+```
+
+The shared crates come from [halite-common](https://github.com/ensui-dev/halite-common) by git tag; while that repository is private, CI needs the `HALITE_COMMON_TOKEN` secret (a read-only token for it).
+
 ## Documents
 0. [The Halite suite](../halite-common/docs/suite.md) — the apps, shared crates, integration, order of work
 1. [Requirements](docs/01-requirements.md)

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/halite-cicd-proto", "crates/halite-agent", "crates/halite-cicd"]
+exclude = ["prototypes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/ensui-dev/halite-cicd"
+publish = false
+
+[workspace.dependencies]
+halite-cicd-proto = { path = "crates/halite-cicd-proto" }
+halite-core = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
