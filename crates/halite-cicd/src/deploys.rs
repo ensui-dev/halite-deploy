@@ -92,7 +92,7 @@ pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx)
     if live || !ctx.ready() {
         return html! {};
     }
-    let major = ctx.live_major.is_some_and(|m| version.major() > m);
+    let major = ctx.live_major.is_some_and(|m| version.major() != m);
     html! {
         form.inline method="post" action=(format!("/projects/{project}/deploy")) {
             input type="hidden" name="_csrf" value=(ctx.csrf);
@@ -100,7 +100,7 @@ pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx)
             @if major {
                 label.check {
                     input type="checkbox" name="major" value="1" required;
-                    " New major version: I've checked its breaking changes"
+                    " Another major version than the live one: its review is done"
                 }
             }
             button type="submit" { "Deploy" }
@@ -214,13 +214,13 @@ async fn deploy(
     }
     let live_major = p.live.as_deref().and_then(|l| l.parse::<Version>().ok()).map(Version::major);
     let major = form.major.as_deref() == Some("1");
-    if live_major.is_some_and(|m| version.major() > m) && !major {
+    if live_major.is_some_and(|m| version.major() != m) && !major {
         return refuse(
             &session,
             StatusCode::BAD_REQUEST,
             Some(&p.name),
             &format!(
-                "{version} is a new major version: tick the box to confirm you've checked its breaking changes."
+                "{version} is another major version than the live one: tick the box to confirm its review is done."
             ),
         );
     }

@@ -41,7 +41,7 @@ async fn web() -> (Web, Peer, i64) {
     let now =
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
             .unwrap();
-    sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES (?, '[\"v2.0.0\",\"v1.3.0\",\"v1.2.0\"]', ?)")
+    sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES (?, '[\"v2.0.0\",\"v1.3.0\",\"v1.2.0\",\"v0.9.0\"]', ?)")
         .bind(project).bind(now).execute(&pool).await.unwrap();
     let state = AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), ORIGIN, None)
         .with_hub(plane.hub.clone());
@@ -111,11 +111,16 @@ async fn deployers_deploy_a_listed_release_and_the_agent_gets_it() {
     let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
     assert!(page.contains(r#"name="version" value="v1.3.0""#), "{page}");
     assert!(!page.contains(r#"name="version" value="v1.2.0""#), "no deploy button for the live version");
-    assert!(page.contains("I've checked its breaking changes"), "v2.0.0 asks for the major confirmation");
+    assert_eq!(
+        page.matches("its review is done").count(),
+        2,
+        "v2.0.0 and v0.9.0 (another major either way) ask for the confirmation"
+    );
     assert!(page.contains("Roll back"));
 
     for (form, status, text) in [
-        (format!("_csrf={csrf}&version=v2.0.0"), StatusCode::BAD_REQUEST, "new major version"),
+        (format!("_csrf={csrf}&version=v2.0.0"), StatusCode::BAD_REQUEST, "another major version"),
+        (format!("_csrf={csrf}&version=v0.9.0"), StatusCode::BAD_REQUEST, "another major version"),
         (format!("_csrf={csrf}&version=v9.9.9"), StatusCode::BAD_REQUEST, "isn't in every image"),
         (format!("_csrf={csrf}&version=latest"), StatusCode::BAD_REQUEST, "isn't a release"),
         ("_csrf=wrong&version=v1.3.0".to_owned(), StatusCode::FORBIDDEN, "security token"),
