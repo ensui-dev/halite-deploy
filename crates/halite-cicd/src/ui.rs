@@ -26,13 +26,18 @@ pub const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"sel
 pub enum Nav {
     /// The overview (home).
     Overview,
+    /// Projects.
+    Projects,
     /// Servers (agents).
     Servers,
 }
 
 impl Nav {
-    const ALL: [(Self, &'static str, &'static str); 2] =
-        [(Self::Overview, "/", "Overview"), (Self::Servers, "/servers", "Servers")];
+    const ALL: [(Self, &'static str, &'static str); 3] = [
+        (Self::Overview, "/", "Overview"),
+        (Self::Projects, "/projects", "Projects"),
+        (Self::Servers, "/servers", "Servers"),
+    ];
 }
 
 /// What an htmx request says about itself (headers htmx sends).

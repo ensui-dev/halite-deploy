@@ -89,3 +89,4 @@ form.inline { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 0.75
 form.inline label { margin: 0; }
 form.inline button { margin: 0; }
 pre.command { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem 1rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+select, textarea { font: inherit; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); }
