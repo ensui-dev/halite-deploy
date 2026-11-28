@@ -28,7 +28,7 @@ use rustls::server::WebPkiClientVerifier;
 use sqlx::SqlitePool;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
@@ -102,6 +102,7 @@ pub struct Hub {
     sessions: Mutex<HashMap<i64, Session>>,
     serials: AtomicU64,
     slots: Arc<Semaphore>,
+    changes: broadcast::Sender<()>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -135,6 +136,7 @@ impl Hub {
             sessions: Mutex::new(HashMap::new()),
             serials: AtomicU64::new(0),
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            changes: broadcast::channel(16).0,
         })
     }
 
@@ -166,6 +168,18 @@ impl Hub {
             .with_single_cert(chain, key)
             .map_err(|e| tls(&e))?;
         Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+
+    /// Notified whenever an agent connects or disconnects, or [`Hub::notify`] is called
+    /// (e.g. after an admin changes the registry), so pages can refresh live.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// Tells subscribers that the agents' state changed.
+    pub fn notify(&self) {
+        let _ = self.changes.send(());
     }
 
     /// The agents connected now.
@@ -566,6 +580,7 @@ impl Hub {
         if let Some(old) = previous {
             let _ = old.kick.send(Some("replaced by a newer connection from the same agent".into()));
         }
+        self.notify();
         serial
     }
 
@@ -574,6 +589,8 @@ impl Hub {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         if sessions.get(&agent_id).is_some_and(|s| s.serial == serial) {
             sessions.remove(&agent_id);
+            drop(sessions);
+            self.notify();
             return true;
         }
         false

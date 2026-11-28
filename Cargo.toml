@@ -35,7 +35,7 @@ http-body-util = "0.1"
 ring = "0.17.14"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 toml_edit = "0.25.21"
-tokio-stream = "0.1.19"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
 x509-parser = "0.18.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 tempfile = "3.27.0"

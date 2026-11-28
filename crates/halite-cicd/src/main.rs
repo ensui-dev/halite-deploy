@@ -182,6 +182,7 @@ fn check(path: &Path) -> ExitCode {
 async fn serve(config: Config) -> Result<(), String> {
     let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
     let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+    let ca_fingerprint = ca.fingerprint.clone();
     let hub = Hub::new(pool.clone(), std::sync::Arc::new(ca), HubTiming::default());
     let acceptor = hub.acceptor().map_err(|e| e.to_string())?;
     let agent_listener = tokio::net::TcpListener::bind(config.agents.listen)
@@ -195,7 +196,11 @@ async fn serve(config: Config) -> Result<(), String> {
     let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
     let app = router(
         AppState::new(pool.clone(), ABOUT, &config.web.public_url, config.web.client_ip_header.as_deref())
-            .with_hub(hub.clone()),
+            .with_hub(hub.clone())
+            .with_enrolment(halite_cicd::web::Enrolment {
+                address: config.agents.address.clone(),
+                ca_fingerprint: ca_fingerprint.clone(),
+            }),
     );
     let prune_pool = pool.clone();
     tokio::spawn(async move {
