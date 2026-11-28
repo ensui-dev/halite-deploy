@@ -90,7 +90,10 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
   health = { backend = "http://127.0.0.1:8080/actuator/health" }
   pre_deploy = "/home/deploy/vclubroom/scripts/backup.sh"
   ```
-- **Compose driver** (the deploy sequence from F8):
+- **Drivers.** Each project in the agent's config names a driver:
+  - **`script`** (v0.1, first): the project ships its own deploy script and the agent calls it with a fixed argument list (`<script> <version> [--major] --by <login>`, `rollback --by <login>`, `status --json`), streams its output lines as `JobLog`, and maps exit codes to outcomes (Virtual Clubroom's `deploy/deploy.sh`: 0 live and healthy, 1 failed and reverted by the script, 2 bad arguments; 3 another deploy running, requested). The script owns pulling, rolling restarts, health checks, automatic revert and its own state (`~/vclubroom-deploys`); the agent reads state through `status --json`. Virtual Clubroom's script exists on its branch `feat/E22-S02-release-images` (2026-11-28); `status --json`, `--by`, the lock and line-buffered output were requested from vclubroom-dev.
+  - **`compose`** (later, for projects without their own script): the built-in sequence below.
+- **Compose driver** (the deploy sequence from F8, for the `compose` driver):
   1. pre-deploy hook (fails → abort, nothing changed);
   2. write `APP_VERSION=<version>` to the project's `.env.deploy`;
   3. `docker compose pull` for the listed services;

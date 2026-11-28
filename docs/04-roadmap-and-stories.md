@@ -28,7 +28,9 @@ Dependency outside this repo: Virtual Clubroom needs versioned images in a regis
 - **E2-S1 Connect, heartbeat, reconnect** — tokio current-thread + rustls client with client certificate; `Hello`/`Heartbeat`/`Ping`; backoff with jitter; graceful shutdown.
   *Acceptance:* with a test server: connects in < 50 ms; reconnects after the server restarts; idle private memory ≤ 4 MB.
 - **E2-S2 Local config and state** — TOML config (root-owned, validated at start with clear errors), atomic state file, job-ID idempotency.
-- **E2-S3 Compose driver** — the deploy sequence (hooks, pull, rolling restart with health checks, automatic revert); prove multi-replica rolling restart; output streamed as `JobLog`.
+- **E2-S3a Script driver** — run a project's own deploy script with a fixed argument list, stream its output, map exit codes (0 succeeded, 1 failed and reverted, 2 rejected, 3 busy), read state with `status --json`; pass the dashboard user with `--by`, and `--major` only after the dashboard's major-upgrade confirmation.
+  *Acceptance:* drives Virtual Clubroom's `deploy/deploy.sh` on a test stack: deploy, failed deploy (reverted by the script), rollback and status all reported correctly; a concurrent request gets "busy".
+- **E2-S3 Compose driver** (later; for projects without a script) — the deploy sequence (hooks, pull, rolling restart with health checks, automatic revert); prove multi-replica rolling restart; output streamed as `JobLog`.
   *Acceptance:* against a demo compose project with two replicas: a deploy keeps the site answering throughout; a deliberately broken version reverts automatically; the pre-deploy hook failing aborts with nothing changed.
 - **E2-S4 Break-glass CLI** — `deploy`, `rollback`, `status` subcommands using the same driver.
 - **E2-S5 Enrolment client** — key generation, CSR, token exchange, certificate storage and renewal.
