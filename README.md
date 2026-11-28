@@ -1,0 +1,16 @@
+# deploy-manager
+
+A self-hosted deployment manager for Docker Compose projects on VPSes: a web dashboard to deploy a chosen version, roll back, see what's live everywhere, and keep a record of who did what.
+
+- **dm-agent** runs on each application server. It connects *out* to the control plane over mutual TLS, accepts only a fixed set of commands (deploy a version, roll back, status) for the projects in its local config, and deploys with health checks and automatic revert.
+- **dm-server** is the control plane: one Rust binary with the web dashboard (axum + Maud + htmx), the agent listener, an internal CA for agent certificates, and a SQLite database.
+
+Status: **planning** — nothing is built yet.
+
+## Documents
+1. [Requirements](docs/01-requirements.md)
+2. [Design](docs/02-design.md)
+3. [Security model](docs/03-security-model.md)
+4. [Roadmap and stories](docs/04-roadmap-and-stories.md)
+5. [Decisions](docs/05-decisions.md) — made and still open
+- [Language benchmark: C vs Rust vs Go](prototypes/RESULTS.md) — why it's written in Rust

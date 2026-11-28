@@ -1,0 +1,727 @@
+{
+  "reps": 7,
+  "pings": 5000,
+  "execs": 500,
+  "results": {
+    "c-openssl": {
+      "size_bytes": 14736,
+      "runs": [
+        {
+          "startup_ms": 6.540001020766795,
+          "idle": {
+            "rss_kb": 9368,
+            "pss_kb": 4767,
+            "private_kb": 3792,
+            "peak_rss_kb": 9368,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9440,
+            "pss_kb": 4839,
+            "private_kb": 3864,
+            "peak_rss_kb": 9584,
+            "threads": 1
+          },
+          "ping_p50_us": 66.41949585173279,
+          "ping_p99_us": 107.62698366306722,
+          "exec_p50_us": 1751.9145039841533,
+          "exec_p99_us": 2492.048981366679,
+          "cpu_ms": 204.467569,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 7.127547985874116,
+          "idle": {
+            "rss_kb": 9364,
+            "pss_kb": 4766,
+            "private_kb": 3788,
+            "peak_rss_kb": 9364,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9436,
+            "pss_kb": 4836,
+            "private_kb": 3860,
+            "peak_rss_kb": 9456,
+            "threads": 1
+          },
+          "ping_p50_us": 53.93699393607676,
+          "ping_p99_us": 120.37099804729223,
+          "exec_p50_us": 2103.35549490992,
+          "exec_p99_us": 3765.845001908019,
+          "cpu_ms": 200.365436,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 9.881559992209077,
+          "idle": {
+            "rss_kb": 9372,
+            "pss_kb": 4788,
+            "private_kb": 3820,
+            "peak_rss_kb": 9372,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9444,
+            "pss_kb": 4858,
+            "private_kb": 3892,
+            "peak_rss_kb": 9464,
+            "threads": 1
+          },
+          "ping_p50_us": 54.95199002325535,
+          "ping_p99_us": 106.42700362950563,
+          "exec_p50_us": 1496.14701513201,
+          "exec_p99_us": 2486.854005837813,
+          "cpu_ms": 172.606204,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 6.413419003365561,
+          "idle": {
+            "rss_kb": 9296,
+            "pss_kb": 4705,
+            "private_kb": 3732,
+            "peak_rss_kb": 9296,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9368,
+            "pss_kb": 4777,
+            "private_kb": 3804,
+            "peak_rss_kb": 9388,
+            "threads": 1
+          },
+          "ping_p50_us": 38.95649570040405,
+          "ping_p99_us": 104.88499538041651,
+          "exec_p50_us": 1419.1329973982647,
+          "exec_p99_us": 2435.6810026802123,
+          "cpu_ms": 148.601285,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 6.421183992642909,
+          "idle": {
+            "rss_kb": 9328,
+            "pss_kb": 4707,
+            "private_kb": 3732,
+            "peak_rss_kb": 9328,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9400,
+            "pss_kb": 4780,
+            "private_kb": 3804,
+            "peak_rss_kb": 9548,
+            "threads": 1
+          },
+          "ping_p50_us": 63.06299474090338,
+          "ping_p99_us": 121.82298814877868,
+          "exec_p50_us": 1544.27949746605,
+          "exec_p99_us": 2569.539996329695,
+          "cpu_ms": 190.999386,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 7.302985992282629,
+          "idle": {
+            "rss_kb": 9408,
+            "pss_kb": 4769,
+            "private_kb": 3784,
+            "peak_rss_kb": 9408,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9480,
+            "pss_kb": 4845,
+            "private_kb": 3856,
+            "peak_rss_kb": 9480,
+            "threads": 1
+          },
+          "ping_p50_us": 47.38848656415939,
+          "ping_p99_us": 97.64800779521465,
+          "exec_p50_us": 1647.9414916830137,
+          "exec_p99_us": 2865.807997295633,
+          "cpu_ms": 180.520965,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 6.9770439877174795,
+          "idle": {
+            "rss_kb": 9376,
+            "pss_kb": 4761,
+            "private_kb": 3788,
+            "peak_rss_kb": 9376,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 9448,
+            "pss_kb": 4833,
+            "private_kb": 3860,
+            "peak_rss_kb": 9464,
+            "threads": 1
+          },
+          "ping_p50_us": 70.20549674052745,
+          "ping_p99_us": 125.77101006172597,
+          "exec_p50_us": 1702.7280118782073,
+          "exec_p99_us": 2968.804008560255,
+          "cpu_ms": 205.756308,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        }
+      ]
+    },
+    "c-mbedtls-static": {
+      "size_bytes": 1907424,
+      "runs": [
+        {
+          "startup_ms": 5.7423110119998455,
+          "idle": {
+            "rss_kb": 1904,
+            "pss_kb": 1896,
+            "private_kb": 1896,
+            "peak_rss_kb": 1904,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 2044,
+            "threads": 1
+          },
+          "ping_p50_us": 69.09649528097361,
+          "ping_p99_us": 117.628020234406,
+          "exec_p50_us": 2021.4079995639622,
+          "exec_p99_us": 3080.398979363963,
+          "cpu_ms": 225.452968,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 10.558876994764432,
+          "idle": {
+            "rss_kb": 1904,
+            "pss_kb": 1896,
+            "private_kb": 1896,
+            "peak_rss_kb": 1904,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 1988,
+            "threads": 1
+          },
+          "ping_p50_us": 52.04651097301394,
+          "ping_p99_us": 373.31299972720444,
+          "exec_p50_us": 1671.7585094738752,
+          "exec_p99_us": 2722.489007283002,
+          "cpu_ms": 193.536993,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 5.951605009613559,
+          "idle": {
+            "rss_kb": 1908,
+            "pss_kb": 1900,
+            "private_kb": 1900,
+            "peak_rss_kb": 1908,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 1988,
+            "threads": 1
+          },
+          "ping_p50_us": 41.524486732669175,
+          "ping_p99_us": 343.353021889925,
+          "exec_p50_us": 1463.8190041296184,
+          "exec_p99_us": 2592.1500055119395,
+          "cpu_ms": 176.564665,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 5.465291003929451,
+          "idle": {
+            "rss_kb": 1904,
+            "pss_kb": 1896,
+            "private_kb": 1896,
+            "peak_rss_kb": 1904,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 1988,
+            "threads": 1
+          },
+          "ping_p50_us": 68.71999357827008,
+          "ping_p99_us": 124.80499572120607,
+          "exec_p50_us": 1541.2000066135079,
+          "exec_p99_us": 2532.8700139652938,
+          "cpu_ms": 197.003813,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 7.540798978880048,
+          "idle": {
+            "rss_kb": 1904,
+            "pss_kb": 1896,
+            "private_kb": 1896,
+            "peak_rss_kb": 1904,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 1988,
+            "threads": 1
+          },
+          "ping_p50_us": 36.501005524769425,
+          "ping_p99_us": 145.61798889189959,
+          "exec_p50_us": 1557.5375000480562,
+          "exec_p99_us": 2433.6599744856358,
+          "cpu_ms": 162.433555,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 5.2725140121765435,
+          "idle": {
+            "rss_kb": 1904,
+            "pss_kb": 1896,
+            "private_kb": 1896,
+            "peak_rss_kb": 1904,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1988,
+            "pss_kb": 1980,
+            "private_kb": 1980,
+            "peak_rss_kb": 2044,
+            "threads": 1
+          },
+          "ping_p50_us": 41.97850648779422,
+          "ping_p99_us": 74.37102613039315,
+          "exec_p50_us": 1826.7570121679455,
+          "exec_p99_us": 3043.86398056522,
+          "cpu_ms": 188.148539,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 7.643648976227269,
+          "idle": {
+            "rss_kb": 1900,
+            "pss_kb": 1892,
+            "private_kb": 1892,
+            "peak_rss_kb": 1900,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 1980,
+            "pss_kb": 1972,
+            "private_kb": 1972,
+            "peak_rss_kb": 1980,
+            "threads": 1
+          },
+          "ping_p50_us": 74.7050071367994,
+          "ping_p99_us": 166.98500257916749,
+          "exec_p50_us": 1881.0389883583412,
+          "exec_p99_us": 2912.005002144724,
+          "cpu_ms": 229.007528,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        }
+      ]
+    },
+    "rust": {
+      "size_bytes": 1546168,
+      "runs": [
+        {
+          "startup_ms": 1.8887740152422339,
+          "idle": {
+            "rss_kb": 3572,
+            "pss_kb": 1636,
+            "private_kb": 1624,
+            "peak_rss_kb": 3572,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3616,
+            "pss_kb": 1680,
+            "private_kb": 1668,
+            "peak_rss_kb": 3712,
+            "threads": 1
+          },
+          "ping_p50_us": 43.759995605796576,
+          "ping_p99_us": 104.3250085785985,
+          "exec_p50_us": 1711.73301350791,
+          "exec_p99_us": 2770.6990076694638,
+          "cpu_ms": 145.13628,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 2.380666002864018,
+          "idle": {
+            "rss_kb": 3656,
+            "pss_kb": 1712,
+            "private_kb": 1700,
+            "peak_rss_kb": 3656,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3700,
+            "pss_kb": 1756,
+            "private_kb": 1744,
+            "peak_rss_kb": 3924,
+            "threads": 1
+          },
+          "ping_p50_us": 38.53549424093217,
+          "ping_p99_us": 73.03798338398337,
+          "exec_p50_us": 1503.390507423319,
+          "exec_p99_us": 2500.6820214912295,
+          "cpu_ms": 131.539487,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 1.8510509980842471,
+          "idle": {
+            "rss_kb": 3584,
+            "pss_kb": 1640,
+            "private_kb": 1628,
+            "peak_rss_kb": 3584,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3628,
+            "pss_kb": 1685,
+            "private_kb": 1672,
+            "peak_rss_kb": 3660,
+            "threads": 1
+          },
+          "ping_p50_us": 44.448504922911525,
+          "ping_p99_us": 109.57400081679225,
+          "exec_p50_us": 1832.6169956708327,
+          "exec_p99_us": 2678.899996681139,
+          "cpu_ms": 152.760944,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 1.903533993754536,
+          "idle": {
+            "rss_kb": 3580,
+            "pss_kb": 1637,
+            "private_kb": 1624,
+            "peak_rss_kb": 3580,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3624,
+            "pss_kb": 1681,
+            "private_kb": 1668,
+            "peak_rss_kb": 3788,
+            "threads": 1
+          },
+          "ping_p50_us": 33.657008316367865,
+          "ping_p99_us": 152.03998191282153,
+          "exec_p50_us": 1638.766989344731,
+          "exec_p99_us": 2848.9990218076855,
+          "cpu_ms": 140.279879,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 2.572766999946907,
+          "idle": {
+            "rss_kb": 3548,
+            "pss_kb": 1604,
+            "private_kb": 1592,
+            "peak_rss_kb": 3548,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3592,
+            "pss_kb": 1648,
+            "private_kb": 1636,
+            "peak_rss_kb": 3688,
+            "threads": 1
+          },
+          "ping_p50_us": 32.4180000461638,
+          "ping_p99_us": 312.0850014965981,
+          "exec_p50_us": 1483.9259965810925,
+          "exec_p99_us": 2653.9140089880675,
+          "cpu_ms": 132.377219,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 2.929154987214133,
+          "idle": {
+            "rss_kb": 3564,
+            "pss_kb": 1620,
+            "private_kb": 1608,
+            "peak_rss_kb": 3564,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3608,
+            "pss_kb": 1665,
+            "private_kb": 1652,
+            "peak_rss_kb": 3704,
+            "threads": 1
+          },
+          "ping_p50_us": 45.993016101419926,
+          "ping_p99_us": 103.23699098080397,
+          "exec_p50_us": 1797.9059921344742,
+          "exec_p99_us": 3108.12599491328,
+          "cpu_ms": 158.104258,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 1.9618710211943835,
+          "idle": {
+            "rss_kb": 3584,
+            "pss_kb": 1641,
+            "private_kb": 1628,
+            "peak_rss_kb": 3584,
+            "threads": 1
+          },
+          "loaded": {
+            "rss_kb": 3628,
+            "pss_kb": 1685,
+            "private_kb": 1672,
+            "peak_rss_kb": 3628,
+            "threads": 1
+          },
+          "ping_p50_us": 61.418511904776096,
+          "ping_p99_us": 130.0930161960423,
+          "exec_p50_us": 1845.0475035933778,
+          "exec_p99_us": 3473.6090165097266,
+          "cpu_ms": 181.163174,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        }
+      ]
+    },
+    "go": {
+      "size_bytes": 4804768,
+      "runs": [
+        {
+          "startup_ms": 3.8144889986142516,
+          "idle": {
+            "rss_kb": 8688,
+            "pss_kb": 8672,
+            "private_kb": 8672,
+            "peak_rss_kb": 8688,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 10936,
+            "pss_kb": 10920,
+            "private_kb": 10920,
+            "peak_rss_kb": 10936,
+            "threads": 5
+          },
+          "ping_p50_us": 40.883998735807836,
+          "ping_p99_us": 80.44700371101499,
+          "exec_p50_us": 1557.8015008941293,
+          "exec_p99_us": 2893.7050083186477,
+          "cpu_ms": 244.289026,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 4.375154996523634,
+          "idle": {
+            "rss_kb": 8708,
+            "pss_kb": 8692,
+            "private_kb": 8692,
+            "peak_rss_kb": 8708,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 8900,
+            "pss_kb": 8884,
+            "private_kb": 8884,
+            "peak_rss_kb": 8900,
+            "threads": 5
+          },
+          "ping_p50_us": 87.62501238379627,
+          "ping_p99_us": 214.2240118701011,
+          "exec_p50_us": 1992.5284868804738,
+          "exec_p99_us": 2852.692996384576,
+          "cpu_ms": 378.872626,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 3.8858799962326884,
+          "idle": {
+            "rss_kb": 8688,
+            "pss_kb": 8672,
+            "private_kb": 8672,
+            "peak_rss_kb": 8688,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 10932,
+            "pss_kb": 10916,
+            "private_kb": 10916,
+            "peak_rss_kb": 10932,
+            "threads": 5
+          },
+          "ping_p50_us": 82.12549437303096,
+          "ping_p99_us": 135.73799515143037,
+          "exec_p50_us": 1869.5034814300016,
+          "exec_p99_us": 2987.618005136028,
+          "cpu_ms": 363.875568,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 4.2707840038929135,
+          "idle": {
+            "rss_kb": 8692,
+            "pss_kb": 8676,
+            "private_kb": 8676,
+            "peak_rss_kb": 8692,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 8884,
+            "pss_kb": 8868,
+            "private_kb": 8868,
+            "peak_rss_kb": 8884,
+            "threads": 5
+          },
+          "ping_p50_us": 58.669495047070086,
+          "ping_p99_us": 102.17001545242965,
+          "exec_p50_us": 1919.175498187542,
+          "exec_p99_us": 2629.744994919747,
+          "cpu_ms": 316.109538,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 4.325171001255512,
+          "idle": {
+            "rss_kb": 8692,
+            "pss_kb": 8676,
+            "private_kb": 8676,
+            "peak_rss_kb": 8692,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 10932,
+            "pss_kb": 10916,
+            "private_kb": 10916,
+            "peak_rss_kb": 10932,
+            "threads": 5
+          },
+          "ping_p50_us": 36.175508284941316,
+          "ping_p99_us": 97.70400356501341,
+          "exec_p50_us": 1505.8235148899257,
+          "exec_p99_us": 2069.224021397531,
+          "cpu_ms": 225.665067,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 3.514954005368054,
+          "idle": {
+            "rss_kb": 8696,
+            "pss_kb": 8680,
+            "private_kb": 8680,
+            "peak_rss_kb": 8696,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 10936,
+            "pss_kb": 10920,
+            "private_kb": 10920,
+            "peak_rss_kb": 10936,
+            "threads": 5
+          },
+          "ping_p50_us": 43.86249929666519,
+          "ping_p99_us": 121.64399959146976,
+          "exec_p50_us": 1546.2410083273426,
+          "exec_p99_us": 2220.844995463267,
+          "cpu_ms": 247.6847,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        },
+        {
+          "startup_ms": 3.271447989391163,
+          "idle": {
+            "rss_kb": 8688,
+            "pss_kb": 8672,
+            "private_kb": 8672,
+            "peak_rss_kb": 8688,
+            "threads": 5
+          },
+          "loaded": {
+            "rss_kb": 8884,
+            "pss_kb": 8868,
+            "private_kb": 8868,
+            "peak_rss_kb": 8884,
+            "threads": 5
+          },
+          "ping_p50_us": 72.09800241980702,
+          "ping_p99_us": 128.58700938522816,
+          "exec_p50_us": 1912.978506879881,
+          "exec_p99_us": 2996.613009599969,
+          "cpu_ms": 352.469832,
+          "errors": 0,
+          "rejected": 380,
+          "exit_code": 0
+        }
+      ]
+    }
+  }
+}

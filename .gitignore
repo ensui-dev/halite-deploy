@@ -1,0 +1,5 @@
+/target/
+/prototypes/bin/
+/prototypes/rust/target/
+/prototypes/certs/*.pem
+/prototypes/certs/*.key
