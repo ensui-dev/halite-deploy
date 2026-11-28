@@ -8,7 +8,7 @@ Status: draft for review, 2026-11-28. Crate versions are the latest stable on th
             browser (behind Cloudflare Access)
                    │ HTTPS, through the Cloudflare Tunnel
 ┌──────────────────▼───────────────────────────┐
-│ dm-server (control plane) — one Rust binary  │
+│ halite-server (control plane) — one Rust binary  │
 │  • web: axum + Maud + htmx (port A, local)   │
 │  • agent listener: TLS 1.3 + mTLS (port B)   │
 │  • SQLite: users, projects, jobs, audit      │
@@ -18,7 +18,7 @@ Status: draft for review, 2026-11-28. Crate versions are the latest stable on th
                    │ agents connect OUT, mutual TLS, long-lived
      ┌─────────────┴──────────────┐
 ┌────┴──────────────────┐   ┌─────┴─────────────────┐
-│ dm-agent (prod VPS)   │   │ dm-agent (other VPS)  │
+│ halite-agent (prod VPS)   │   │ halite-agent (other VPS)  │
 │  • fixed command set  │   │                       │
 │  • compose driver     │   │                       │
 │  • local config wins  │   │                       │
@@ -34,21 +34,21 @@ Principles:
 ## 2.2 Repository layout (Cargo workspace)
 
 ```
-deploy-manager/
+halite/
   Cargo.toml                 workspace
   crates/
-    dm-proto/                messages, framing, version parsing (no I/O) — shared, fuzzed
-    dm-agent/                agent binary
-    dm-server/               control plane binary
-  assets/                    css, htmx, dm-fill.js (embedded into dm-server at build time)
+    halite-proto/                messages, framing, version parsing (no I/O) — shared, fuzzed
+    halite-agent/                agent binary
+    halite-server/               control plane binary
+  assets/                    css, htmx, hl-fill.js (embedded into halite-server at build time)
   migrations/                SQLite migrations
-  fuzz/                      cargo-fuzz targets for dm-proto
+  fuzz/                      cargo-fuzz targets for halite-proto
   bench/                     footprint harness (from prototypes/), run in CI
   docs/
   prototypes/                the C/Rust/Go comparison (kept for reference)
 ```
 
-## 2.3 Protocol (dm-proto)
+## 2.3 Protocol (halite-proto)
 
 - Transport: TLS 1.3 only, mutual authentication, over TCP. One long-lived connection per agent.
 - Framing: 4-byte big-endian length (1..=65,536) + payload. Larger or zero-length frames close the connection (as in the prototypes).
@@ -74,13 +74,13 @@ Agent → control plane:
 
 Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_id` (after a reconnect) returns the stored result instead of running again.
 
-## 2.4 Agent (dm-agent)
+## 2.4 Agent (halite-agent)
 
 - **Runtime:** tokio current-thread runtime + tokio-rustls (rustls 0.23, ring provider). Single thread keeps memory near the prototype's.
-- **Config** `/etc/dm-agent/config.toml`, root-owned, read-only to the agent:
+- **Config** `/etc/halite-agent/config.toml`, root-owned, read-only to the agent:
   ```toml
-  server = "dm.example.net:7443"
-  ca = "/etc/dm-agent/ca.pem"            # pins the control plane's CA
+  server = "halite.example.net:7443"
+  ca = "/etc/halite-agent/ca.pem"            # pins the control plane's CA
   [[project]]
   name = "vclubroom"
   compose_dir = "/home/deploy/vclubroom"
@@ -98,12 +98,12 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
   5. any failure → write the previous version back and repeat steps 3–4 (automatic revert), report `RolledBack`;
   6. success → update local state, post-deploy hook.
   Commands are spawned with argument arrays and a cleared environment; output lines stream as `JobLog`.
-- **Local state** `/var/lib/dm-agent/state.json`: per project live and previous version, recent job IDs. Written atomically (write + rename).
-- **Command line** (break glass, F17): `dm-agent deploy <project> <version>`, `dm-agent rollback <project>`, `dm-agent status`, `dm-agent enrol <server> <token>`. Same code path as remote commands.
+- **Local state** `/var/lib/halite-agent/state.json`: per project live and previous version, recent job IDs. Written atomically (write + rename).
+- **Command line** (break glass, F17): `halite-agent deploy <project> <version>`, `halite-agent rollback <project>`, `halite-agent status`, `halite-agent enrol <server> <token>`. Same code path as remote commands.
 - **Enrolment:** the agent generates its key pair locally (P-256), sends a CSR with the one-time token, receives its certificate; the private key never leaves the host. Certificates last 90 days and renew automatically at two-thirds of their life.
 - **Packaging:** static musl binary + systemd unit (hardening in the security model).
 
-## 2.5 Control plane (dm-server)
+## 2.5 Control plane (halite-server)
 
 - **Stack:** axum 0.8, tokio, tower-http (compression, timeouts, security headers), Maud 0.27 for HTML, sqlx 0.9 with SQLite (compile-time-checked queries, offline mode in CI), tower-sessions with a SQLite store, argon2 (Argon2id), totp-rs, rcgen for the internal CA, oci-client for the registry, tracing for logs.
 - **Two listeners:**
@@ -117,10 +117,10 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 
 ## 2.6 Frontend (axum + Maud + htmx)
 
-- **Components** are Rust functions returning `Markup` with typed props (`fn deploy_row(d: &Deployment) -> Markup`), in `dm-server/src/ui/`. A small in-house set: layout, nav, button, badge, table, dialog, form fields, toast, skeleton, log viewer.
+- **Components** are Rust functions returning `Markup` with typed props (`fn deploy_row(d: &Deployment) -> Markup`), in `halite-server/src/ui/`. A small in-house set: layout, nav, button, badge, table, dialog, form fields, toast, skeleton, log viewer.
 - **Navigation without reloads:** `hx-boost="true"` on the body. An `HxRequest` extractor tells handlers whether to return the whole page or only `#content`; `HX-Push-Url`/title handled centrally. The `preload` extension fetches on hover.
 - **Streamed holes (PPR-style):** a `suspense(id, skeleton, future)` helper.
-  - Full page load: the response streams the pre-rendered shell first (rendered once at startup and kept as bytes), then each hole's HTML as its future completes, in any order, wrapped in `<dm-fill for="id">`. A ≈ 20-line custom element (`assets/dm-fill.js`) moves it into place. No inline scripts.
+  - Full page load: the response streams the pre-rendered shell first (rendered once at startup and kept as bytes), then each hole's HTML as its future completes, in any order, wrapped in `<hl-fill for="id">`. A ≈ 20-line custom element (`assets/hl-fill.js`) moves it into place. No inline scripts.
   - htmx navigation: the hole renders as its skeleton with `hx-get="/fragments/<id>" hx-trigger="load"`.
   Used for registry versions and anything else that calls out over the network.
 - **Live updates:** Server-Sent Events (htmx `sse` extension) push rendered HTML for job logs, job status and agent online/offline badges.
@@ -129,6 +129,6 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 
 ## 2.7 Deployment of the system itself
 
-- dm-server runs on the Forgejo VPS as its own system user, data in `/var/lib/dm-server` (0700), as a systemd service with the hardening from the security model; separated from the CI runners (D4).
-- dm-agent runs on each application VPS as its own system user.
-- Releases of deploy-manager itself: tagged binaries built in CI (x86-64 and arm64, musl). The agent can't update itself in v0.1.
+- halite-server runs on the Forgejo VPS as its own system user, data in `/var/lib/halite-server` (0700), as a systemd service with the hardening from the security model; separated from the CI runners (D4).
+- halite-agent runs on each application VPS as its own system user.
+- Releases of Halite itself: tagged binaries built in CI (x86-64 and arm64, musl). The agent can't update itself in v0.1.

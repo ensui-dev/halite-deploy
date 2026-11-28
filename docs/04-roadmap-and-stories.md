@@ -6,8 +6,8 @@ Status: draft for review, 2026-11-28. Story IDs follow `E<epic>-S<story>`; branc
 
 | Epic | Goal | Done when |
 |---|---|---|
-| **E1 Foundations** | workspace, CI, protocol crate | CI green with fmt/clippy/tests/deny/audit/fuzz; `dm-proto` complete and fuzzed |
-| **E2 Agent** | an agent that deploys and rolls back a compose project, remotely and by hand | Virtual Clubroom deploys and rolls back on a test stack via `dm-agent` CLI and via a test control plane |
+| **E1 Foundations** | workspace, CI, protocol crate | CI green with fmt/clippy/tests/deny/audit/fuzz; `halite-proto` complete and fuzzed |
+| **E2 Agent** | an agent that deploys and rolls back a compose project, remotely and by hand | Virtual Clubroom deploys and rolls back on a test stack via `halite-agent` CLI and via a test control plane |
 | **E3 Control plane core** | server skeleton, agent hub, CA and enrolment, accounts, audit | agent enrols and stays connected; admin signs in with TOTP; audit records it all |
 | **E4 Dashboard** | the web interface | deploy/rollback from the browser with live logs; history; PPR-style streamed pages |
 | **E5 Hardening and first production use** | review, backups, runbook, Virtual Clubroom in production | security review passed; Virtual Clubroom production deployed through it |
@@ -43,7 +43,7 @@ Dependency outside this repo: Virtual Clubroom needs versioned images in a regis
 
 ### E4 Dashboard
 - **E4-S1 Layout and components** — Maud layout and component set, CSS tokens and dark mode, `hx-boost` navigation with the `HxRequest` extractor, htmx config hardening, CSP.
-- **E4-S2 Streamed holes** — `suspense()` helper, pre-rendered shell, `dm-fill` custom element, lazy fragments during navigation.
+- **E4-S2 Streamed holes** — `suspense()` helper, pre-rendered shell, `hl-fill` custom element, lazy fragments during navigation.
   *Acceptance:* a page with a 300 ms hole sends its first byte in < 20 ms and fills the hole without inline scripts; the same page via navigation shows the skeleton then the content.
 - **E4-S3 Servers and projects pages** — enrol/revoke agents (shows the enrolment command), define projects, live online badges over SSE.
 - **E4-S4 Versions** — registry client, tag filtering, cache, signed webhook refresh, refresh button.
@@ -54,7 +54,7 @@ Dependency outside this repo: Virtual Clubroom needs versioned images in a regis
 ### E5 Hardening and first production use
 - **E5-S1 Security review** — walk the threat table, test each mitigation, fix findings.
 - **E5-S2 Backups** — scheduled `VACUUM INTO` + CA copy, restore procedure tested.
-- **E5-S3 Runbook** — install, enrol, upgrade, break-glass deploy, CA rotation, restore.
+- **E5-S3 Runbook** — install, enrol, upgrade, break-glass deploy, CA rotation, restore, and firewall setup for the agent port (host nftables rules for IPv4 and IPv6 as the baseline; provider firewalls such as OVH's Edge Network Firewall as an optional layer, after checking their current limits).
 - **E5-S4 Virtual Clubroom in production** — agent on the production VPS, project defined, first real deploy and rollback.
 
 ## 4.3 First three stories in order

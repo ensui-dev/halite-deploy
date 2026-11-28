@@ -17,10 +17,10 @@ This system can change what runs in production, so it is designed so that no sin
 
 ## 3.2 Actors and trust boundaries
 
-- **Browser user** → Cloudflare Access → Tunnel → dm-server web listener (127.0.0.1).
-- **Agent** → public agent port → dm-server agent listener (mutual TLS).
+- **Browser user** → Cloudflare Access → Tunnel → halite-server web listener (127.0.0.1).
+- **Agent** → public agent port → halite-server agent listener (mutual TLS).
 - **Forgejo CI runners** share the control plane's VPS and execute pull-request code: treated as **untrusted neighbours**.
-- **Registry and forge webhooks** → dm-server (HMAC-signed).
+- **Registry and forge webhooks** → halite-server (HMAC-signed).
 - **Application VPS** trusts its local agent config, not the control plane.
 
 ## 3.3 Threats and mitigations
@@ -32,7 +32,7 @@ This system can change what runs in production, so it is designed so that no sin
 | T3 | Stolen agent key | Certificates last 90 days; revocation disconnects at once and denies the serial; agent port limited to known agent addresses; key file 0600 owned by the agent user. |
 | T4 | Impersonating the control plane to an agent | Agent pins the internal CA; TLS 1.3 only; server name checked. |
 | T5 | Command injection on the agent | Typed messages (`deny_unknown_fields`), strict version grammar, processes spawned with argument arrays and a cleared environment, hooks are fixed paths from local config. Parsers fuzzed in CI. |
-| T6 | CI runner on the same VPS reads control-plane secrets | dm-server runs as its own user; `/var/lib/dm-server` 0700; runners as another user with rootless Docker and no access to the host's Docker socket; systemd `ProtectHome`, `PrivateTmp`. CA key file 0600. Alternative if this proves weak: move dm-server to its own small VPS (D4). |
+| T6 | CI runner on the same VPS reads control-plane secrets | halite-server runs as its own user; `/var/lib/halite-server` 0700; runners as another user with rootless Docker and no access to the host's Docker socket; systemd `ProtectHome`, `PrivateTmp`. CA key file 0600. Alternative if this proves weak: move halite-server to its own small VPS (D4). |
 | T7 | Session theft / CSRF | Cookies `Secure; HttpOnly; SameSite=Strict`, `__Host-` prefix; CSRF token sent by htmx in a header (`hx-headers`) and checked on every state-changing request, plus an `Origin` check; sessions bound to the user agent, rotated at sign-in, 12 h idle expiry. |
 | T8 | XSS | Maud escapes everything by default; `PreEscaped` banned for user data (lint/review rule); CSP `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`; htmx eval and script-tag processing off; no inline scripts (the streaming helper uses a custom element). Job log lines are escaped text. |
 | T9 | Brute-force sign-in | Argon2id; per-account and per-address rate limits with backoff; mandatory TOTP; TOTP codes single-use within their window; all failures audited. Cloudflare Access in front adds an identity check before the page loads. |
@@ -46,13 +46,13 @@ This system can change what runs in production, so it is designed so that no sin
 
 ## 3.4 Host hardening
 
-**dm-agent systemd unit:** dedicated user `dm-agent` (member of the `docker` group, which is root-equivalent: accepted and documented, because deploying containers needs it), `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=` only `/var/lib/dm-agent` and the listed compose directories' `.env.deploy`, `ProtectHome=read-only` (compose dirs whitelisted), `PrivateTmp=yes`, `CapabilityBoundingSet=` (empty), `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `SystemCallFilter=@system-service`, `MemoryMax=64M`.
+**halite-agent systemd unit:** dedicated user `halite-agent` (member of the `docker` group, which is root-equivalent: accepted and documented, because deploying containers needs it), `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=` only `/var/lib/halite-agent` and the listed compose directories' `.env.deploy`, `ProtectHome=read-only` (compose dirs whitelisted), `PrivateTmp=yes`, `CapabilityBoundingSet=` (empty), `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `SystemCallFilter=@system-service`, `MemoryMax=64M`.
 
-**dm-server systemd unit:** dedicated user `dm-server`, the same sandboxing, `ReadWritePaths=/var/lib/dm-server`, no Docker access at all.
+**halite-server systemd unit:** dedicated user `halite-server`, the same sandboxing, `ReadWritePaths=/var/lib/halite-server`, no Docker access at all.
 
 ## 3.5 Security practices in the project
 
-- Every parser in `dm-proto` has a fuzz target; CI runs each for a fixed time per pull request and longer nightly.
+- Every parser in `halite-proto` has a fuzz target; CI runs each for a fixed time per pull request and longer nightly.
 - `#![forbid(unsafe_code)]` in all three crates (dependencies like ring contain audited unsafe/assembly; accepted).
 - Security-relevant changes get a threat-model check against this table before merging.
 - A security review before the first production use (story E5-S1).
