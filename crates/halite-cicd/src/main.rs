@@ -15,6 +15,12 @@
 //! - `halite-cicd agent list [--config PATH]`
 //! - `halite-cicd agent revoke <name> [--config PATH]`: stop accepting it (a connected
 //!   agent is disconnected within seconds)
+//!
+//! Private container registries (to list versions):
+//! - `halite-cicd registry login <host> --username <user> [--config PATH]`: reads the
+//!   password or token from standard input (never the command line) and stores it sealed
+//! - `halite-cicd registry logout <host> [--config PATH]`
+//! - `halite-cicd registry list [--config PATH]`
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -39,7 +45,19 @@ enum Command {
     Agent { config: PathBuf, action: AgentAction },
     User { config: PathBuf, action: UserAction },
     Audit { config: PathBuf, limit: i64 },
+    Registry { config: PathBuf, action: RegistryAction },
     Usage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RegistryAction {
+    Login(String, String),
+    Logout(String),
+    List,
+}
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 253 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,8 +139,66 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
+        [cmd, sub, rest @ ..] if cmd == "registry" => {
+            let (action, rest): (Option<RegistryAction>, &[String]) = match (sub.as_str(), rest) {
+                ("list", rest) => (Some(RegistryAction::List), rest),
+                ("login", [host, flag, user, rest @ ..])
+                    if flag == "--username" && valid_host(host) && !user.is_empty() =>
+                {
+                    (Some(RegistryAction::Login(host.clone(), user.clone())), rest)
+                }
+                ("logout", [host, rest @ ..]) if valid_host(host) => {
+                    (Some(RegistryAction::Logout(host.clone())), rest)
+                }
+                _ => (None, rest),
+            };
+            match (action, config(rest)) {
+                (Some(action), Some(config)) => Command::Registry { config, action },
+                _ => Command::Usage,
+            }
+        }
         _ => Command::Usage,
     }
+}
+
+async fn registry_command(config: &Config, action: RegistryAction) -> Result<(), String> {
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    match action {
+        RegistryAction::Login(host, user) => {
+            let keys =
+                halite_cicd::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
+            eprintln!("Password or token for {user} at {host} (read from standard input):");
+            let mut secret = String::new();
+            std::io::stdin().read_line(&mut secret).map_err(|e| e.to_string())?;
+            let secret = secret.trim_end_matches(['\r', '\n']);
+            if secret.is_empty() {
+                return Err("no password or token given".into());
+            }
+            halite_cicd::versions::set_credentials(&pool, &keys, &host, &user, secret)
+                .await
+                .map_err(|e| e.to_string())?;
+            audit_cli(&pool, "registry.login", &host, None).await;
+            println!("Credentials for {host} stored (sealed with {}/secret.key).", config.data_dir.display());
+        }
+        RegistryAction::Logout(host) => {
+            if halite_cicd::versions::remove_credentials(&pool, &host).await.map_err(|e| e.to_string())? {
+                audit_cli(&pool, "registry.logout", &host, None).await;
+                println!("Credentials for {host} removed.");
+            } else {
+                println!("No credentials stored for {host}.");
+            }
+        }
+        RegistryAction::List => {
+            let hosts = halite_cicd::versions::credential_hosts(&pool).await.map_err(|e| e.to_string())?;
+            if hosts.is_empty() {
+                println!("No registry credentials; public images need none.");
+            }
+            for (host, user) in hosts {
+                println!("{host}: {user}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn usage() -> String {
@@ -131,7 +207,9 @@ fn usage() -> String {
          {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
-         {0} audit [--limit N] [--config PATH]\n(default config {1})",
+         {0} audit [--limit N] [--config PATH]\n       \
+         {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
+         {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -183,6 +261,7 @@ async fn serve(config: Config) -> Result<(), String> {
     let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
     let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
     let ca_fingerprint = ca.fingerprint.clone();
+    let keys = halite_cicd::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
     let hub = Hub::new(pool.clone(), std::sync::Arc::new(ca), HubTiming::default());
     let acceptor = hub.acceptor().map_err(|e| e.to_string())?;
     let agent_listener = tokio::net::TcpListener::bind(config.agents.listen)
@@ -200,7 +279,8 @@ async fn serve(config: Config) -> Result<(), String> {
             .with_enrolment(halite_cicd::web::Enrolment {
                 address: config.agents.address.clone(),
                 ca_fingerprint: ca_fingerprint.clone(),
-            }),
+            })
+            .with_keys(std::sync::Arc::new(keys)),
     );
     let prune_pool = pool.clone();
     tokio::spawn(async move {
@@ -469,6 +549,9 @@ fn main() -> ExitCode {
         Command::Agent { config, action } => {
             admin(&config, |c| async move { agent_command(&c, action).await })
         }
+        Command::Registry { config, action } => {
+            admin(&config, |c| async move { registry_command(&c, action).await })
+        }
         Command::Usage => {
             eprintln!("{}", usage());
             ExitCode::from(2)
@@ -498,6 +581,18 @@ mod tests {
             parse(&args(&["agent", "add", "prod", "--config", "/a"])),
             Command::Agent { config: PathBuf::from("/a"), action: AgentAction::Add("prod".parse().unwrap()) }
         );
+        assert_eq!(
+            parse(&args(&["registry", "login", "ghcr.io", "--username", "bot"])),
+            Command::Registry {
+                config: PathBuf::from(config::DEFAULT_PATH),
+                action: RegistryAction::Login("ghcr.io".into(), "bot".into())
+            }
+        );
+        assert_eq!(
+            parse(&args(&["registry", "login", "ghcr.io", "--username", "bot", "secret"])),
+            Command::Usage
+        );
+        assert_eq!(parse(&args(&["registry", "logout", "bad host"])), Command::Usage);
         assert_eq!(
             parse(&args(&["agent", "list"])),
             Command::Agent { config: PathBuf::from(config::DEFAULT_PATH), action: AgentAction::List }

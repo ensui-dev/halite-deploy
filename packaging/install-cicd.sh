@@ -36,6 +36,10 @@ done
 [ "$(id -u)" = 0 ] || die "run as root (sudo ./install-cicd.sh ...)"
 [ -x "$binary" ] || die "no executable halite-cicd binary at $binary"
 version=$("$binary" --version) || die "$binary doesn't run on this machine (wrong architecture?)"
+# Reading version lists from registries over HTTPS needs the system's CA certificates.
+if ! ls /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt >/dev/null 2>&1; then
+    printf 'install-cicd.sh: warning: no system CA certificates found; install the ca-certificates package or versions from registries cannot be read\n' >&2
+fi
 
 if ! id -u "$user" >/dev/null 2>&1; then
   useradd --system --no-create-home --home-dir /var/lib/halite-cicd --shell /usr/sbin/nologin "$user"

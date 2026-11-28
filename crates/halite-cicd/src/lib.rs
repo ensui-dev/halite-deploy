@@ -11,10 +11,13 @@ pub mod hub;
 pub mod jobs;
 pub mod project_pages;
 pub mod projects;
+pub mod registry;
+pub mod secrets;
 pub mod servers;
 pub mod signin;
 pub mod stream;
 pub mod ui;
+pub mod versions;
 pub mod web;
 
 pub use config::Config;

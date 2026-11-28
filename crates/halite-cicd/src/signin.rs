@@ -83,7 +83,9 @@ pub fn cookie_value(headers: &HeaderMap, https: bool) -> Option<String> {
 /// Rejects state-changing requests whose `Origin` isn't the dashboard's own.
 pub async fn check_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let unsafe_method = !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if unsafe_method {
+    // Webhooks come from other services (no Origin); they're authenticated by signature.
+    let webhook = request.uri().path().starts_with("/hooks/");
+    if unsafe_method && !webhook {
         let origin = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
         if origin != Some(state.public_origin.as_str()) {
             return (StatusCode::FORBIDDEN, "Forbidden: this request didn't come from the dashboard.")
