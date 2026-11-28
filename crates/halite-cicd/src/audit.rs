@@ -4,6 +4,15 @@
 //!
 //! Recording never blocks the action it describes: a failure to write is logged as an
 //! error instead.
+//!
+//! Because nothing can ever be removed, refusals can't be allowed to grow it without
+//! bound: a denied event that repeats (same action, actor, target and address) is recorded
+//! at most once per [`DENIED_WINDOW`]; the next one recorded says how many were folded in.
+//! Successful and failed events are always recorded.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use sqlx::SqlitePool;
 use tracing::error;
@@ -48,8 +57,67 @@ pub struct Event<'a> {
     pub detail: Option<&'a str>,
 }
 
-/// Records an event (errors are logged, not returned).
+/// How often one repeated refusal is recorded.
+pub const DENIED_WINDOW: Duration = Duration::from_mins(1);
+/// Most distinct refusals tracked for folding (older ones are forgotten first).
+const MAX_TRACKED: usize = 10_000;
+
+/// Repeated refusals: key → (when the last one was recorded, how many were folded since).
+static DENIED: LazyLock<Mutex<HashMap<String, (Instant, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// For a denied event: `None` to skip it (folded into the last record), or how many were
+/// folded since that record.
+fn fold_denied(key: String, now: Instant) -> Option<u64> {
+    let mut seen = DENIED.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.len() >= MAX_TRACKED {
+        seen.retain(|_, (at, _)| now.duration_since(*at) < DENIED_WINDOW);
+        if seen.len() >= MAX_TRACKED {
+            seen.clear();
+        }
+    }
+    match seen.get_mut(&key) {
+        Some((at, folded)) if now.duration_since(*at) < DENIED_WINDOW => {
+            *folded += 1;
+            None
+        }
+        Some((at, folded)) => {
+            let n = *folded;
+            *at = now;
+            *folded = 0;
+            Some(n)
+        }
+        None => {
+            seen.insert(key, (now, 0));
+            Some(0)
+        }
+    }
+}
+
+/// Records an event (errors are logged, not returned). Repeated refusals are folded (see
+/// the module documentation).
 pub async fn record(pool: &SqlitePool, e: Event<'_>) {
+    let mut folded_note = None;
+    if e.outcome == Outcome::Denied {
+        let db = pool.connect_options().get_filename().display().to_string();
+        let key = format!(
+            "{db}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            e.action,
+            e.actor,
+            e.target.unwrap_or(""),
+            e.address.unwrap_or("")
+        );
+        match fold_denied(key, Instant::now()) {
+            None => return,
+            Some(0) => {}
+            Some(n) => folded_note = Some(format!("+{n} more like this in the minute before")),
+        }
+    }
+    let detail = match (e.detail, &folded_note) {
+        (Some(d), Some(n)) => Some(format!("{d}; {n}")),
+        (None, Some(n)) => Some(n.clone()),
+        (d, None) => d.map(str::to_owned),
+    };
     let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let result = sqlx::query("INSERT INTO audit_log (at, actor, action, target, outcome, address, detail) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .bind(i64::try_from(unix_now()).unwrap_or(i64::MAX))
@@ -58,7 +126,7 @@ pub async fn record(pool: &SqlitePool, e: Event<'_>) {
         .bind(e.target.map(|t| cut(t, 200)))
         .bind(e.outcome.as_str())
         .bind(e.address.map(|a| cut(a, 64)))
-        .bind(e.detail.map(|d| cut(d, 500)))
+        .bind(detail.as_deref().map(|d| cut(d, 500)))
         .execute(pool)
         .await;
     if let Err(err) = result {
@@ -146,6 +214,68 @@ pub async fn search(pool: &SqlitePool, filter: &Filter, limit: i64) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_refusals_are_folded_per_window() {
+        let t0 = Instant::now();
+        let key = || "test-fold-key".to_owned();
+        assert_eq!(fold_denied(key(), t0), Some(0), "the first is recorded");
+        for i in 1..=5 {
+            assert_eq!(fold_denied(key(), t0 + Duration::from_secs(i)), None, "folded within the window");
+        }
+        assert_eq!(
+            fold_denied(key(), t0 + DENIED_WINDOW + Duration::from_secs(1)),
+            Some(5),
+            "then recorded with the count"
+        );
+        assert_eq!(fold_denied("test-fold-other".into(), t0), Some(0), "other keys are separate");
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_refusals_adds_one_entry_per_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(&dir.path().join("data")).await.unwrap();
+        for _ in 0..50 {
+            record(
+                &pool,
+                Event {
+                    actor: "webhook",
+                    action: "webhook.registry",
+                    target: Some("p"),
+                    outcome: Outcome::Denied,
+                    address: Some("198.51.100.1"),
+                    detail: None,
+                },
+            )
+            .await;
+        }
+        record(
+            &pool,
+            Event {
+                actor: "webhook",
+                action: "webhook.registry",
+                target: Some("p"),
+                outcome: Outcome::Denied,
+                address: Some("198.51.100.2"),
+                detail: None,
+            },
+        )
+        .await;
+        record(
+            &pool,
+            Event {
+                actor: "webhook",
+                action: "webhook.registry",
+                target: Some("p"),
+                outcome: Outcome::Ok,
+                address: Some("198.51.100.1"),
+                detail: None,
+            },
+        )
+        .await;
+        let all = recent(&pool, 100).await.unwrap();
+        assert_eq!(all.len(), 3, "one per address for the refusals, and the success");
+    }
     use crate::db;
 
     #[tokio::test]
