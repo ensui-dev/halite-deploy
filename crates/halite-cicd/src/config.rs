@@ -17,6 +17,27 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// The web dashboard.
     pub web: WebConfig,
+    /// The listener agents connect to.
+    pub agents: AgentsConfig,
+}
+
+/// The agent listener (mutual TLS).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// Address to listen on, e.g. `0.0.0.0:7443` (firewall it to the agents' addresses).
+    pub listen: SocketAddr,
+    /// `host:port` agents connect to; the host goes into the listener's certificate and
+    /// into the enrolment command.
+    pub address: String,
+}
+
+impl AgentsConfig {
+    /// The host part of [`AgentsConfig::address`]: the name on the listener's certificate.
+    #[must_use]
+    pub fn server_name(&self) -> &str {
+        self.address.rsplit_once(':').map_or(self.address.as_str(), |(host, _)| host)
+    }
 }
 
 fn default_data_dir() -> PathBuf {
@@ -106,6 +127,16 @@ impl Config {
         if url.ends_with('/') {
             problems.push(format!("web.public_url {url:?} must not end with /"));
         }
+        let address = &self.agents.address;
+        let valid_address = address.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty()
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                && port.parse::<u16>().is_ok_and(|p| p > 0)
+        });
+        if !valid_address {
+            problems
+                .push(format!("agents.address {address:?} must be host:port (a DNS name or IPv4 address)"));
+        }
         problems
     }
 
@@ -120,7 +151,8 @@ impl Config {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n";
+    const GOOD: &str = "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n\
+                        [agents]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n";
 
     #[test]
     fn parses_with_defaults() {
@@ -128,6 +160,7 @@ mod tests {
         assert_eq!(c.data_dir, PathBuf::from("/var/lib/halite-cicd"));
         assert_eq!(c.web.listen, "127.0.0.1:8080".parse().unwrap());
         assert!(c.https());
+        assert_eq!(c.agents.server_name(), "halite.example.net");
         assert_eq!(c.validate(), Vec::<String>::new());
     }
 
@@ -142,6 +175,9 @@ mod tests {
         .unwrap()
         .validate()
         .join("\n");
+        let bad_address =
+            Config::parse(&GOOD.replace("halite.example.net:7443", "https://x")).unwrap().validate();
+        assert!(bad_address.join("").contains("agents.address"), "{bad_address:?}");
         for e in ["data_dir rel must be an absolute path", "must be https://", "must not end with /"] {
             assert!(all.contains(e), "{e} in {all}");
         }

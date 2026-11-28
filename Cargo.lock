@@ -596,6 +596,8 @@ dependencies = [
  "halite-core",
  "http-body-util",
  "maud",
+ "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "sqlx",
@@ -607,6 +609,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
 ]
 
 [[package]]
