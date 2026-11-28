@@ -1,0 +1,16 @@
+[package]
+name = "halite-auth"
+description = "Account security primitives for Halite apps: passwords, TOTP, tokens, rate limiting."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2.workspace = true
+ring.workspace = true
+
+[lints]
+workspace = true

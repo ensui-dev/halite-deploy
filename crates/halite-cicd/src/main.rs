@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use halite_cicd::accounts::{self, Role};
 use halite_cicd::agents::{self, AgentRow};
 use halite_cicd::ca::{Ca, unix_now};
 use halite_cicd::hub::{Hub, HubTiming};
@@ -33,7 +34,16 @@ enum Command {
     Check { config: PathBuf },
     Serve { config: PathBuf },
     Agent { config: PathBuf, action: AgentAction },
+    User { config: PathBuf, action: UserAction },
     Usage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UserAction {
+    Add(String, Role),
+    Reset(String),
+    List,
+    Disable(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +67,26 @@ fn parse(args: &[String]) -> Command {
         }
         [cmd, rest @ ..] if cmd == "serve" => {
             config(rest).map_or(Command::Usage, |config| Command::Serve { config })
+        }
+        [cmd, sub, rest @ ..] if cmd == "user" => {
+            let login_ok = |l: &str| l.parse::<halite_cicd_proto::Login>().is_ok();
+            let (action, rest): (Option<UserAction>, &[String]) = match (sub.as_str(), rest) {
+                ("list", rest) => (Some(UserAction::List), rest),
+                ("add", [login, flag, role, rest @ ..]) if flag == "--role" && login_ok(login) => {
+                    (role.parse().ok().map(|r| UserAction::Add(login.clone(), r)), rest)
+                }
+                ("reset", [login, rest @ ..]) if login_ok(login) => {
+                    (Some(UserAction::Reset(login.clone())), rest)
+                }
+                ("disable", [login, rest @ ..]) if login_ok(login) => {
+                    (Some(UserAction::Disable(login.clone())), rest)
+                }
+                _ => (None, rest),
+            };
+            match (action, config(rest)) {
+                (Some(action), Some(config)) => Command::User { config, action },
+                _ => Command::Usage,
+            }
         }
         [cmd, sub, rest @ ..] if cmd == "agent" => {
             let (action, rest) = match (sub.as_str(), rest) {
@@ -84,7 +114,9 @@ fn parse(args: &[String]) -> Command {
 fn usage() -> String {
     format!(
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
-         {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n(default config {1})",
+         {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
+         {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
+         {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -146,15 +178,31 @@ async fn serve(config: Config) -> Result<(), String> {
 
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
-    let app = router(AppState { db: pool.clone(), about: ABOUT, https: config.https() });
+    let app = router(AppState::new(
+        pool.clone(),
+        ABOUT,
+        &config.web.public_url,
+        config.web.client_ip_header.as_deref(),
+    ));
+    let prune_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_mins(10));
+        loop {
+            every.tick().await;
+            if let Err(e) = accounts::prune(&prune_pool).await {
+                tracing::warn!("cannot prune expired sessions: {e}");
+            }
+        }
+    });
     info!(
         "{ABOUT}: dashboard on http://{} (public {}), agents on {} ({})",
         config.web.listen, config.web.public_url, config.agents.listen, config.agents.address
     );
     let mut web_stopping = stopping.clone();
-    let web = axum::serve(web_listener, app).with_graceful_shutdown(async move {
-        let _ = web_stopping.changed().await;
-    });
+    let web = axum::serve(web_listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(async move {
+            let _ = web_stopping.changed().await;
+        });
     let signal = async {
         wait_for_signal().await;
         let _ = stop.send(true);
@@ -235,6 +283,51 @@ async fn agent_command(config: &Config, action: AgentAction) -> Result<(), Strin
     Ok(())
 }
 
+async fn user_command(config: &Config, action: UserAction) -> Result<(), String> {
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let link = |token: &str| format!("{}/setup/{token}", config.web.public_url);
+    let hours = accounts::SETUP_LIFETIME.as_secs() / 3600;
+    match action {
+        UserAction::Add(login, role) => {
+            let token = accounts::add(&pool, &login, role).await.map_err(|e| e.to_string())?;
+            println!(
+                "User {login} added ({}). Send them this link, valid {hours} hour(s), to choose a password and set up two-factor:\n\n  {}\n",
+                role.as_str(),
+                link(&token)
+            );
+        }
+        UserAction::Reset(login) => {
+            let token = accounts::reset(&pool, &login).await.map_err(|e| e.to_string())?;
+            println!(
+                "{login}'s password and two-factor were cleared and their sessions ended. New setup link, valid {hours} hour(s):\n\n  {}\n",
+                link(&token)
+            );
+        }
+        UserAction::List => {
+            let all = accounts::list(&pool).await.map_err(|e| e.to_string())?;
+            if all.is_empty() {
+                println!("No users yet: add one with `halite-cicd user add <login> --role admin`.");
+            }
+            for u in all {
+                let state = if u.disabled_at.is_some() {
+                    "disabled"
+                } else if u.ready {
+                    "active"
+                } else {
+                    "setup pending"
+                };
+                println!("{}: {}, {state}", u.login, u.role);
+            }
+        }
+        UserAction::Disable(login) => {
+            accounts::disable(&pool, &login).await.map_err(|e| e.to_string())?;
+            println!("{login} disabled and signed out everywhere (re-enable with `user reset`).");
+        }
+    }
+    pool.close().await;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
@@ -267,6 +360,27 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     error!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::User { config, action } => {
+            let config = match Config::load(&config) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(user_command(&config, action)));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
                     ExitCode::FAILURE
                 }
             }

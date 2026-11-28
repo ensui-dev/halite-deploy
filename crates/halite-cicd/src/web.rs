@@ -1,6 +1,7 @@
 //! The web dashboard: routes, pages, and the security layers every response passes
 //! through.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -27,8 +28,44 @@ pub struct AppState {
     pub db: SqlitePool,
     /// This binary's name and version.
     pub about: About,
-    /// Whether the dashboard is served over HTTPS (HSTS is sent then).
+    /// Whether the dashboard is served over HTTPS (HSTS and `__Host-` cookies then).
     pub https: bool,
+    /// The dashboard's origin (`scheme://host[:port]`), required on state-changing requests.
+    pub public_origin: String,
+    /// Header carrying the client's address from a trusted proxy (e.g. `CF-Connecting-IP`).
+    pub client_ip_header: Option<HeaderName>,
+    /// Sign-in lockouts.
+    pub limits: crate::signin::SharedLimits,
+    /// Password hashes computed at once (each takes 19 MiB for a moment).
+    pub hash_slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl AppState {
+    /// State for a dashboard at `public_url`.
+    ///
+    /// # Panics
+    /// If `client_ip_header` isn't a valid header name (validated with the config).
+    #[must_use]
+    pub fn new(db: SqlitePool, about: About, public_url: &str, client_ip_header: Option<&str>) -> Self {
+        Self {
+            db,
+            about,
+            https: public_url.starts_with("https://"),
+            public_origin: origin_of(public_url),
+            client_ip_header: client_ip_header
+                .map(|h| HeaderName::from_bytes(h.as_bytes()).expect("valid header name")),
+            limits: Arc::default(),
+            hash_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+        }
+    }
+}
+
+/// `scheme://host[:port]` of a URL (what browsers send as `Origin`).
+#[must_use]
+pub fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split('/').next().unwrap_or(rest);
+    format!("{scheme}://{host}")
 }
 
 /// Largest request body accepted.
@@ -48,7 +85,9 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(home))
         .route("/healthz", get(healthz))
         .route(&STYLESHEET.path, get(stylesheet))
+        .merge(crate::signin::routes())
         .fallback(not_found)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, REQUEST_TIMEOUT))
@@ -77,7 +116,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// The page frame (moves to halite-ui with the component library in E4-S1).
-fn page(title: &str, content: &Markup) -> Markup {
+pub(crate) fn page(title: &str, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -93,12 +132,25 @@ fn page(title: &str, content: &Markup) -> Markup {
 }
 
 /// An HTML response that browsers mustn't store (pages may show private data).
-fn html_response(status: StatusCode, markup: Markup) -> Response {
+pub(crate) fn html_response(status: StatusCode, markup: Markup) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Html(markup.into_string())).into_response()
 }
 
-async fn home(State(state): State<AppState>) -> Response {
+async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    let Some((_, session)) = crate::signin::current(&state, &headers).await else {
+        return axum::response::Redirect::to("/login").into_response();
+    };
+    if session.stage != "full" {
+        return axum::response::Redirect::to("/login/code").into_response();
+    }
     let body = html! {
+        header.top {
+            span { "Signed in as " strong { (session.user.login) } " (" (session.user.role) ")" }
+            form method="post" action="/logout" {
+                input type="hidden" name="_csrf" value=(session.csrf);
+                button.link type="submit" { "Sign out" }
+            }
+        }
         h1 { "Halite CI/CD" }
         div.card {
             p { "The control plane is running." }

@@ -1,0 +1,624 @@
+//! Dashboard accounts: users, setup links, two-step sign-in, sessions.
+//!
+//! - Users are created by an admin on the command line, which prints a one-time setup
+//!   link (valid 1 hour) where the user chooses a password and pairs an authenticator
+//!   app. Resetting a user clears both and prints a new link.
+//! - Sign-in has two steps: the password gives a short-lived `password` session (5
+//!   minutes) that can only submit a code; a valid code replaces it with a `full`
+//!   session under a new token. Codes can't be reused.
+//! - Every failure looks the same to the person signing in ("wrong login, password or
+//!   code"); unknown logins take as long as wrong passwords.
+//! - Sessions end after 12 hours without use and 7 days at most; disabling a user or
+//!   resetting them ends all their sessions. Only hashes of tokens are stored.
+
+use std::time::Duration;
+
+use halite_auth::{password, token, totp};
+use sqlx::SqlitePool;
+
+use crate::ca::unix_now;
+
+/// How long a setup link works.
+pub const SETUP_LIFETIME: Duration = Duration::from_hours(1);
+/// How long the code step may take after the password step.
+pub const PASSWORD_STAGE_LIFETIME: Duration = Duration::from_mins(5);
+/// A session unused this long ends.
+pub const IDLE_LIFETIME: Duration = Duration::from_hours(12);
+/// No session lasts longer than this.
+pub const ABSOLUTE_LIFETIME: Duration = Duration::from_hours(7 * 24);
+/// `last_seen_at` is written at most this often per session.
+const TOUCH_EVERY: i64 = 60;
+/// The message for every sign-in failure.
+pub const SIGN_IN_FAILED: &str = "wrong login, password or code";
+
+/// What a user may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    /// View status, history and logs.
+    Viewer,
+    /// Also deploy and roll back.
+    Deployer,
+    /// Also manage users, agents and projects.
+    Admin,
+}
+
+impl Role {
+    /// The stored name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Deployer => "deployer",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "viewer" => Ok(Self::Viewer),
+            "deployer" => Ok(Self::Deployer),
+            "admin" => Ok(Self::Admin),
+            other => Err(format!("unknown role {other:?} (admin, deployer or viewer)")),
+        }
+    }
+}
+
+/// One user.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct UserRow {
+    /// Database ID.
+    pub id: i64,
+    /// Login (same rule as agent logins: a-z 0-9 -, 1-39).
+    pub login: String,
+    /// admin, deployer or viewer.
+    pub role: String,
+    /// Whether setup was completed.
+    pub ready: bool,
+    /// When they were disabled, if so.
+    pub disabled_at: Option<i64>,
+}
+
+impl UserRow {
+    /// The user's role.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.role.parse().unwrap_or(Role::Viewer)
+    }
+}
+
+/// A signed-in (or half signed-in) session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// The user.
+    pub user: UserRow,
+    /// `password` (waiting for the code) or `full`.
+    pub stage: String,
+    /// The CSRF token forms must send back.
+    pub csrf: String,
+}
+
+/// An account operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum AccountError {
+    /// The login is taken.
+    #[error("a user named {0} already exists")]
+    Exists(String),
+    /// No such user.
+    #[error("no user named {0}")]
+    NotFound(String),
+    /// The setup link doesn't work (unknown, used, expired, or the user is disabled).
+    #[error("this setup link doesn't work any more; ask an admin for a new one")]
+    BadSetup,
+    /// The chosen password isn't acceptable.
+    #[error("password: {0}")]
+    Password(String),
+    /// The confirmation code didn't match the new secret.
+    #[error("the code doesn't match; check the authenticator app's time and try again")]
+    BadCode,
+    /// Sign-in failed (deliberately vague).
+    #[error("{SIGN_IN_FAILED}")]
+    SignIn,
+    /// The database failed.
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+}
+
+fn now() -> i64 {
+    i64::try_from(unix_now()).unwrap_or(i64::MAX)
+}
+
+fn secs(d: Duration) -> i64 {
+    i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// `SELECT <UserRow columns> FROM users <rest>`, at compile time.
+macro_rules! select_users {
+    ($rest:literal) => {
+        concat!(
+            "SELECT id, login, role, (password_hash IS NOT NULL AND totp_secret IS NOT NULL) AS ready, disabled_at FROM users ",
+            $rest
+        )
+    };
+}
+
+/// Adds a user and returns their setup token.
+///
+/// # Errors
+/// [`AccountError::Exists`].
+pub async fn add(pool: &SqlitePool, login: &str, role: Role) -> Result<String, AccountError> {
+    let inserted = sqlx::query("INSERT INTO users (login, role, created_at) VALUES (?, ?, ?)")
+        .bind(login)
+        .bind(role.as_str())
+        .bind(now())
+        .execute(pool)
+        .await;
+    match inserted {
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(AccountError::Exists(login.to_owned()));
+        }
+        other => {
+            other?;
+        }
+    }
+    setup_link(pool, login).await
+}
+
+/// Clears a user's password and two-factor, ends their sessions, and returns a new
+/// setup token (also re-enables them).
+///
+/// # Errors
+/// [`AccountError::NotFound`].
+pub async fn reset(pool: &SqlitePool, login: &str) -> Result<String, AccountError> {
+    let user = find(pool, login).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL, disabled_at = NULL WHERE id = ?")
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    setup_link(pool, login).await
+}
+
+async fn setup_link(pool: &SqlitePool, login: &str) -> Result<String, AccountError> {
+    let user = find(pool, login).await?;
+    let secret = token::new_token("hs1_");
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM user_setups WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO user_setups (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+        .bind(token::hash(&secret))
+        .bind(user.id)
+        .bind(now())
+        .bind(now() + secs(SETUP_LIFETIME))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(secret)
+}
+
+/// Disables a user and ends their sessions.
+///
+/// # Errors
+/// [`AccountError::NotFound`].
+pub async fn disable(pool: &SqlitePool, login: &str) -> Result<(), AccountError> {
+    let user = find(pool, login).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?")
+        .bind(now())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM user_setups WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The user with this login.
+///
+/// # Errors
+/// [`AccountError::NotFound`].
+pub async fn find(pool: &SqlitePool, login: &str) -> Result<UserRow, AccountError> {
+    sqlx::query_as::<_, UserRow>(select_users!("WHERE login = ?"))
+        .bind(login)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AccountError::NotFound(login.to_owned()))
+}
+
+/// Every user, by login.
+///
+/// # Errors
+/// The database error.
+pub async fn list(pool: &SqlitePool) -> Result<Vec<UserRow>, AccountError> {
+    Ok(sqlx::query_as::<_, UserRow>(select_users!("ORDER BY login")).fetch_all(pool).await?)
+}
+
+/// The user a setup token belongs to, if it still works.
+///
+/// # Errors
+/// [`AccountError::BadSetup`].
+pub async fn setup_user(pool: &SqlitePool, setup_token: &str) -> Result<UserRow, AccountError> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT s.user_id FROM user_setups s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = ? AND s.used_at IS NULL AND s.expires_at > ? AND u.disabled_at IS NULL",
+    )
+    .bind(token::hash(setup_token))
+    .bind(now())
+    .fetch_optional(pool)
+    .await?;
+    let Some((id,)) = row else { return Err(AccountError::BadSetup) };
+    sqlx::query_as::<_, UserRow>(select_users!("WHERE id = ?"))
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Completes setup: checks the token, the password rules and a code from the new
+/// secret, then stores the password hash and secret and uses up the token.
+///
+/// # Errors
+/// [`AccountError::BadSetup`], [`AccountError::Password`] or [`AccountError::BadCode`].
+pub async fn complete_setup(
+    pool: &SqlitePool,
+    setup_token: &str,
+    new_password: String,
+    secret_b32: &str,
+    code: &str,
+) -> Result<UserRow, AccountError> {
+    let user = setup_user(pool, setup_token).await?;
+    if let Some(problem) = password::problem(&new_password) {
+        return Err(AccountError::Password(problem));
+    }
+    let secret = totp::base32_decode(secret_b32).filter(|s| s.len() >= 16).ok_or(AccountError::BadCode)?;
+    let step = totp::verify(&secret, code, unix_now(), None).ok_or(AccountError::BadCode)?;
+    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password))
+        .await
+        .map_err(|_| AccountError::SignIn)?;
+    let mut tx = pool.begin().await?;
+    let consumed = sqlx::query("UPDATE user_setups SET used_at = ? WHERE token_hash = ? AND used_at IS NULL")
+        .bind(now())
+        .bind(token::hash(setup_token))
+        .execute(&mut *tx)
+        .await?;
+    if consumed.rows_affected() != 1 {
+        return Err(AccountError::BadSetup);
+    }
+    sqlx::query("UPDATE users SET password_hash = ?, totp_secret = ?, totp_last_step = ? WHERE id = ?")
+        .bind(hash)
+        .bind(totp::base32_encode(&secret))
+        .bind(i64::try_from(step).unwrap_or(i64::MAX))
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    find(pool, &user.login).await
+}
+
+/// id, password hash, disabled at, TOTP secret.
+type SignInRow = (i64, Option<String>, Option<i64>, Option<String>);
+
+/// Where a sign-in comes from (stored with the session).
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// Client address.
+    pub address: Option<String>,
+    /// Browser user agent (cut to 200 characters).
+    pub user_agent: Option<String>,
+}
+
+async fn new_session(
+    pool: &SqlitePool,
+    user_id: i64,
+    stage: &str,
+    origin: &Origin,
+) -> Result<String, sqlx::Error> {
+    let secret = token::new_token("hc1_");
+    let lifetime = if stage == "full" { ABSOLUTE_LIFETIME } else { PASSWORD_STAGE_LIFETIME };
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, stage, csrf, created_at, last_seen_at, expires_at, address, user_agent) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(token::hash(&secret))
+    .bind(user_id)
+    .bind(stage)
+    .bind(token::hex(&token::random::<32>()))
+    .bind(now())
+    .bind(now())
+    .bind(now() + secs(lifetime))
+    .bind(&origin.address)
+    .bind(origin.user_agent.as_deref().map(|u| u.chars().take(200).collect::<String>()))
+    .execute(pool)
+    .await?;
+    Ok(secret)
+}
+
+/// The password step. Returns a `password`-stage session token on success.
+///
+/// # Errors
+/// [`AccountError::SignIn`] for any failure (unknown, disabled, not set up, wrong password).
+pub async fn sign_in_password(
+    pool: &SqlitePool,
+    login: &str,
+    given: String,
+    origin: &Origin,
+) -> Result<String, AccountError> {
+    let row: Option<SignInRow> =
+        sqlx::query_as("SELECT id, password_hash, disabled_at, totp_secret FROM users WHERE login = ?")
+            .bind(login)
+            .fetch_optional(pool)
+            .await?;
+    let stored = row.as_ref().and_then(|(_, h, disabled, totp)| {
+        (disabled.is_none() && totp.is_some()).then(|| h.clone()).flatten()
+    });
+    let ok = tokio::task::spawn_blocking(move || {
+        if let Some(hash) = stored {
+            password::verify(&given, &hash)
+        } else {
+            password::verify_nothing(&given);
+            false
+        }
+    })
+    .await
+    .unwrap_or(false);
+    match (ok, row) {
+        (true, Some((id, ..))) => Ok(new_session(pool, id, "password", origin).await?),
+        _ => Err(AccountError::SignIn),
+    }
+}
+
+/// The code step: turns a `password` session into a `full` one under a new token.
+///
+/// # Errors
+/// [`AccountError::SignIn`] for any failure (expired step, wrong or reused code).
+pub async fn sign_in_code(
+    pool: &SqlitePool,
+    pending: &str,
+    code: &str,
+    origin: &Origin,
+) -> Result<String, AccountError> {
+    let row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT u.id, u.totp_secret, u.totp_last_step FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = ? AND s.stage = 'password' AND s.expires_at > ? AND u.disabled_at IS NULL",
+    )
+    .bind(token::hash(pending))
+    .bind(now())
+    .fetch_optional(pool)
+    .await?;
+    let Some((user_id, Some(secret), last)) = row else { return Err(AccountError::SignIn) };
+    let secret = totp::base32_decode(&secret).ok_or(AccountError::SignIn)?;
+    let last = last.and_then(|l| u64::try_from(l).ok());
+    let step = totp::verify(&secret, code, unix_now(), last).ok_or(AccountError::SignIn)?;
+    let mut tx = pool.begin().await?;
+    // Record the step only if it's newer: two submissions of one code can't both pass.
+    let used = sqlx::query(
+        "UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+    )
+    .bind(i64::try_from(step).unwrap_or(i64::MAX))
+    .bind(user_id)
+    .bind(i64::try_from(step).unwrap_or(i64::MAX))
+    .execute(&mut *tx)
+    .await?;
+    if used.rows_affected() != 1 {
+        return Err(AccountError::SignIn);
+    }
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(token::hash(pending))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(new_session(pool, user_id, "full", origin).await?)
+}
+
+/// The session for a cookie value, if it's valid (not expired, idle or of a disabled
+/// user). Refreshes its last use at most once a minute.
+///
+/// # Errors
+/// The database error.
+pub async fn session(pool: &SqlitePool, secret: &str) -> Result<Option<Session>, sqlx::Error> {
+    let hash = token::hash(secret);
+    let row: Option<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT s.user_id, s.stage, s.csrf, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = ? AND s.expires_at > ? AND s.last_seen_at > ? AND u.disabled_at IS NULL",
+    )
+    .bind(&hash)
+    .bind(now())
+    .bind(now() - secs(IDLE_LIFETIME))
+    .fetch_optional(pool)
+    .await?;
+    let Some((user_id, stage, csrf, last_seen)) = row else { return Ok(None) };
+    if now() - last_seen >= TOUCH_EVERY {
+        sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+            .bind(now())
+            .bind(&hash)
+            .execute(pool)
+            .await?;
+    }
+    let user =
+        sqlx::query_as::<_, UserRow>(select_users!("WHERE id = ?")).bind(user_id).fetch_one(pool).await?;
+    Ok(Some(Session { user, stage, csrf }))
+}
+
+/// Ends a session.
+///
+/// # Errors
+/// The database error.
+pub async fn sign_out(pool: &SqlitePool, secret: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?").bind(token::hash(secret)).execute(pool).await?;
+    Ok(())
+}
+
+/// Deletes expired sessions and setup links (run now and then).
+///
+/// # Errors
+/// The database error.
+pub async fn prune(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?")
+        .bind(now())
+        .bind(now() - secs(IDLE_LIFETIME))
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM user_setups WHERE expires_at <= ? AND used_at IS NULL")
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    async fn pool() -> (tempfile::TempDir, SqlitePool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::open(&dir.path().join("data")).await.unwrap();
+        (dir, pool)
+    }
+
+    fn code_for(secret_b32: &str, offset_steps: i64) -> String {
+        let secret = totp::base32_decode(secret_b32).unwrap();
+        let step = u64::try_from(i64::try_from(unix_now() / totp::STEP).unwrap() + offset_steps).unwrap();
+        format!("{:06}", totp::code_at(&secret, step))
+    }
+
+    /// Adds a user and completes setup; returns the TOTP secret.
+    async fn ready_user(pool: &SqlitePool, login: &str, role: Role) -> String {
+        let link = add(pool, login, role).await.unwrap();
+        let secret = totp::base32_encode(&totp::new_secret());
+        complete_setup(pool, &link, "a long enough passphrase".into(), &secret, &code_for(&secret, -1))
+            .await
+            .unwrap();
+        secret
+    }
+
+    #[tokio::test]
+    async fn setup_then_two_step_sign_in_then_session() {
+        let (_d, pool) = pool().await;
+        let secret = ready_user(&pool, "mario-f", Role::Admin).await;
+        let user = find(&pool, "mario-f").await.unwrap();
+        assert!(user.ready);
+        assert_eq!(user.role(), Role::Admin);
+
+        let origin = Origin { address: Some("203.0.113.9".into()), user_agent: Some("test".into()) };
+        let pending =
+            sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &origin).await.unwrap();
+        let half = session(&pool, &pending).await.unwrap().unwrap();
+        assert_eq!(half.stage, "password");
+        let full = sign_in_code(&pool, &pending, &code_for(&secret, 0), &origin).await.unwrap();
+        assert!(session(&pool, &pending).await.unwrap().is_none(), "the password-stage token is gone");
+        let s = session(&pool, &full).await.unwrap().unwrap();
+        assert_eq!((s.stage.as_str(), s.user.login.as_str(), s.csrf.len()), ("full", "mario-f", 64));
+        sign_out(&pool, &full).await.unwrap();
+        assert!(session(&pool, &full).await.unwrap().is_none());
+    }
+
+    /// The code for an absolute step.
+    fn code_at_step(secret_b32: &str, step: u64) -> String {
+        format!("{:06}", totp::code_at(&totp::base32_decode(secret_b32).unwrap(), step))
+    }
+
+    #[tokio::test]
+    async fn every_sign_in_failure_looks_the_same() {
+        let (_d, pool) = pool().await;
+        // Steps are fixed once, so a 30-second boundary passing mid-test can't change them.
+        let base = unix_now() / totp::STEP;
+        let link = add(&pool, "mario-f", Role::Viewer).await.unwrap();
+        let secret = totp::base32_encode(&totp::new_secret());
+        complete_setup(
+            &pool,
+            &link,
+            "a long enough passphrase".into(),
+            &secret,
+            &code_at_step(&secret, base - 1),
+        )
+        .await
+        .unwrap();
+        let o = Origin::default();
+        for (login, pw) in [("mario-f", "wrong password!!"), ("nobody", "a long enough passphrase")] {
+            let err = sign_in_password(&pool, login, pw.into(), &o).await.unwrap_err();
+            assert_eq!(err.to_string(), SIGN_IN_FAILED);
+        }
+        add(&pool, "not-set-up", Role::Viewer).await.unwrap();
+        assert!(matches!(
+            sign_in_password(&pool, "not-set-up", "anything at all".into(), &o).await,
+            Err(AccountError::SignIn)
+        ));
+
+        let pending =
+            sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
+        assert!(matches!(sign_in_code(&pool, &pending, "000000", &o).await, Err(AccountError::SignIn)));
+        // The code used at setup can't be used again; the next step's can, once.
+        assert!(matches!(
+            sign_in_code(&pool, &pending, &code_at_step(&secret, base - 1), &o).await,
+            Err(AccountError::SignIn)
+        ));
+        let fresh = code_at_step(&secret, base);
+        sign_in_code(&pool, &pending, &fresh, &o).await.unwrap();
+        let again = sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
+        assert!(
+            matches!(sign_in_code(&pool, &again, &fresh, &o).await, Err(AccountError::SignIn)),
+            "no replay"
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_links_are_single_use_and_checked() {
+        let (_d, pool) = pool().await;
+        let link = add(&pool, "new-person", Role::Deployer).await.unwrap();
+        assert!(matches!(add(&pool, "new-person", Role::Viewer).await, Err(AccountError::Exists(_))));
+        let secret = totp::base32_encode(&totp::new_secret());
+        let code = code_for(&secret, 0);
+        assert!(matches!(
+            complete_setup(&pool, &link, "short".into(), &secret, &code).await,
+            Err(AccountError::Password(_))
+        ));
+        assert!(matches!(
+            complete_setup(&pool, &link, "a long enough passphrase".into(), &secret, "123456").await,
+            Err(AccountError::BadCode)
+        ));
+        complete_setup(&pool, &link, "a long enough passphrase".into(), &secret, &code).await.unwrap();
+        assert!(matches!(
+            complete_setup(&pool, &link, "another long passphrase".into(), &secret, &code).await,
+            Err(AccountError::BadSetup)
+        ));
+        let expired = reset(&pool, "new-person").await.unwrap();
+        sqlx::query("UPDATE user_setups SET expires_at = 0").execute(&pool).await.unwrap();
+        assert!(matches!(setup_user(&pool, &expired).await, Err(AccountError::BadSetup)));
+    }
+
+    #[tokio::test]
+    async fn disabling_or_resetting_ends_sessions_and_idle_sessions_expire() {
+        let (_d, pool) = pool().await;
+        let secret = ready_user(&pool, "mario-f", Role::Admin).await;
+        let o = Origin::default();
+        let sign_in = || async {
+            let p = sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
+            // A fresh step each time is needed (codes are single-use): fake the last step back.
+            sqlx::query("UPDATE users SET totp_last_step = 0").execute(&pool).await.unwrap();
+            sign_in_code(&pool, &p, &code_for(&secret, 0), &o).await.unwrap()
+        };
+        let s = sign_in().await;
+        disable(&pool, "mario-f").await.unwrap();
+        assert!(session(&pool, &s).await.unwrap().is_none());
+        assert!(matches!(
+            sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await,
+            Err(AccountError::SignIn)
+        ));
+        let link = reset(&pool, "mario-f").await.unwrap();
+        assert!(!find(&pool, "mario-f").await.unwrap().ready);
+        complete_setup(&pool, &link, "a long enough passphrase".into(), &secret, &code_for(&secret, 1))
+            .await
+            .unwrap();
+        let s = sign_in().await;
+        sqlx::query("UPDATE sessions SET last_seen_at = 0").execute(&pool).await.unwrap();
+        assert!(session(&pool, &s).await.unwrap().is_none(), "idle too long");
+        prune(&pool).await.unwrap();
+        let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM sessions").fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 0);
+    }
+}
