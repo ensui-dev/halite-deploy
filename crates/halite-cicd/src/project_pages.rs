@@ -258,7 +258,7 @@ fn versions_markup(
 ) -> Markup {
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
     html! {
-        @if let Some(e) = &v.error { p.error role="alert" { "Couldn't read the registry: " (e) } }
+        @if let (Some(e), false) = (&v.error, images_of(p).is_empty()) { p.error role="alert" { "Couldn't read the registry: " (e) } }
         @if v.versions.is_empty() {
             (ui::empty(if images_of(p).is_empty() { "Set this project's image repositories to list its versions." } else { "No releases (vX.Y.Z tags present in every image) yet." }))
         } @else {
@@ -275,7 +275,7 @@ fn versions_markup(
                 ]
             }).collect::<Vec<_>>()))
         }
-        p.muted { "Read from the registry " (ui::ago(v.fetched_at, now)) "." }
+        @if v.fetched_at.is_some() && !images_of(p).is_empty() { p.muted { "Read from the registry " (ui::ago(v.fetched_at, now)) "." } }
     }
 }
 
@@ -347,7 +347,7 @@ async fn detail(
         }))
         (ui::card("Recent jobs", &html! {
             @if recent.is_empty() { (ui::empty("No jobs yet.")) } @else { (crate::history::job_rows(&recent, false)) }
-            p { a href=(format!("/history?project={}", p.name)) { "Full history →" } }
+            p { a href=(format!("/history?project={}", p.name)) { "Full history" } }
         }))
         @if admin {
             (ui::card("Registry webhook", &html! {

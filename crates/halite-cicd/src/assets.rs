@@ -52,10 +52,14 @@ pub static HTMX_PRELOAD: LazyLock<Asset> = LazyLock::new(|| {
 pub static HL_FILL: LazyLock<Asset> =
     LazyLock::new(|| asset("hl-fill", "js", include_bytes!("../assets/hl-fill.js"), JS));
 
+/// The side navigation strip (collapse, phone drawer).
+pub static HL_NAV: LazyLock<Asset> =
+    LazyLock::new(|| asset("hl-nav", "js", include_bytes!("../assets/hl-nav.js"), JS));
+
 /// Every embedded file.
 #[must_use]
-pub fn all() -> [&'static Asset; 5] {
-    [&STYLESHEET, &HTMX, &HTMX_SSE, &HTMX_PRELOAD, &HL_FILL]
+pub fn all() -> [&'static Asset; 6] {
+    [&STYLESHEET, &HTMX, &HTMX_SSE, &HTMX_PRELOAD, &HL_FILL, &HL_NAV]
 }
 
 #[cfg(test)]

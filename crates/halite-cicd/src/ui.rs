@@ -16,7 +16,7 @@ use axum::http::request::Parts;
 use maud::{DOCTYPE, Markup, html};
 
 use crate::accounts::{Role, Session};
-use crate::assets::{HL_FILL, HTMX, HTMX_PRELOAD, HTMX_SSE, STYLESHEET};
+use crate::assets::{HL_FILL, HL_NAV, HTMX, HTMX_PRELOAD, HTMX_SSE, STYLESHEET};
 
 /// htmx's configuration (read from a meta tag, so no inline script is needed).
 pub const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0,"includeIndicatorStyles":false,"defaultSwapStyle":"innerHTML","scrollIntoViewOnBoost":false}"#;
@@ -41,14 +41,15 @@ pub enum Nav {
 }
 
 impl Nav {
-    /// Entry, link, label, lowest role that sees it.
-    const ALL: [(Self, &'static str, &'static str, Role); 6] = [
-        (Self::Overview, "/", "Overview", Role::Viewer),
-        (Self::Projects, "/projects", "Projects", Role::Viewer),
-        (Self::Servers, "/servers", "Servers", Role::Viewer),
-        (Self::History, "/history", "History", Role::Viewer),
-        (Self::Audit, "/audit", "Audit", Role::Admin),
-        (Self::Users, "/users", "Users", Role::Admin),
+    /// Entry, link, label, icon, lowest role that sees it. Viewer entries first, then the
+    /// admin group.
+    const ALL: [(Self, &'static str, &'static str, &'static str, Role); 6] = [
+        (Self::Overview, "/", "Overview", icon::OVERVIEW, Role::Viewer),
+        (Self::Projects, "/projects", "Projects", icon::PROJECTS, Role::Viewer),
+        (Self::Servers, "/servers", "Servers", icon::SERVERS, Role::Viewer),
+        (Self::History, "/history", "History", icon::HISTORY, Role::Viewer),
+        (Self::Audit, "/audit", "Audit log", icon::AUDIT, Role::Admin),
+        (Self::Users, "/users", "Users", icon::USERS, Role::Admin),
     ];
 }
 
@@ -61,6 +62,55 @@ pub fn qr(text: &str) -> Markup {
         code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(200, 200).quiet_zone(true).build();
     let start = svg.find("<svg").unwrap_or(0);
     html! { div.qr role="img" aria-label="QR code for the authenticator app" { (maud::PreEscaped(&svg[start..])) } }
+}
+
+/// Line icons (24×24, drawn with `currentColor`), inlined so no extra requests are made.
+pub mod icon {
+    /// Overview: four tiles.
+    pub const OVERVIEW: &str = r#"<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>"#;
+    /// Projects: a package.
+    pub const PROJECTS: &str =
+        r#"<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>"#;
+    /// Servers: two stacked units.
+    pub const SERVERS: &str = r#"<rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7.5 7.25h.01M7.5 16.75h.01"/>"#;
+    /// History: a clock turning back.
+    pub const HISTORY: &str =
+        r#"<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4h4"/><path d="M12 7.5V12l3 2"/>"#;
+    /// Audit log: a shield with a check.
+    pub const AUDIT: &str = r#"<path d="M12 3 19.5 6v5.5c0 4.5-3.2 8.2-7.5 9.5-4.3-1.3-7.5-5-7.5-9.5V6z"/><path d="m8.75 12 2.25 2.25 4.25-4.5"/>"#;
+    /// Users: two people.
+    pub const USERS: &str = r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M15.5 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .8 3.2 2.6 3.5 5.2"/>"#;
+    /// Your account: one person.
+    pub const ACCOUNT: &str =
+        r#"<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-4 3.8-6.2 7.5-6.2s6.7 2.2 7.5 6.2"/>"#;
+    /// Sign out: a door with an arrow.
+    pub const SIGN_OUT: &str = r#"<path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 8l-4 4 4 4M6 12h10"/>"#;
+    /// Collapse or expand the side strip: a panel.
+    pub const PANEL: &str = r#"<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9.5 4v16"/>"#;
+    /// Open the menu on phones: three bars.
+    pub const MENU: &str = r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#;
+
+    /// An icon as inline SVG, hidden from screen readers (the text label names it).
+    #[must_use]
+    pub fn svg(paths: &str) -> maud::Markup {
+        maud::html! {
+            svg.icon viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" {
+                (maud::PreEscaped(paths))
+            }
+        }
+    }
+}
+
+/// The brand mark: an isometric salt crystal (halite forms cubes).
+fn mark() -> Markup {
+    html! {
+        svg.mark viewBox="0 0 32 32" width="26" height="26" aria-hidden="true" focusable="false" {
+            path.mark-top d="M16 3 28 9.5 16 16 4 9.5z" {}
+            path.mark-left d="M4 9.5 16 16v13L4 22.5z" {}
+            path.mark-right d="M28 9.5 16 16v13l12-6.5z" {}
+        }
+    }
 }
 
 /// What an htmx request says about itself (headers htmx sends).
@@ -100,6 +150,8 @@ fn head(title: &str, scripts: bool) -> Markup {
                 meta name="htmx-config" content=(HTMX_CONFIG);
                 // Not deferred: it must be defined before streamed holes arrive.
                 script src=(HL_FILL.path) {}
+                // Not deferred: applies the remembered menu state before the page paints.
+                script src=(HL_NAV.path) {}
                 script src=(HTMX.path) defer {}
                 script src=(HTMX_PRELOAD.path) defer {}
                 script src=(HTMX_SSE.path) defer {}
@@ -128,23 +180,44 @@ pub fn app_page(title: &str, session: &Session, active: Nav, content: &Markup) -
         (DOCTYPE)
         html lang="en" {
             (head(title, true))
-            body hx-boost="true" hx-ext="preload" hx-headers=(csrf_header) {
+            body.app hx-boost="true" hx-ext="preload" hx-headers=(csrf_header) {
                 a.skip href="#content" { "Skip to content" }
                 header.bar {
-                    a.brand href="/" preload { "Halite CI/CD" }
-                    nav aria-label="Main" {
-                        @for (item, href, label, _) in Nav::ALL.into_iter().filter(|e| session.user.role() >= e.3) {
-                            a href=(href) preload aria-current=[(item == active).then_some("page")] { (label) }
-                        }
+                    button #hl-menu.icon-button type="button" aria-controls="hl-rail" aria-expanded="false" aria-label="Open the menu" title="Menu" {
+                        (icon::svg(icon::MENU))
                     }
+                    a.brand href="/" preload { (mark()) span { "Halite CI/CD" } }
                     div.who {
-                        a href="/account" aria-current=[(active == Nav::Account).then_some("page")] { (session.user.login) } span { " · " (session.user.role) }
+                        a.account href="/account" preload aria-current=[(active == Nav::Account).then_some("page")] title="Your account" {
+                            (icon::svg(icon::ACCOUNT))
+                            span.login { (session.user.login) }
+                            span.role { (session.user.role) }
+                        }
                         form method="post" action="/logout" {
                             input type="hidden" name="_csrf" value=(session.csrf);
-                            button.link type="submit" { "Sign out" }
+                            button.icon-button type="submit" aria-label="Sign out" title="Sign out" { (icon::svg(icon::SIGN_OUT)) }
                         }
                     }
                 }
+                nav #hl-rail.rail aria-label="Main" {
+                    @let entries: Vec<_> = Nav::ALL.into_iter().filter(|e| session.user.role() >= e.4).collect();
+                    ul {
+                        @for (item, href, label, glyph, _) in entries.iter().filter(|e| e.4 < Role::Admin) {
+                            li { a href=(href) preload aria-current=[(*item == active).then_some("page")] title=(label) { (icon::svg(glyph)) span.label { (label) } } }
+                        }
+                    }
+                    @if entries.iter().any(|e| e.4 >= Role::Admin) {
+                        ul.admin aria-label="Administration" {
+                            @for (item, href, label, glyph, _) in entries.iter().filter(|e| e.4 >= Role::Admin) {
+                                li { a href=(href) preload aria-current=[(*item == active).then_some("page")] title=(label) { (icon::svg(glyph)) span.label { (label) } } }
+                            }
+                        }
+                    }
+                    button #hl-rail-toggle.rail-toggle type="button" aria-controls="hl-rail" aria-expanded="true" aria-label="Collapse the menu" title="Collapse the menu" {
+                        (icon::svg(icon::PANEL)) span.label { "Collapse" }
+                    }
+                }
+                div.rail-backdrop aria-hidden="true" {}
                 main #content { (content) }
                 div #toasts aria-live="polite" {}
                 (maud::PreEscaped(crate::stream::MARKER))
@@ -254,6 +327,30 @@ mod tests {
             stage: "full".into(),
             csrf: "abc123".into(),
         }
+    }
+
+    #[test]
+    fn the_side_strip_shows_admin_entries_only_to_admins() {
+        let admin = app_page("Overview", &session(), Nav::Overview, &html! {}).into_string();
+        assert!(
+            admin.contains(r#"<ul class="admin" aria-label="Administration">"#)
+                && admin.contains(r#"href="/users""#)
+        );
+        assert!(admin.contains(r#"id="hl-rail-toggle""#) && admin.contains(r#"id="hl-menu""#));
+        assert!(
+            admin.contains(&format!(r#"<script src="{}"></script>"#, crate::assets::HL_NAV.path)),
+            "nav script loads before paint"
+        );
+        let mut viewer = session();
+        viewer.user.role = "viewer".into();
+        let page = app_page("Overview", &viewer, Nav::History, &html! {}).into_string();
+        assert!(
+            !page.contains("Administration")
+                && !page.contains(r#"href="/audit""#)
+                && !page.contains(r#"href="/users""#)
+        );
+        assert!(page.contains(r#"href="/history" preload aria-current="page""#));
+        assert!(!page.contains("style=") && !page.contains("<script>"), "nothing the CSP would block");
     }
 
     #[test]

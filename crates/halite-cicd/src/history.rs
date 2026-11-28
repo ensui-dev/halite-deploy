@@ -159,7 +159,7 @@ async fn history(
             @if filter != jobs::Filter::default() { " " a href="/history" { "Clear" } }
         }
         @if rows.is_empty() { (ui::empty("No jobs match.")) } @else { (job_rows(&rows, true)) }
-        @if let Some(href) = older { p { a href=(href) { "Older →" } } }
+        @if let Some(href) = older { p { a href=(href) { "Older jobs" } } }
     };
     html_response(StatusCode::OK, ui::app_page("History", &session, Nav::History, &body))
 }
@@ -249,7 +249,7 @@ async fn audit_page(
         @if rows.is_empty() { (ui::empty("No events match.")) } @else {
             (ui::table(&["#", "When", "Actor", "Action", "Target", "Outcome", "From", "Detail"], &table))
         }
-        @if let Some(href) = older { p { a href=(href) { "Older →" } } }
+        @if let Some(href) = older { p { a href=(href) { "Older events" } } }
     };
     html_response(StatusCode::OK, ui::app_page("Audit log", &session, Nav::Audit, &body))
 }

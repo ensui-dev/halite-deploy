@@ -126,7 +126,10 @@ async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_el
             && page.contains("198.51.100.20")
             && page.contains("Sign out everywhere else")
     );
-    assert!(page.contains(r#"<a href="/account" aria-current="page">mario-f</a>"#));
+    assert!(
+        page.contains(r#"href="/account" preload aria-current="page""#)
+            && page.contains(r#"<span class="login">mario-f</span>"#)
+    );
 
     let form = |current: &str, new: &str, confirm: &str, c: &str| {
         format!(
