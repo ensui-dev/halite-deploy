@@ -502,9 +502,11 @@ impl Agent {
         tokio::spawn(async move {
             let finished = script::run_job(job_id, config, action, events.tx.clone()).await;
             info!("job {job_id} for {project} ended: {:?}", finished.outcome);
-            record(&mut agent.lock_state(), job_id, project.clone(), finished, &events);
+            // Free the project before reporting: the server may send the next job for it the
+            // moment the result arrives, and that job must not be refused as busy.
             agent.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project);
             drop(lock);
+            record(&mut agent.lock_state(), job_id, project, finished, &events);
         });
         None
     }

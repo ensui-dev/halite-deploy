@@ -126,7 +126,10 @@ async fn exit_codes_become_outcomes_with_the_final_error_line() {
             assert!(message.starts_with("unexpected exit code 7"), "{message}");
         }
         let streams: Vec<Stream> = logs(&mut rx).into_iter().map(|(_, s, _)| s).collect();
-        assert_eq!(streams, [Stream::Stdout, Stream::Stderr]);
+        // One line from each stream. Their order isn't fixed: stdout and stderr are separate
+        // pipes, read concurrently.
+        let count = |want: &Stream| streams.iter().filter(|s| *s == want).count();
+        assert_eq!((streams.len(), count(&Stream::Stdout), count(&Stream::Stderr)), (2, 1, 1), "{streams:?}");
     }
 }
 

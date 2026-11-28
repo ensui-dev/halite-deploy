@@ -106,10 +106,23 @@ fn value_after(body: &str, marker: &str) -> String {
     body[start..].split('"').next().unwrap().to_owned()
 }
 
+/// The current time, but never in the last few seconds of a TOTP step: tests that send an
+/// earlier step's code (offset -1, testing clock drift) would otherwise fail when the step
+/// changes between computing the code and the server checking it (the server allows one
+/// step either side). Waits out the end of the step if needed.
+fn settled_now() -> u64 {
+    loop {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        if now % totp::STEP < totp::STEP - 5 {
+            return now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 fn code(secret_b32: &str, offset: i64) -> String {
     let secret = totp::base32_decode(secret_b32).unwrap();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let step = u64::try_from(i64::try_from(now / totp::STEP).unwrap() + offset).unwrap();
+    let step = u64::try_from(i64::try_from(settled_now() / totp::STEP).unwrap() + offset).unwrap();
     format!("{:06}", totp::code_at(&secret, step))
 }
 
@@ -375,8 +388,10 @@ async fn failures_from_one_address_do_not_lock_the_owner_out_elsewhere() {
             app.oneshot(req).await.unwrap().status()
         }
     };
-    for _ in 0..5 {
-        attempt("203.0.113.66", "wrong").await;
+    for n in 1..=5 {
+        // Each must be a counted failure (401); anything else (a 500 under load) wouldn't
+        // count, and the lockout below would then look broken.
+        assert_eq!(attempt("203.0.113.66", "wrong").await, StatusCode::UNAUTHORIZED, "attempt {n}");
     }
     assert_eq!(
         attempt("203.0.113.66", "wrong").await,
