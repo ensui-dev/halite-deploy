@@ -40,6 +40,17 @@ pub struct AppState {
     pub hash_slots: Arc<tokio::sync::Semaphore>,
     /// The agent hub, when the agent listener runs (pages show who's connected).
     pub hub: Option<Arc<crate::hub::Hub>>,
+    /// What enrolment commands need: the agents' address and the CA fingerprint.
+    pub enrolment: Option<Enrolment>,
+}
+
+/// What the dashboard needs to print enrolment commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolment {
+    /// `host:port` agents connect to.
+    pub address: String,
+    /// SHA-256 of the agents' CA certificate.
+    pub ca_fingerprint: String,
 }
 
 impl AppState {
@@ -59,7 +70,15 @@ impl AppState {
             limits: Arc::default(),
             hash_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             hub: None,
+            enrolment: None,
         }
+    }
+
+    /// The same state, able to print enrolment commands.
+    #[must_use]
+    pub fn with_enrolment(mut self, enrolment: Enrolment) -> Self {
+        self.enrolment = Some(enrolment);
+        self
     }
 
     /// The same state, with the agent hub.
@@ -99,6 +118,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(home))
         .route("/healthz", get(healthz))
         .route("/fragments/{id}", get(fragment))
+        .merge(crate::servers::routes())
         .merge(crate::signin::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
@@ -162,46 +182,10 @@ async fn home(
     if lazy {
         html_response(StatusCode::OK, page)
     } else {
-        crate::stream::page(&page, vec![crate::stream::Hole::new("agents", agents_summary(state.clone()))])
-    }
-}
-
-/// The servers: registered agents and whether they're connected now.
-async fn agents_summary(state: AppState) -> Markup {
-    let connected: Vec<i64> =
-        state.hub.as_ref().map_or_else(Vec::new, |h| h.connected().iter().map(|c| c.id).collect());
-    let now = i64::try_from(crate::ca::unix_now()).unwrap_or(i64::MAX);
-    match crate::agents::list(&state.db).await {
-        Ok(all) if all.is_empty() => {
-            crate::ui::empty("No servers yet. Add one with `halite-cicd agent add <name>`.")
-        }
-        Ok(all) => {
-            let rows: Vec<Vec<Markup>> = all
-                .iter()
-                .map(|a| {
-                    let status = if a.revoked_at.is_some() {
-                        crate::ui::badge(crate::ui::Tone::Bad, "revoked")
-                    } else if connected.contains(&a.id) {
-                        crate::ui::badge(crate::ui::Tone::Good, "online")
-                    } else if a.enrolled_at.is_none() {
-                        crate::ui::badge(crate::ui::Tone::Neutral, "not enrolled")
-                    } else {
-                        crate::ui::badge(crate::ui::Tone::Warn, "offline")
-                    };
-                    vec![
-                        html! { (a.name) },
-                        status,
-                        crate::ui::ago(a.last_seen_at, now),
-                        html! { (a.agent_version.as_deref().unwrap_or("–")) },
-                    ]
-                })
-                .collect();
-            crate::ui::table(&["Server", "Status", "Last seen", "Agent"], &rows)
-        }
-        Err(e) => {
-            tracing::error!("cannot list agents: {e}");
-            html! { p.error { "The server list couldn't be loaded." } }
-        }
+        crate::stream::page(
+            &page,
+            vec![crate::stream::Hole::new("agents", crate::servers::table(state.clone(), None))],
+        )
     }
 }
 
@@ -216,7 +200,7 @@ async fn fragment(
         _ => return (StatusCode::UNAUTHORIZED, "Sign in again.").into_response(),
     }
     let markup = match id.as_str() {
-        "agents" => agents_summary(state).await,
+        "agents" => crate::servers::table(state, None).await,
         _ => return (StatusCode::NOT_FOUND, "No such fragment.").into_response(),
     };
     (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Html(markup.into_string())).into_response()

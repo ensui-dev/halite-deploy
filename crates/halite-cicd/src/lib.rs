@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 pub mod hub;
 pub mod jobs;
+pub mod servers;
 pub mod signin;
 pub mod stream;
 pub mod ui;
