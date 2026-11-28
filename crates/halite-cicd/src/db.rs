@@ -13,6 +13,14 @@ use sqlx::sqlite::{
 /// The database couldn't be opened or migrated.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
+    /// A database file's permissions couldn't be made private.
+    #[error("cannot make {path} private (0600): {source}")]
+    Permissions {
+        /// The file.
+        path: std::path::PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
     /// The data directory couldn't be created.
     #[error("cannot create the data directory {path}: {source}")]
     Dir {
@@ -47,6 +55,16 @@ pub async fn open(data_dir: &Path) -> Result<SqlitePool, DbError> {
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     let pool = SqlitePoolOptions::new().max_connections(4).connect_with(options).await?;
+    // Private whatever the umask was when it was created (e.g. by an admin command run
+    // from a shell): SQLite gives the WAL and shared-memory files the database's mode.
+    for suffix in ["", "-wal", "-shm"] {
+        let file = data_dir.join(format!("halite.db{suffix}"));
+        if file.exists() {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                .map_err(|source| DbError::Permissions { path: file.clone(), source })?;
+        }
+    }
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
@@ -77,6 +95,8 @@ mod tests {
             .unwrap();
         assert!(created.ends_with('Z'));
         let (mode,): (String,) = sqlx::query_as("PRAGMA journal_mode").fetch_one(&pool).await.unwrap();
+        let file_mode = std::fs::metadata(dir.join("halite.db")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600, "the database file is private");
         assert_eq!(mode, "wal");
         pool.close().await;
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);

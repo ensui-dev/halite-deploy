@@ -4,7 +4,8 @@
 #   sudo ./install.sh [--user NAME] [--binary PATH] [--no-start]
 #
 #   --user NAME    the account deploy scripts run as: the one that owns the projects'
-#                  checkouts and scripts (e.g. "deploy"). Default: a system user
+#                  checkouts and scripts (e.g. "deploy"). Default: on an upgrade, the
+#                  user the installed unit runs as; on a new install, a system user
 #                  "halite-agent", created if missing.
 #   --binary PATH  the agent binary to install (default: ./halite-agent next to this script)
 #   --no-start     install and enable, but don't start or restart the service
@@ -36,7 +37,13 @@ done
 [ -x "$binary" ] || die "no executable agent binary at $binary"
 version=$("$binary" --version) || die "$binary doesn't run on this machine (wrong architecture?)"
 
-# The account deploy scripts run as.
+# The account deploy scripts run as. On an upgrade without --user, keep the one the
+# installed unit already uses (falling back to halite-agent would break the scripts).
+unit=/etc/systemd/system/halite-agent.service
+if [ -z "$user" ] && [ -f "$unit" ]; then
+  user=$(sed -n 's/^User=//p' "$unit" | head -n 1)
+  [ -n "$user" ] && say "keeping the installed unit's user $user (pass --user to change it)"
+fi
 if [ -n "$user" ]; then
   id -u "$user" >/dev/null 2>&1 || die "user $user doesn't exist"
 else

@@ -230,6 +230,10 @@ async fn registry_errors_keep_the_last_good_list_and_viewers_cannot_refresh() {
         "{page}"
     );
     assert!(page.contains("404") && page.contains("<code>v1.2.0</code>"), "error shown, last list kept");
+    assert!(
+        page.contains("nothing published there yet, or private"),
+        "without credentials the hint covers both"
+    );
 
     let (viewer, vcsrf) = user(&s, "viewer-one", Role::Viewer).await;
     let (status, _) = post(&s, &viewer, "/projects/app/refresh", &format!("_csrf={vcsrf}")).await;
