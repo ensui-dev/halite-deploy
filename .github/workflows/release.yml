@@ -3,11 +3,13 @@ name: Release
 # Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-agent
 # binaries for x86-64 and arm64 and publishes them, packaged with the systemd unit,
 # install script and example configuration, as a GitHub release with checksums.
-# Run it by hand (workflow_dispatch) on any branch for a dry run: it builds and packages
-# but doesn't publish.
+# A dry run (build and package, no release) happens on pull requests that change this
+# workflow or the packaging, and when run by hand (workflow_dispatch, once on main).
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "packaging/**"]
   workflow_dispatch:
 
 permissions:
@@ -47,7 +49,11 @@ jobs:
           targets: ${{ matrix.target }}
       # Zig as the C compiler and linker gives fully static musl builds for both
       # architectures (ring has C and assembly parts).
-      - run: python3 -m pip install --user ziglang==0.17.1
+      # These binaries end up on servers: the Zig wheel is pinned by hash, not just version.
+      - name: Install Zig (pinned wheel, hash-checked)
+        run: |
+          printf '%s\n' 'ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54' > "$RUNNER_TEMP/zig-requirements.txt"
+          python3 -m pip install --user --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/zig-requirements.txt"
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-zigbuild@0.24.1
