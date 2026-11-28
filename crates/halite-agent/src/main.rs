@@ -5,11 +5,25 @@
 //!   listing every problem, without connecting.
 //! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
 //!   until SIGTERM or Ctrl-C. Log level from `HALITE_LOG` (error, warn, info, debug).
+//!
+//! Break glass, for when the control plane is unavailable (same driver, same project
+//! lock as jobs from the control plane; output streams to the terminal):
+//! - `halite-agent deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]`
+//! - `halite-agent rollback <project> [--by LOGIN] [--config PATH]`
+//! - `halite-agent status [<project>] [--json] [--config PATH]`
+//!
+//! Deploy and rollback exit with the script-driver codes: 0 succeeded, 1 failed,
+//! 2 rejected, 3 busy, 4 broken.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use halite_agent::config::ProjectConfig;
+use halite_agent::lock::{LockError, ProjectLock};
+use halite_agent::script::{self, Action};
 use halite_agent::{Agent, Config, Timing, config, tls};
+use halite_cicd_proto::{Login, Outcome, ProjectName, Stream, Version};
 use halite_core::About;
 use tokio::sync::watch;
 use tracing::{error, info};
@@ -22,33 +36,134 @@ enum Command {
     Version,
     Check { config: PathBuf },
     Run { config: PathBuf },
-    Usage,
+    Deploy { config: PathBuf, project: ProjectName, version: Version, by: Option<Login>, major: bool },
+    Rollback { config: PathBuf, project: ProjectName, by: Option<Login> },
+    Status { config: PathBuf, project: Option<ProjectName>, json: bool },
+    Usage(String),
+}
+
+/// Positional arguments and options of one subcommand.
+#[derive(Default)]
+struct Parsed {
+    positional: Vec<String>,
+    config: Option<PathBuf>,
+    by: Option<String>,
+    major: bool,
+    json: bool,
+}
+
+fn split(rest: &[String], allowed: &[&str]) -> Result<Parsed, String> {
+    let mut p = Parsed::default();
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        let value =
+            |it: &mut std::slice::Iter<'_, String>| it.next().cloned().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--config" if allowed.contains(&"--config") => p.config = Some(PathBuf::from(value(&mut it)?)),
+            "--by" if allowed.contains(&"--by") => p.by = Some(value(&mut it)?),
+            "--major" if allowed.contains(&"--major") => p.major = true,
+            "--json" if allowed.contains(&"--json") => p.json = true,
+            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
+            a => p.positional.push(a.to_owned()),
+        }
+    }
+    Ok(p)
 }
 
 fn parse(args: &[String]) -> Command {
-    let config = |rest: &[String]| match rest {
-        [] => Some(PathBuf::from(config::DEFAULT_PATH)),
-        [flag, path] if flag == "--config" => Some(PathBuf::from(path)),
-        _ => None,
-    };
-    match args {
-        [flag] if flag == "--version" || flag == "-V" => Command::Version,
-        [cmd, rest @ ..] if cmd == "run" => {
-            config(rest).map_or(Command::Usage, |config| Command::Run { config })
-        }
-        [cmd, rest @ ..] if cmd == "check" => {
-            config(rest).map_or(Command::Usage, |config| Command::Check { config })
-        }
-        _ => Command::Usage,
+    match try_parse(args) {
+        Ok(c) => c,
+        Err(e) => Command::Usage(e),
     }
 }
 
-fn usage() -> String {
-    format!(
-        "usage: {0} --version\n       {0} check [--config PATH]\n       {0} run [--config PATH]   (default {1})",
+fn try_parse(args: &[String]) -> Result<Command, String> {
+    let Some((cmd, rest)) = args.split_first() else { return Err(String::new()) };
+    let config = |p: &Parsed| p.config.clone().unwrap_or_else(|| PathBuf::from(config::DEFAULT_PATH));
+    let login =
+        |by: &Option<String>| by.as_deref().map(str::parse::<Login>).transpose().map_err(|e| e.to_string());
+    match cmd.as_str() {
+        "--version" | "-V" if rest.is_empty() => Ok(Command::Version),
+        "check" | "run" => {
+            let p = split(rest, &["--config"])?;
+            if !p.positional.is_empty() {
+                return Err(format!("{cmd} takes no arguments"));
+            }
+            Ok(if cmd == "check" {
+                Command::Check { config: config(&p) }
+            } else {
+                Command::Run { config: config(&p) }
+            })
+        }
+        "deploy" => {
+            let p = split(rest, &["--config", "--by", "--major"])?;
+            let [project, version] = p.positional.as_slice() else {
+                return Err("deploy needs a project and a version".into());
+            };
+            Ok(Command::Deploy {
+                project: project.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
+                version: version.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
+                by: login(&p.by)?,
+                major: p.major,
+                config: config(&p),
+            })
+        }
+        "rollback" => {
+            let p = split(rest, &["--config", "--by"])?;
+            let [project] = p.positional.as_slice() else { return Err("rollback needs a project".into()) };
+            Ok(Command::Rollback {
+                project: project.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
+                by: login(&p.by)?,
+                config: config(&p),
+            })
+        }
+        "status" => {
+            let p = split(rest, &["--config", "--json"])?;
+            let project = match p.positional.as_slice() {
+                [] => None,
+                [one] => Some(one.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?),
+                _ => return Err("status takes at most one project".into()),
+            };
+            Ok(Command::Status { project, json: p.json, config: config(&p) })
+        }
+        _ => Err(String::new()),
+    }
+}
+
+fn usage(problem: &str) -> String {
+    let mut text = String::new();
+    if !problem.is_empty() {
+        text.push_str(problem);
+        text.push('\n');
+    }
+    let _ = write!(
+        text,
+        "usage: {0} --version\n       {0} check [--config PATH]\n       {0} run [--config PATH]\n       \
+         {0} deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]\n       \
+         {0} rollback <project> [--by LOGIN] [--config PATH]\n       \
+         {0} status [<project>] [--json] [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
-    )
+    );
+    text
+}
+
+/// The login recorded for a break-glass deploy: `--by`, else the invoking user
+/// (`SUDO_USER`, then `USER`) made into a valid login, else `local`.
+fn default_login() -> Login {
+    ["SUDO_USER", "USER"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|u| {
+            let cleaned: String = u
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '-' })
+                .collect();
+            cleaned.trim_matches('-').chars().take(39).collect::<String>()
+        })
+        .find_map(|u| u.parse().ok())
+        .unwrap_or_else(|| "local".parse().expect("valid login"))
 }
 
 fn log_level() -> tracing::Level {
@@ -58,6 +173,14 @@ fn log_level() -> tracing::Level {
         Ok("debug") => tracing::Level::DEBUG,
         _ => tracing::Level::INFO,
     }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))
 }
 
 async fn wait_for_signal() {
@@ -136,15 +259,15 @@ fn run(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build() {
+    let rt = match runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            error!("cannot start the runtime: {e}");
+            error!("{e}");
             return ExitCode::FAILURE;
         }
     };
     info!("{ABOUT} starting");
-    let result = runtime.block_on(async {
+    let result = rt.block_on(async {
         let (tx, rx) = watch::channel(false);
         tokio::spawn(async move {
             wait_for_signal().await;
@@ -164,6 +287,132 @@ fn run(path: &Path) -> ExitCode {
     }
 }
 
+/// Loads the configuration and finds a project, printing problems.
+fn load_project(path: &Path, project: &ProjectName) -> Result<(Config, ProjectConfig), ExitCode> {
+    let config = Config::load(path).map_err(|e| {
+        eprintln!("{e}");
+        ExitCode::FAILURE
+    })?;
+    let Some(p) = config.project(project).cloned() else {
+        eprintln!("project {project} isn't configured in {}", path.display());
+        return Err(ExitCode::from(2));
+    };
+    Ok((config, p))
+}
+
+const fn exit_code(outcome: Outcome) -> u8 {
+    match outcome {
+        Outcome::Succeeded => 0,
+        Outcome::Failed => 1,
+        Outcome::Rejected => 2,
+        Outcome::Busy => 3,
+        Outcome::Broken => 4,
+    }
+}
+
+/// A break-glass deploy or rollback: takes the project lock, runs the driver with
+/// output on the terminal, prints a summary, exits with the outcome's code.
+fn job(path: &Path, project: &ProjectName, action: &Action) -> ExitCode {
+    let (config, p) = match load_project(path, project) {
+        Ok(found) => found,
+        Err(code) => return code,
+    };
+    let _lock = match ProjectLock::try_acquire(&config.state_dir, project) {
+        Ok(lock) => lock,
+        Err(e @ LockError::Busy(_)) => {
+            eprintln!("✖ {e}");
+            return ExitCode::from(3);
+        }
+        Err(e) => {
+            eprintln!("✖ {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let finished = rt.block_on(script::execute(&p, action, |stream, line| match stream {
+        Stream::Stdout => println!("{line}"),
+        Stream::Stderr => eprintln!("{line}"),
+    }));
+    let live = finished.live.as_ref().map_or_else(|| "unknown".to_owned(), ToString::to_string);
+    match finished.outcome {
+        Outcome::Succeeded => println!("halite-agent: {project} succeeded; live: {live}"),
+        other => eprintln!(
+            "halite-agent: {project} {}{}; live: {live}",
+            format!("{other:?}").to_lowercase(),
+            finished.message.as_ref().map_or_else(String::new, |m| format!(" ({m})"))
+        ),
+    }
+    ExitCode::from(exit_code(finished.outcome))
+}
+
+fn status(path: &Path, project: Option<&ProjectName>, json: bool) -> ExitCode {
+    let config = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let projects: Vec<&ProjectConfig> = if let Some(name) = project {
+        let Some(p) = config.project(name) else {
+            eprintln!("project {name} isn't configured in {}", path.display());
+            return ExitCode::from(2);
+        };
+        vec![p]
+    } else {
+        config.projects.iter().collect()
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut ok = true;
+    for p in projects {
+        match rt.block_on(script::status(p)) {
+            Ok(s) if json => {
+                let services: serde_json::Map<String, serde_json::Value> =
+                    s.services.iter().map(|(k, v)| (k.to_string(), v.to_string().into())).collect();
+                let line = serde_json::json!({
+                    "project": p.name.to_string(),
+                    "live": s.live.map(|v| v.to_string()),
+                    "previous": s.previous.map(|v| v.to_string()),
+                    "healthy": s.healthy,
+                    "services": services,
+                });
+                println!("{line}");
+            }
+            Ok(s) => {
+                let show = |v: Option<&halite_cicd_proto::VersionLabel>| {
+                    v.map_or("none".to_owned(), ToString::to_string)
+                };
+                let services: Vec<String> = s.services.iter().map(|(k, v)| format!("{k} {v}")).collect();
+                println!(
+                    "{}: live {}, previous {}, {}{}",
+                    p.name,
+                    show(s.live.as_ref()),
+                    show(s.previous.as_ref()),
+                    if s.healthy { "healthy" } else { "NOT healthy" },
+                    if services.is_empty() { String::new() } else { format!(" ({})", services.join(", ")) }
+                );
+            }
+            Err(e) => {
+                ok = false;
+                eprintln!("{}: {e}", p.name);
+            }
+        }
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
@@ -173,8 +422,17 @@ fn main() -> ExitCode {
         }
         Command::Check { config } => check(&config),
         Command::Run { config } => run(&config),
-        Command::Usage => {
-            eprintln!("{}", usage());
+        Command::Deploy { config, project, version, by, major } => {
+            let by = by.unwrap_or_else(default_login);
+            job(&config, &project, &Action::Deploy { version, by, major })
+        }
+        Command::Rollback { config, project, by } => {
+            let by = by.unwrap_or_else(default_login);
+            job(&config, &project, &Action::Rollback { by })
+        }
+        Command::Status { config, project, json } => status(&config, project.as_ref(), json),
+        Command::Usage(problem) => {
+            eprintln!("{}", usage(&problem));
             ExitCode::from(2)
         }
     }
@@ -193,31 +451,76 @@ mod tests {
         let default = PathBuf::from(config::DEFAULT_PATH);
         assert_eq!(parse(&args(&["--version"])), Command::Version);
         assert_eq!(parse(&args(&["run"])), Command::Run { config: default.clone() });
-        assert_eq!(parse(&args(&["check"])), Command::Check { config: default });
-        assert_eq!(parse(&args(&["run", "--config", "/a"])), Command::Run { config: PathBuf::from("/a") });
         assert_eq!(
             parse(&args(&["check", "--config", "/a"])),
             Command::Check { config: PathBuf::from("/a") }
         );
-        for bad in [
-            &[][..],
-            &["deploy"],
-            &["run", "--config"],
-            &["--version", "x"],
-            &["run", "x", "y"],
-            &["check", "x"],
+        assert_eq!(
+            parse(&args(&["deploy", "vclubroom", "v1.2.3", "--by", "mario-f", "--major", "--config", "/a"])),
+            Command::Deploy {
+                config: PathBuf::from("/a"),
+                project: "vclubroom".parse().unwrap(),
+                version: "v1.2.3".parse().unwrap(),
+                by: Some("mario-f".parse().unwrap()),
+                major: true,
+            }
+        );
+        assert_eq!(
+            parse(&args(&["rollback", "--by", "u", "vclubroom"])),
+            Command::Rollback {
+                config: default.clone(),
+                project: "vclubroom".parse().unwrap(),
+                by: Some("u".parse().unwrap())
+            }
+        );
+        assert_eq!(
+            parse(&args(&["status", "--json"])),
+            Command::Status { config: default, project: None, json: true }
+        );
+    }
+
+    #[test]
+    fn rejects_bad_command_lines_with_a_reason() {
+        for (bad, reason) in [
+            (&[][..], ""),
+            (&["deploy", "vclubroom"], "deploy needs a project and a version"),
+            (&["deploy", "vclubroom", "1.2.3"], "invalid version"),
+            (&["deploy", "Bad", "v1.2.3"], "invalid project name"),
+            (&["deploy", "p", "v1.2.3", "--by", "Not Valid"], "invalid login"),
+            (&["deploy", "p", "v1.2.3", "--force"], "unknown option --force"),
+            (&["rollback", "p", "--major"], "unknown option --major"),
+            (&["status", "a", "b"], "at most one project"),
+            (&["run", "x"], "run takes no arguments"),
+            (&["deploy", "p", "v1.2.3", "--by"], "--by needs a value"),
         ] {
-            assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
+            match parse(&args(bad)) {
+                Command::Usage(why) => assert!(why.contains(reason), "{bad:?}: {why}"),
+                other => panic!("{bad:?} parsed as {other:?}"),
+            }
         }
     }
 
     #[test]
     fn usage_names_every_command() {
-        let u = usage();
-        assert!(
-            u.contains("--version")
-                && u.contains("check [--config PATH]")
-                && u.contains("run [--config PATH]")
+        let u = usage("");
+        for c in [
+            "--version",
+            "check",
+            "run",
+            "deploy <project> <vX.Y.Z>",
+            "rollback <project>",
+            "status [<project>]",
+        ] {
+            assert!(u.contains(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_match_the_script_contract() {
+        assert_eq!(
+            [Outcome::Succeeded, Outcome::Failed, Outcome::Rejected, Outcome::Busy, Outcome::Broken]
+                .map(exit_code),
+            [0, 1, 2, 3, 4]
         );
     }
 }

@@ -477,3 +477,28 @@ async fn status_requests_are_answered_from_the_script() {
     }
     running.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    let held =
+        halite_agent::lock::ProjectLock::try_acquire(&pki.state_dir, &"vclubroom".parse().unwrap()).unwrap();
+    peer.send(&deploy_message(21)).await;
+    match result_of(&mut peer, 21).await {
+        AgentMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
+            assert!(m.as_str().contains("already running on this server"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(held);
+    peer.send(&deploy_message(22)).await;
+    assert!(matches!(
+        result_of(&mut peer, 22).await,
+        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
+    ));
+    running.shutdown().await;
+}
