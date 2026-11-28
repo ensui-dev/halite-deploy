@@ -693,3 +693,67 @@ async fn the_real_agent_runs_a_job_end_to_end() {
     stop.send(true).unwrap();
     timeout(WAIT, task).await.unwrap().unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn enrolments_renewals_and_refusals_are_audited() {
+    let p = plane(fast()).await;
+    let old = enrol(&p, "prod").await;
+    let unknown: Token = format!("hl1_{}", "0".repeat(64)).parse().unwrap();
+    assert!(enrol_with(&p, &unknown).await.is_err());
+    let mut peer = connect(&p, Some(&old)).await;
+    peer.hello().await;
+    assert!(matches!(peer.recv().await, ServerMessage::Welcome { .. }));
+    let (_, csr) = key_and_csr();
+    peer.send(&AgentMessage::Renew { csr: csr.parse().unwrap() }).await;
+    assert!(matches!(peer.recv().await, ServerMessage::Renewed { .. }));
+    drop(peer);
+    let mut stale = connect(&p, Some(&old)).await;
+    stale.hello().await;
+    stale.expect_refused("isn't accepted").await;
+    let actions: Vec<(String, String, String)> = halite_cicd::audit::recent(&p.pool, 20)
+        .await
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|e| (e.actor, e.action, e.outcome))
+        .collect();
+    let t = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    assert_eq!(
+        actions,
+        [
+            t("agent:prod", "agent.enrol", "ok"),
+            t("anonymous", "agent.enrol", "denied"),
+            t("agent:prod", "agent.renew", "ok"),
+            t("anonymous", "agent.connect", "denied"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn jobs_starting_and_finishing_are_audited() {
+    let p = plane(fast()).await;
+    let (mut peer, agent_id, _) = connected_peer(&p, "prod").await;
+    let by = "mario-f".parse().unwrap();
+    let project = "vclubroom".parse().unwrap();
+    let job = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.2.3"), &by).await.unwrap();
+    let _ = peer.recv().await;
+    assert!(jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.2.4"), &by).await.is_err());
+    peer.send(&result(job, Outcome::Broken, None)).await;
+    wait_state(&p.pool, job, "broken").await;
+    let events = halite_cicd::audit::recent(&p.pool, 20).await.unwrap();
+    let jobs_only: Vec<(String, String, String)> = events
+        .into_iter()
+        .rev()
+        .filter(|e| e.action.starts_with("job."))
+        .map(|e| (e.actor, e.action, e.outcome))
+        .collect();
+    let t = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    assert_eq!(
+        jobs_only,
+        [
+            t("mario-f", "job.start", "ok"),
+            t("mario-f", "job.start", "denied"),
+            t("agent:prod", "job.finish", "failed")
+        ]
+    );
+}

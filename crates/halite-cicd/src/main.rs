@@ -5,6 +5,8 @@
 //! - `halite-cicd serve [--config PATH]`: open the database (applying migrations) and
 //!   serve the dashboard until SIGTERM or Ctrl-C. Log level from `HALITE_LOG`.
 //!
+//! - `halite-cicd audit [--limit N] [--config PATH]`: the latest audit events (default 50)
+//!
 //! Agents (servers running halite-agent):
 //! - `halite-cicd agent add <name> [--config PATH]`: register a server and print its
 //!   one-time enrolment command (valid 15 minutes)
@@ -19,6 +21,7 @@ use std::process::ExitCode;
 
 use halite_cicd::accounts::{self, Role};
 use halite_cicd::agents::{self, AgentRow};
+use halite_cicd::audit::{self, Event, Outcome as AuditOutcome};
 use halite_cicd::ca::{Ca, unix_now};
 use halite_cicd::hub::{Hub, HubTiming};
 use halite_cicd::{AppState, Config, config, db, router};
@@ -35,6 +38,7 @@ enum Command {
     Serve { config: PathBuf },
     Agent { config: PathBuf, action: AgentAction },
     User { config: PathBuf, action: UserAction },
+    Audit { config: PathBuf, limit: i64 },
     Usage,
 }
 
@@ -67,6 +71,16 @@ fn parse(args: &[String]) -> Command {
         }
         [cmd, rest @ ..] if cmd == "serve" => {
             config(rest).map_or(Command::Usage, |config| Command::Serve { config })
+        }
+        [cmd, rest @ ..] if cmd == "audit" => {
+            let (limit, rest) = match rest {
+                [flag, n, rest @ ..] if flag == "--limit" => match n.parse::<i64>() {
+                    Ok(n) if (1..=10_000).contains(&n) => (n, rest),
+                    _ => return Command::Usage,
+                },
+                rest => (50, rest),
+            };
+            config(rest).map_or(Command::Usage, |config| Command::Audit { config, limit })
         }
         [cmd, sub, rest @ ..] if cmd == "user" => {
             let login_ok = |l: &str| l.parse::<halite_cicd_proto::Login>().is_ok();
@@ -116,7 +130,8 @@ fn usage() -> String {
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
          {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
-         {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n(default config {1})",
+         {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
+         {0} audit [--limit N] [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     )
@@ -257,12 +272,14 @@ async fn agent_command(config: &Config, action: AgentAction) -> Result<(), Strin
         AgentAction::Add(name) => {
             let ca = ca()?;
             let token = agents::add(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "agent.add", name.as_str(), None).await;
             println!("Agent {name} added.");
             print_enrolment(config, &ca, &name, &token);
         }
         AgentAction::Token(name) => {
             let ca = ca()?;
             let token = agents::token(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "agent.token", name.as_str(), None).await;
             print_enrolment(config, &ca, &name, &token);
         }
         AgentAction::List => {
@@ -276,11 +293,26 @@ async fn agent_command(config: &Config, action: AgentAction) -> Result<(), Strin
         }
         AgentAction::Revoke(name) => {
             agents::revoke(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "agent.revoke", name.as_str(), None).await;
             println!("Agent {name} revoked: its certificate is no longer accepted.");
         }
     }
     pool.close().await;
     Ok(())
+}
+
+/// Records a command-line administration event.
+async fn audit_cli(pool: &sqlx::SqlitePool, action: &str, target: &str, detail: Option<&str>) {
+    let actor = audit::cli_actor();
+    let e = Event {
+        actor: &actor,
+        action,
+        target: Some(target),
+        outcome: AuditOutcome::Ok,
+        address: None,
+        detail,
+    };
+    audit::record(pool, e).await;
 }
 
 async fn user_command(config: &Config, action: UserAction) -> Result<(), String> {
@@ -290,6 +322,7 @@ async fn user_command(config: &Config, action: UserAction) -> Result<(), String>
     match action {
         UserAction::Add(login, role) => {
             let token = accounts::add(&pool, &login, role).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "user.add", &login, Some(role.as_str())).await;
             println!(
                 "User {login} added ({}). Send them this link, valid {hours} hour(s), to choose a password and set up two-factor:\n\n  {}\n",
                 role.as_str(),
@@ -298,6 +331,7 @@ async fn user_command(config: &Config, action: UserAction) -> Result<(), String>
         }
         UserAction::Reset(login) => {
             let token = accounts::reset(&pool, &login).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "user.reset", &login, None).await;
             println!(
                 "{login}'s password and two-factor were cleared and their sessions ended. New setup link, valid {hours} hour(s):\n\n  {}\n",
                 link(&token)
@@ -321,11 +355,56 @@ async fn user_command(config: &Config, action: UserAction) -> Result<(), String>
         }
         UserAction::Disable(login) => {
             accounts::disable(&pool, &login).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "user.disable", &login, None).await;
             println!("{login} disabled and signed out everywhere (re-enable with `user reset`).");
         }
     }
     pool.close().await;
     Ok(())
+}
+
+async fn audit_command(config: &Config, limit: i64) -> Result<(), String> {
+    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let entries = audit::recent(&pool, limit).await.map_err(|e| e.to_string())?;
+    for e in entries.iter().rev() {
+        let when = ago(Some(e.at));
+        let target = e.target.as_deref().map_or(String::new(), |t| format!(" {t}"));
+        let from = e.address.as_deref().map_or(String::new(), |a| format!(" from {a}"));
+        let detail = e.detail.as_deref().map_or(String::new(), |d| format!(" ({d})"));
+        println!("#{} {when}: {} {}{target} {}{from}{detail}", e.id, e.actor, e.action, e.outcome);
+    }
+    if entries.is_empty() {
+        println!("The audit log is empty.");
+    }
+    pool.close().await;
+    Ok(())
+}
+
+/// Loads the configuration and runs an admin command on a small runtime.
+fn admin<F, Fut>(path: &Path, command: F) -> ExitCode
+where
+    F: FnOnce(Config) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let config = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+        .and_then(|rt| rt.block_on(command(config)));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -364,47 +443,10 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::User { config, action } => {
-            let config = match Config::load(&config) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-                .and_then(|rt| rt.block_on(user_command(&config, action)));
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
+        Command::Audit { config, limit } => admin(&config, |c| async move { audit_command(&c, limit).await }),
+        Command::User { config, action } => admin(&config, |c| async move { user_command(&c, action).await }),
         Command::Agent { config, action } => {
-            let config = match Config::load(&config) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-                .and_then(|rt| rt.block_on(agent_command(&config, action)));
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::FAILURE
-                }
-            }
+            admin(&config, |c| async move { agent_command(&c, action).await })
         }
         Command::Usage => {
             eprintln!("{}", usage());

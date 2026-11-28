@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod assets;
+pub mod audit;
 pub mod ca;
 pub mod config;
 pub mod db;
