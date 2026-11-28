@@ -250,7 +250,10 @@ fn script_problems(script: &Path) -> Vec<String> {
         problems.push(format!("script {shown} is not executable"));
     }
     if mode & 0o022 != 0 {
-        problems.push(format!("script {shown} can be modified by group or others (mode {:o})", mode & 0o777));
+        problems.push(format!(
+            "script {shown} can be modified by group or others (mode {:o}); fix: chmod go-w {shown}",
+            mode & 0o777
+        ));
     }
     // Whoever can write to a directory on the way can swap the script: every directory
     // above it must belong to root or the script's owner, and not be writable by everyone
@@ -260,12 +263,15 @@ fn script_problems(script: &Path) -> Vec<String> {
         let Ok(d) = std::fs::metadata(dir) else { continue };
         let dmode = d.permissions().mode();
         if dmode & 0o002 != 0 && dmode & 0o1000 == 0 {
-            problems.push(format!("script directory {} is writable by others", dir.display()));
+            problems.push(format!(
+                "script directory {0} is writable by others; fix: chmod o-w {0}",
+                dir.display()
+            ));
         }
         let duid = std::os::unix::fs::MetadataExt::uid(&d);
         if duid != 0 && duid != owner {
             problems.push(format!(
-                "script directory {} belongs to another user (uid {duid}), who could replace the script",
+                "script directory {} belongs to another user (uid {duid}), who could replace the script; move the script, or give the directory to root or the script's owner",
                 dir.display()
             ));
         }
@@ -352,7 +358,7 @@ mod tests {
         for expected in [
             "state_dir relative must be an absolute path",
             "server.address \"no-port\" must be host:port",
-            "can be modified by group or others (mode 777)",
+            "can be modified by group or others (mode 777); fix: chmod go-w",
             "env key \"bad-key\"",
             "by_flag \"-b\"",
             "timeout \"soon\"",
