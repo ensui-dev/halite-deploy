@@ -3,6 +3,8 @@
 
 # Database and the agents' CA. With the systemd unit this is managed by systemd
 # (StateDirectory=halite-cicd).
+# Holds the database, the agents' CA and secret.key (which seals registry credentials and
+# webhook secrets). Back up the whole directory: the database is useless without secret.key.
 data_dir = "/var/lib/halite-cicd"
 
 [web]

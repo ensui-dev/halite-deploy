@@ -114,6 +114,14 @@ pub async fn add(
     }
 }
 
+/// The project with this name.
+///
+/// # Errors
+/// The database error.
+pub async fn find(pool: &SqlitePool, name: &str) -> Result<Option<ProjectRow>, sqlx::Error> {
+    Ok(list(pool).await?.into_iter().find(|p| p.name == name))
+}
+
 /// Removes a project (its job history stays).
 ///
 /// # Errors

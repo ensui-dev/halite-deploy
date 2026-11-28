@@ -1,0 +1,245 @@
+//! A project's deployable versions: the `vX.Y.Z` tags every one of its image repositories
+//! has, read from the registry, cached for [`FRESH_FOR`], refreshed on demand (at most
+//! every [`MIN_REFRESH`]) or by a signed registry webhook. If a refresh fails, the last
+//! good list is kept and the error shown with it.
+
+use std::time::Duration;
+
+use halite_cicd_proto::Version;
+use sqlx::SqlitePool;
+
+use crate::ca::unix_now;
+use crate::registry::{ImageRef, RegistryClient};
+use crate::secrets::Sealer;
+
+/// How long a version list is used without asking the registry again.
+pub const FRESH_FOR: Duration = Duration::from_mins(5);
+/// The shortest interval between two registry reads for a project.
+pub const MIN_REFRESH: Duration = Duration::from_secs(10);
+
+/// A project's versions as last read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Versions {
+    /// Deployable releases, newest first.
+    pub versions: Vec<Version>,
+    /// Why the last read failed, if it did.
+    pub error: Option<String>,
+    /// When the registry was last read (Unix seconds).
+    pub fetched_at: Option<i64>,
+}
+
+fn now() -> i64 {
+    i64::try_from(unix_now()).unwrap_or(i64::MAX)
+}
+
+fn secs(d: Duration) -> i64 {
+    i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Stores credentials for a registry host (replacing earlier ones).
+///
+/// # Errors
+/// The database error.
+pub async fn set_credentials(
+    pool: &SqlitePool,
+    keys: &Sealer,
+    host: &str,
+    username: &str,
+    secret: &str,
+) -> Result<(), sqlx::Error> {
+    let boxed = keys.seal(&format!("registry:{host}"), secret.as_bytes());
+    sqlx::query(
+        "INSERT INTO registry_credentials (host, username, secret, updated_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT (host) DO UPDATE SET username = excluded.username, secret = excluded.secret, updated_at = excluded.updated_at",
+    )
+    .bind(host)
+    .bind(username)
+    .bind(boxed)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes a registry host's credentials; true if there were any.
+///
+/// # Errors
+/// The database error.
+pub async fn remove_credentials(pool: &SqlitePool, host: &str) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM registry_credentials WHERE host = ?")
+        .bind(host)
+        .execute(pool)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+/// Hosts with credentials, and their usernames.
+///
+/// # Errors
+/// The database error.
+pub async fn credential_hosts(pool: &SqlitePool) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as("SELECT host, username FROM registry_credentials ORDER BY host").fetch_all(pool).await
+}
+
+async fn credentials(pool: &SqlitePool, keys: Option<&Sealer>, host: &str) -> Option<(String, String)> {
+    let keys = keys?;
+    let row: Option<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT username, secret FROM registry_credentials WHERE host = ?")
+            .bind(host)
+            .fetch_optional(pool)
+            .await
+            .ok()?;
+    let (user, boxed) = row?;
+    let secret = keys.open(&format!("registry:{host}"), &boxed)?;
+    Some((user, String::from_utf8(secret).ok()?))
+}
+
+async fn cached(pool: &SqlitePool, project_id: i64) -> Option<Versions> {
+    let row: Option<(String, Option<String>, i64)> =
+        sqlx::query_as("SELECT versions, error, fetched_at FROM version_cache WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .ok()?;
+    let (json, error, fetched_at) = row?;
+    let names: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+    Some(Versions {
+        versions: names.iter().filter_map(|v| v.parse().ok()).collect(),
+        error,
+        fetched_at: Some(fetched_at),
+    })
+}
+
+/// The project's versions: from the cache while fresh, else (or with `force`) read from
+/// the registry and cached.
+pub async fn get(
+    pool: &SqlitePool,
+    client: &RegistryClient,
+    keys: Option<&Sealer>,
+    project_id: i64,
+    images: &[String],
+    force: bool,
+) -> Versions {
+    let previous = cached(pool, project_id).await;
+    if let Some(c) = &previous {
+        let age = now() - c.fetched_at.unwrap_or(0);
+        if (!force && age < secs(FRESH_FOR)) || age < secs(MIN_REFRESH) {
+            return c.clone();
+        }
+    }
+    if images.is_empty() {
+        return Versions {
+            error: Some("no image repositories are set for this project".into()),
+            ..Versions::default()
+        };
+    }
+    let mut lists = Vec::with_capacity(images.len());
+    let mut error = None;
+    for image in images {
+        let creds = match ImageRef::parse(image) {
+            Some(r) => credentials(pool, keys, &r.credentials_host).await,
+            None => None,
+        };
+        match client.tags(image, creds.as_ref().map(|(u, s)| (u.as_str(), s.as_str()))).await {
+            Ok(tags) => lists.push(tags),
+            Err(e) => {
+                error = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let result = match error {
+        None => {
+            Versions { versions: crate::registry::deployable(&lists), error: None, fetched_at: Some(now()) }
+        }
+        Some(e) => Versions {
+            versions: previous.map_or_else(Vec::new, |p| p.versions),
+            error: Some(e),
+            fetched_at: Some(now()),
+        },
+    };
+    let names: Vec<String> = result.versions.iter().map(ToString::to_string).collect();
+    let stored = sqlx::query(
+        "INSERT INTO version_cache (project_id, versions, error, fetched_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT (project_id) DO UPDATE SET versions = excluded.versions, error = excluded.error, fetched_at = excluded.fetched_at",
+    )
+    .bind(project_id)
+    .bind(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
+    .bind(&result.error)
+    .bind(now())
+    .execute(pool)
+    .await;
+    if let Err(e) = stored {
+        tracing::warn!("cannot cache versions of project #{project_id}: {e}");
+    }
+    result
+}
+
+/// Creates (replacing any earlier one) the project's webhook secret and returns it.
+///
+/// # Errors
+/// The database error.
+pub async fn new_webhook_secret(
+    pool: &SqlitePool,
+    keys: &Sealer,
+    project_id: i64,
+) -> Result<String, sqlx::Error> {
+    let secret = halite_auth::token::hex(&halite_auth::token::random::<32>());
+    let sealed = keys.seal(&format!("webhook:{project_id}"), secret.as_bytes());
+    sqlx::query("UPDATE projects SET webhook_secret = ? WHERE id = ?")
+        .bind(sealed)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    Ok(secret)
+}
+
+/// Whether a webhook body is signed with the project's secret: GitHub's
+/// `X-Hub-Signature-256: sha256=<hex>` or Forgejo/Gitea's `X-Forgejo-Signature` /
+/// `X-Gitea-Signature: <hex>`, checked in constant time.
+pub async fn webhook_signed(
+    pool: &SqlitePool,
+    keys: &Sealer,
+    project_id: i64,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> bool {
+    let Ok(Some((Some(sealed),))) =
+        sqlx::query_as::<_, (Option<Vec<u8>>,)>("SELECT webhook_secret FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+    else {
+        return false;
+    };
+    let Some(secret) = keys.open(&format!("webhook:{project_id}"), &sealed) else { return false };
+    let given = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("sha256="))
+        .or_else(|| headers.get("x-forgejo-signature").and_then(|v| v.to_str().ok()))
+        .or_else(|| headers.get("x-gitea-signature").and_then(|v| v.to_str().ok()));
+    let Some(hex) = given else { return false };
+    let Some(tag) = decode_hex(hex.trim()) else { return false };
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
+    ring::hmac::verify(&key, body, &tag).is_ok()
+}
+
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || s.len() > 128 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_decoding() {
+        assert_eq!(decode_hex("00ff10").unwrap(), [0, 255, 16]);
+        assert!(decode_hex("0").is_none() && decode_hex("zz").is_none());
+    }
+}

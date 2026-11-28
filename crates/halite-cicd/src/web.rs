@@ -42,6 +42,12 @@ pub struct AppState {
     pub hub: Option<Arc<crate::hub::Hub>>,
     /// What enrolment commands need: the agents' address and the CA fingerprint.
     pub enrolment: Option<Enrolment>,
+    /// Reads version lists from container registries.
+    pub registry: crate::registry::RegistryClient,
+    /// Seals and opens stored secrets (registry credentials, webhook secrets).
+    pub keys: Option<Arc<crate::secrets::Sealer>>,
+    /// The dashboard's public address (for webhook URLs).
+    pub public_url: String,
 }
 
 /// What the dashboard needs to print enrolment commands.
@@ -71,7 +77,17 @@ impl AppState {
             hash_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             hub: None,
             enrolment: None,
+            registry: crate::registry::RegistryClient::new(),
+            keys: None,
+            public_url: public_url.trim_end_matches('/').to_owned(),
         }
+    }
+
+    /// The same state, able to use stored secrets.
+    #[must_use]
+    pub fn with_keys(mut self, keys: Arc<crate::secrets::Sealer>) -> Self {
+        self.keys = Some(keys);
+        self
     }
 
     /// The same state, able to print enrolment commands.
@@ -202,7 +218,13 @@ async fn fragment(
     }
     let markup = match id.as_str() {
         "agents" => crate::servers::table(state, None).await,
-        _ => return (StatusCode::NOT_FOUND, "No such fragment.").into_response(),
+        other => match other.strip_prefix("versions-") {
+            Some(project) => match crate::project_pages::versions_fragment(&state, project).await {
+                Some(m) => m,
+                None => return (StatusCode::NOT_FOUND, "No such project.").into_response(),
+            },
+            None => return (StatusCode::NOT_FOUND, "No such fragment.").into_response(),
+        },
     };
     (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Html(markup.into_string())).into_response()
 }

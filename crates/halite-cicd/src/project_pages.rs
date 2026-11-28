@@ -21,7 +21,10 @@ use crate::web::{AppState, html_response};
 
 /// The routes of this module.
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/projects", get(page).post(add)).route("/projects/{name}/remove", post(remove))
+    Router::new()
+        .route("/projects", get(page).post(add))
+        .route("/projects/{name}/remove", post(remove))
+        .merge(detail_routes())
 }
 
 fn state_badge(state: Option<&str>) -> Markup {
@@ -56,7 +59,7 @@ fn table(state: &AppState, rows: &[ProjectRow], admin_csrf: Option<&str>) -> Mar
                 (state_badge(p.last_state.as_deref()))
                 @if let Some(by) = &p.last_by { " " span.muted { "by " (by) " " (ui::ago(p.last_at, now)) } }
             };
-            let mut row = vec![html! { strong { (p.name) } }, server, html! { code { (p.live.as_deref().unwrap_or("–")) } }, last];
+            let mut row = vec![html! { a href=(format!("/projects/{}", p.name)) preload { strong { (p.name) } } }, server, html! { code { (p.live.as_deref().unwrap_or("–")) } }, last];
             if let Some(csrf) = admin_csrf {
                 row.push(html! {
                     form method="post" action=(format!("/projects/{}/remove", p.name))
@@ -231,4 +234,234 @@ async fn remove(
         .await;
     }
     Redirect::to("/projects").into_response()
+}
+
+// ---------- project detail: versions, refresh, webhook ----------
+
+/// The routes of the detail page (merged into [`routes`]).
+pub fn detail_routes() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{name}", get(detail))
+        .route("/projects/{name}/refresh", post(refresh))
+        .route("/projects/{name}/webhook", post(new_webhook))
+        .route("/hooks/registry/{name}", post(webhook))
+}
+
+fn images_of(p: &ProjectRow) -> Vec<String> {
+    serde_json::from_str(&p.images).unwrap_or_default()
+}
+
+fn versions_markup(p: &ProjectRow, v: &crate::versions::Versions) -> Markup {
+    let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
+    html! {
+        @if let Some(e) = &v.error { p.error role="alert" { "Couldn't read the registry: " (e) } }
+        @if v.versions.is_empty() {
+            (ui::empty(if images_of(p).is_empty() { "Set this project's image repositories to list its versions." } else { "No releases (vX.Y.Z tags present in every image) yet." }))
+        } @else {
+            (ui::table(&["Version", ""], &v.versions.iter().map(|ver| {
+                let tag = ver.to_string();
+                vec![
+                    html! { code { (tag) } },
+                    if p.live.as_deref() == Some(tag.as_str()) { ui::badge(Tone::Good, "live") } else { html! {} },
+                ]
+            }).collect::<Vec<_>>()))
+        }
+        p.muted { "Read from the registry " (ui::ago(v.fetched_at, now)) "." }
+    }
+}
+
+async fn versions_for(state: &AppState, p: &ProjectRow, force: bool) -> Markup {
+    let v =
+        crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images_of(p), force)
+            .await;
+    versions_markup(p, &v)
+}
+
+/// The versions hole's content for in-page navigation; `None` for unknown projects.
+pub async fn versions_fragment(state: &AppState, name: &str) -> Option<Markup> {
+    let p = projects::find(&state.db, name).await.ok().flatten()?;
+    Some(versions_for(state, &p, false).await)
+}
+
+async fn detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    hx: ui::HxRequest,
+    Path(name): Path<String>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let Ok(Some(p)) = projects::find(&state.db, &name).await else {
+        return html_response(
+            StatusCode::NOT_FOUND,
+            ui::app_page("Not found", &session, Nav::Projects, &html! { h1 { "No project named " (name) } }),
+        );
+    };
+    let hole_id = format!("versions-{}", p.name);
+    let can_deploy = session.user.role() >= Role::Deployer;
+    let admin = session.user.role() >= Role::Admin;
+    let body = html! {
+        p { a href="/projects" { "← Projects" } }
+        h1 { (p.name) }
+        (ui::card("Project", &html! {
+            p { "Runs on " strong { (p.agent_name) } " as " code { (p.agent_project) } "." }
+            p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
+            @let images = images_of(&p);
+            @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
+        }))
+        (ui::card("Versions", &html! {
+            (ui::hole(&hole_id, &ui::skeleton(4), hx.boosted))
+            @if can_deploy {
+                form method="post" action=(format!("/projects/{}/refresh", p.name)) {
+                    input type="hidden" name="_csrf" value=(session.csrf);
+                    button.link type="submit" { "Read the registry again" }
+                }
+            }
+        }))
+        @if admin {
+            (ui::card("Registry webhook", &html! {
+                p { "Point a registry or forge webhook at this address so new versions appear at once. It only refreshes the list; it never deploys." }
+                pre.command { code { (state.public_url) "/hooks/registry/" (p.name) } }
+                p.muted { "Signed with a secret: GitHub's X-Hub-Signature-256 or Forgejo's X-Forgejo-Signature (HMAC-SHA256)." }
+                form method="post" action=(format!("/projects/{}/webhook", p.name))
+                    hx-confirm="Create a new webhook secret? The old one stops working." {
+                    input type="hidden" name="_csrf" value=(session.csrf);
+                    button.link type="submit" { "Create a new secret" }
+                }
+            }))
+        }
+    };
+    let page = ui::app_page(&p.name, &session, Nav::Projects, &body);
+    if hx.boosted {
+        html_response(StatusCode::OK, page)
+    } else {
+        let st = state.clone();
+        crate::stream::page(
+            &page,
+            vec![crate::stream::Hole::new(hole_id, async move { versions_for(&st, &p, false).await })],
+        )
+    }
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let given = if form.csrf.is_empty() {
+        headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("")
+    } else {
+        form.csrf.as_str()
+    };
+    if !signin::csrf_ok(&session, given) || session.user.role() < Role::Deployer {
+        return (
+            StatusCode::FORBIDDEN,
+            "Forbidden: deployers and admins can refresh, with the form's security token.",
+        )
+            .into_response();
+    }
+    if let Ok(Some(p)) = projects::find(&state.db, &name).await {
+        let _ = crate::versions::get(
+            &state.db,
+            &state.registry,
+            state.keys.as_deref(),
+            p.id,
+            &images_of(&p),
+            true,
+        )
+        .await;
+    }
+    Redirect::to(&format!("/projects/{name}")).into_response()
+}
+
+async fn new_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    let (Ok(Some(p)), Some(keys)) = (projects::find(&state.db, &name).await, state.keys.as_ref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match crate::versions::new_webhook_secret(&state.db, keys, p.id).await {
+        Ok(secret) => {
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "project.webhook_secret",
+                    target: Some(&p.name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: None,
+                },
+            )
+            .await;
+            let body = html! {
+                p { a href=(format!("/projects/{}", p.name)) { "← " (p.name) } }
+                h1 { "Webhook secret for " (p.name) }
+                (ui::card("Copy it now; it isn't shown again", &html! {
+                    pre.command { code { (secret) } }
+                    p { "URL: " code { (state.public_url) "/hooks/registry/" (p.name) } }
+                    p.muted { "Content type JSON; any event (e.g. package published). The old secret no longer works." }
+                }))
+            };
+            html_response(StatusCode::OK, ui::app_page("Webhook secret", &session, Nav::Projects, &body))
+        }
+        Err(e) => {
+            tracing::error!("cannot store a webhook secret: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// A registry or forge webhook: if signed with the project's secret, re-reads its
+/// versions (in the background). Never deploys.
+async fn webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let (Ok(Some(p)), Some(keys)) = (projects::find(&state.db, &name).await, state.keys.clone()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let signed = crate::versions::webhook_signed(&state.db, &keys, p.id, &headers, &body).await;
+    let outcome = if signed { Outcome::Ok } else { Outcome::Denied };
+    audit::record(
+        &state.db,
+        Event {
+            actor: "webhook",
+            action: "webhook.registry",
+            target: Some(&p.name),
+            outcome,
+            address: origin.address.as_deref(),
+            detail: None,
+        },
+    )
+    .await;
+    if !signed {
+        return (StatusCode::UNAUTHORIZED, "bad or missing signature").into_response();
+    }
+    tokio::spawn(async move {
+        let _ =
+            crate::versions::get(&state.db, &state.registry, Some(&keys), p.id, &images_of(&p), true).await;
+    });
+    (StatusCode::ACCEPTED, "refreshing").into_response()
 }

@@ -26,15 +26,18 @@ pub const HOLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A slow part of a page.
 pub struct Hole {
     /// The placeholder's element id.
-    pub id: &'static str,
+    pub id: std::borrow::Cow<'static, str>,
     /// Renders the content.
     pub content: Pin<Box<dyn Future<Output = Markup> + Send + 'static>>,
 }
 
 impl Hole {
     /// A hole filled by `content`.
-    pub fn new(id: &'static str, content: impl Future<Output = Markup> + Send + 'static) -> Self {
-        Self { id, content: Box::pin(content) }
+    pub fn new(
+        id: impl Into<std::borrow::Cow<'static, str>>,
+        content: impl Future<Output = Markup> + Send + 'static,
+    ) -> Self {
+        Self { id: id.into(), content: Box::pin(content) }
     }
 }
 
@@ -69,7 +72,7 @@ pub fn page(page: &Markup, holes: Vec<Hole>) -> Response {
                         html! { p.error { "This part took too long to load; reload the page to try again." } }
                     }
                 };
-                fill(hole.id, &content)
+                fill(&hole.id, &content)
             });
         }
         while let Some(done) = running.join_next().await {
