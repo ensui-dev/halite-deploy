@@ -229,6 +229,17 @@ pub async fn find(pool: &SqlitePool, login: &str) -> Result<UserRow, AccountErro
         .ok_or_else(|| AccountError::NotFound(login.to_owned()))
 }
 
+/// Whether a user with this login exists (used to decide what the audit log may record:
+/// a typed login that matches no account might be a mistyped password).
+///
+/// # Errors
+/// The database error.
+pub async fn exists(pool: &SqlitePool, login: &str) -> Result<bool, sqlx::Error> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM users WHERE login = ?").bind(login).fetch_optional(pool).await?;
+    Ok(row.is_some())
+}
+
 /// Every user, by login.
 ///
 /// # Errors

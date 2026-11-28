@@ -305,3 +305,20 @@ async fn sign_in_events_are_audited() {
         ]
     );
 }
+
+#[tokio::test]
+async fn logins_matching_no_account_are_never_written_to_the_audit_log() {
+    let mut b = Browser::new().await;
+    set_up(&mut b, "mario-f").await;
+    b.post("/login", &[("login", "my secret passphrase"), ("password", "oops")]).await;
+    b.post("/login", &[("login", "mario-f"), ("password", "wrong again!!")]).await;
+    let events = halite_cicd::audit::recent(&b.pool, 10).await.unwrap();
+    let actors: Vec<&str> =
+        events.iter().filter(|e| e.action == "signin.password").map(|e| e.actor.as_str()).collect();
+    assert_eq!(actors, ["mario-f", "unknown-login"]);
+    assert!(
+        events
+            .iter()
+            .all(|e| !e.actor.contains("secret") && !e.detail.as_deref().unwrap_or("").contains("secret"))
+    );
+}

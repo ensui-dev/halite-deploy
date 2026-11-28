@@ -213,20 +213,27 @@ async fn login_submit(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let login: String = form.login.trim().to_lowercase().chars().take(64).collect();
+    // The audit log is permanent: a typed login that matches no account (maybe a password
+    // typed in the wrong field) is recorded as "unknown-login", never as typed.
+    let actor = if accounts::exists(&state.db, &login).await.unwrap_or(false) {
+        login.clone()
+    } else {
+        "unknown-login".to_owned()
+    };
     if let Some(wait) = locked(&state.limits, &login, origin.address.as_deref()) {
-        audit(&state, &login, "signin.password", Outcome::Denied, &origin, Some("locked out")).await;
+        audit(&state, &actor, "signin.password", Outcome::Denied, &origin, Some("locked out")).await;
         let msg = format!("Too many attempts; try again in {} minute(s).", minutes(wait));
         return html_response(StatusCode::TOO_MANY_REQUESTS, login_form(Some(&msg), &login));
     }
     let _slot = state.hash_slots.acquire().await;
     match accounts::sign_in_password(&state.db, &login, form.password, &origin).await {
         Ok(pending) => {
-            audit(&state, &login, "signin.password", Outcome::Ok, &origin, None).await;
+            audit(&state, &actor, "signin.password", Outcome::Ok, &origin, None).await;
             ([(header::SET_COOKIE, set_cookie(&state, &pending))], Redirect::to("/login/code"))
                 .into_response()
         }
         Err(AccountError::SignIn) => {
-            audit(&state, &login, "signin.password", Outcome::Denied, &origin, None).await;
+            audit(&state, &actor, "signin.password", Outcome::Denied, &origin, None).await;
             failed(&state.limits, &login, origin.address.as_deref());
             html_response(
                 StatusCode::UNAUTHORIZED,
@@ -235,7 +242,7 @@ async fn login_submit(
         }
         Err(e) => {
             tracing::error!("sign-in failed: {e}");
-            audit(&state, &login, "signin.password", Outcome::Failed, &origin, Some(&e.to_string())).await;
+            audit(&state, &actor, "signin.password", Outcome::Failed, &origin, Some(&e.to_string())).await;
             html_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 login_form(Some("Something went wrong; try again."), &login),
