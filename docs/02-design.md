@@ -132,6 +132,6 @@ Idempotency: the agent keeps the last 100 job IDs it finished; a repeated `job_i
 
 ## 2.7 Deployment of the system itself
 
-- halite-cicd runs on the Forgejo VPS as its own system user, data in `/var/lib/halite-cicd` (0700), as a systemd service with the hardening from the security model; separated from the CI runners (D4).
+- halite-cicd runs on its own OVH VPS-1 (decision D4) as its own system user, data in `/var/lib/halite-cicd` (0700), as a systemd service with the hardening from the security model.
 - halite-agent runs on each application VPS as its own system user.
 - Releases of Halite itself: tagged binaries built in CI (x86-64 and arm64, musl). The agent can't update itself in v0.1.

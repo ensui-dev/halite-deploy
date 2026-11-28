@@ -11,6 +11,8 @@
 | D10 | **One repository per app plus `halite-common`** for the shared crates (ui, auth, audit, events, core) and suite documents; apps depend on halite-common by git tag. Local layout `~/halite/<repo>`; this repo is `halite-cicd`, its control-plane binary `halite-cicd`, its protocol crate `halite-cicd-proto`, the agent stays `halite-agent` | owner's choice (clean boundaries; shared changes are released from halite-common and picked up per app) |
 | D11 | Sign-in across the suite through **Halite ID**, an OpenID Connect provider built in phase 2, before the second app | one sign-in and 2FA for everything; apps stay independent |
 | D12 | Order: CI/CD deploys → Halite ID → Projects → CI/CD pipelines → Forge → Docs; Forgejo runs meanwhile and the old repos are rescued first | owner's choice |
+| D4 | The control plane runs on its **own OVH VPS-1** (2 vCores, 4 GB; €4.69/month with VAT), separate from the Forgejo VPS and its CI runners | removes threat T6 (CI runners next to control-plane secrets) entirely |
+| D6 | Repositories live as **private repositories on the owner's personal GitHub** until Halite Forge exists, then move | owner's choice |
 | D3 | Agents reach the control plane on a public port with mutual TLS, allowlisted to the agents' addresses | works on any provider: the host firewall (nftables) is the baseline everywhere; provider firewalls (OVH Edge Network Firewall, Hetzner/DigitalOcean Cloud Firewalls, AWS Security Groups, Azure NSGs…) are an optional extra layer. Cover IPv6 too; Docker-published ports bypass ufw (not an issue: halite-cicd runs under systemd) |
 | D5 | Licence: MIT | owner's choice |
 | D7 | Name: **Halite**; crates/binaries `halite-cicd-proto`, `halite-agent`, `halite-cicd` (names free on crates.io on 2026-11-28) | owner's choice |
@@ -19,6 +21,4 @@
 
 | # | Question | Recommendation |
 |---|---|---|
-| D4 | Where the control plane runs: on the Forgejo VPS (isolated from CI runners by user, rootless Docker, sandboxing) or on its own small VPS (OVH VPS-1, €4.69/month with VAT) | **its own VPS-1** if €4.69 is acceptable: removes the CI-runner risk (T6) completely; otherwise the Forgejo VPS with the isolation listed |
-| D6 | Where the repository lives now: personal GitHub (public or private) until Forgejo is up, or local only for now | **private personal GitHub** until Forgejo runs, then move |
 | D8 | Message encoding JSON vs a binary format (postcard) | **JSON** for v0.1; measure and switch only if it shows up in the budgets |
