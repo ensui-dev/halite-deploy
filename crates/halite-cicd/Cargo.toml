@@ -15,6 +15,7 @@ halite-auth.workspace = true
 axum.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+tokio-stream.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 ring.workspace = true
 rustix.workspace = true

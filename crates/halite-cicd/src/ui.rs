@@ -16,7 +16,7 @@ use axum::http::request::Parts;
 use maud::{DOCTYPE, Markup, html};
 
 use crate::accounts::Session;
-use crate::assets::{HTMX, HTMX_PRELOAD, HTMX_SSE, STYLESHEET};
+use crate::assets::{HL_FILL, HTMX, HTMX_PRELOAD, HTMX_SSE, STYLESHEET};
 
 /// htmx's configuration (read from a meta tag, so no inline script is needed).
 pub const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0,"includeIndicatorStyles":false,"defaultSwapStyle":"innerHTML","scrollIntoViewOnBoost":false}"#;
@@ -67,6 +67,8 @@ fn head(title: &str, scripts: bool) -> Markup {
             link rel="stylesheet" href=(STYLESHEET.path);
             @if scripts {
                 meta name="htmx-config" content=(HTMX_CONFIG);
+                // Not deferred: it must be defined before streamed holes arrive.
+                script src=(HL_FILL.path) {}
                 script src=(HTMX.path) defer {}
                 script src=(HTMX_PRELOAD.path) defer {}
                 script src=(HTMX_SSE.path) defer {}
@@ -114,9 +116,30 @@ pub fn app_page(title: &str, session: &Session, active: Nav, content: &Markup) -
                 }
                 main #content { (content) }
                 div #toasts aria-live="polite" {}
+                (maud::PreEscaped(crate::stream::MARKER))
             }
         }
     }
+}
+
+/// A placeholder for a slow part of a page. Streamed pages fill it in the same response
+/// (see [`crate::stream`]); with `lazy` (in-page navigation) it loads its content from
+/// `/fragments/<id>` as soon as it's on screen.
+#[must_use]
+pub fn hole(id: &str, skeleton: &Markup, lazy: bool) -> Markup {
+    html! {
+        @if lazy {
+            div id=(id) .hole aria-busy="true" hx-get=(format!("/fragments/{id}")) hx-trigger="load" hx-swap="innerHTML" { (skeleton) }
+        } @else {
+            div id=(id) .hole aria-busy="true" { (skeleton) }
+        }
+    }
+}
+
+/// Grey placeholder lines while something loads.
+#[must_use]
+pub fn skeleton(lines: usize) -> Markup {
+    html! { div.skeleton aria-hidden="true" { @for _ in 0..lines { span {} } } }
 }
 
 /// How a status should look.
@@ -219,6 +242,22 @@ mod tests {
         let page = public_page("Sign in", &html! {}).into_string();
         assert!(!page.contains("<script"));
         assert!(page.contains(&STYLESHEET.path));
+    }
+
+    #[test]
+    fn holes_are_streamed_or_lazy() {
+        let s = hole("agents", &skeleton(2), false).into_string();
+        assert!(s.contains(r#"id="agents""#) && s.contains(r#"aria-busy="true""#) && !s.contains("hx-get"));
+        let l = hole("agents", &skeleton(2), true).into_string();
+        assert!(l.contains(r#"hx-get="/fragments/agents""#) && l.contains(r#"hx-trigger="load""#));
+        let page = app_page("Overview", &session(), Nav::Overview, &html! {}).into_string();
+        assert!(
+            page.contains(&format!(r#"<script src="{}"></script>"#, HL_FILL.path)),
+            "hl-fill isn't deferred"
+        );
+        assert!(
+            page.contains(crate::stream::MARKER) && page.find(crate::stream::MARKER) < page.find("</body>")
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod db;
 pub mod hub;
 pub mod jobs;
 pub mod signin;
+pub mod stream;
 pub mod ui;
 pub mod web;
 

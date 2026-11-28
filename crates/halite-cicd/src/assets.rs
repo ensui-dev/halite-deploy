@@ -48,10 +48,14 @@ pub static HTMX_PRELOAD: LazyLock<Asset> = LazyLock::new(|| {
     asset("htmx-ext-preload", "js", include_bytes!("../assets/vendor/htmx-ext-preload.min.js"), JS)
 });
 
+/// The `hl-fill` element that fills streamed page holes.
+pub static HL_FILL: LazyLock<Asset> =
+    LazyLock::new(|| asset("hl-fill", "js", include_bytes!("../assets/hl-fill.js"), JS));
+
 /// Every embedded file.
 #[must_use]
-pub fn all() -> [&'static Asset; 4] {
-    [&STYLESHEET, &HTMX, &HTMX_SSE, &HTMX_PRELOAD]
+pub fn all() -> [&'static Asset; 5] {
+    [&STYLESHEET, &HTMX, &HTMX_SSE, &HTMX_PRELOAD, &HL_FILL]
 }
 
 #[cfg(test)]
