@@ -17,8 +17,9 @@ On the control plane's server (e.g. a small VPS), from the release's `halite-cic
 
 ```sh
 tar -xzf halite-cicd-vX.Y.Z-linux-x86_64.tar.gz && cd halite-cicd-vX.Y.Z-linux-x86_64
-sudoedit /etc/halite-cicd/config.toml       # after a first run writes it: public_url, agents.address
-sudo ./install-cicd.sh --admin <your-login> # prints your one-time setup link
+sudo ./install-cicd.sh --no-start           # installs, writes /etc/halite-cicd/config.toml from the example
+sudoedit /etc/halite-cicd/config.toml       # set public_url and agents.address
+sudo ./install-cicd.sh --admin <your-login> # starts the service, prints your one-time setup link
 ```
 
 Admin commands run as the service user: `sudo -u halite-cicd halite-cicd agent add <server> --config /etc/halite-cicd/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the agent port in the firewall only to your agents' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
