@@ -6,6 +6,9 @@
 //! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
 //!   until SIGTERM or Ctrl-C. Log level from `HALITE_LOG` (error, warn, info, debug).
 //!
+//! Joining a control plane (as root, with the command `halite-cicd agent add` printed):
+//! - `halite-agent enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
+//!
 //! Break glass, for when the control plane is unavailable (same driver, same project
 //! lock as jobs from the control plane; output streams to the terminal):
 //! - `halite-agent deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]`
@@ -39,6 +42,7 @@ enum Command {
     Deploy { config: PathBuf, project: ProjectName, version: Version, by: Option<Login>, major: bool },
     Rollback { config: PathBuf, project: ProjectName, by: Option<Login> },
     Status { config: PathBuf, project: Option<ProjectName>, json: bool },
+    Enrol { config: PathBuf, server: String, token: halite_cicd_proto::Token, ca_sha256: String },
     Usage(String),
 }
 
@@ -50,6 +54,9 @@ struct Parsed {
     by: Option<String>,
     major: bool,
     json: bool,
+    server: Option<String>,
+    token: Option<String>,
+    ca_sha256: Option<String>,
 }
 
 fn split(rest: &[String], allowed: &[&str]) -> Result<Parsed, String> {
@@ -63,6 +70,9 @@ fn split(rest: &[String], allowed: &[&str]) -> Result<Parsed, String> {
             "--by" if allowed.contains(&"--by") => p.by = Some(value(&mut it)?),
             "--major" if allowed.contains(&"--major") => p.major = true,
             "--json" if allowed.contains(&"--json") => p.json = true,
+            "--server" if allowed.contains(&"--server") => p.server = Some(value(&mut it)?),
+            "--token" if allowed.contains(&"--token") => p.token = Some(value(&mut it)?),
+            "--ca-sha256" if allowed.contains(&"--ca-sha256") => p.ca_sha256 = Some(value(&mut it)?),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             a => p.positional.push(a.to_owned()),
         }
@@ -126,6 +136,21 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
             };
             Ok(Command::Status { project, json: p.json, config: config(&p) })
         }
+        "enrol" => {
+            let p = split(rest, &["--config", "--server", "--token", "--ca-sha256"])?;
+            if !p.positional.is_empty() {
+                return Err("enrol takes options only".into());
+            }
+            let (Some(server), Some(token), Some(ca_sha256)) =
+                (p.server.clone(), p.token.as_deref(), p.ca_sha256.clone())
+            else {
+                return Err(
+                    "enrol needs --server, --token and --ca-sha256 (from `halite-cicd agent add`)".into()
+                );
+            };
+            let token = token.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?;
+            Ok(Command::Enrol { config: config(&p), server, token, ca_sha256 })
+        }
         _ => Err(String::new()),
     }
 }
@@ -141,7 +166,8 @@ fn usage(problem: &str) -> String {
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} run [--config PATH]\n       \
          {0} deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]\n       \
          {0} rollback <project> [--by LOGIN] [--config PATH]\n       \
-         {0} status [<project>] [--json] [--config PATH]\n(default config {1})",
+         {0} status [<project>] [--json] [--config PATH]\n       \
+         {0} enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
     );
@@ -413,6 +439,44 @@ fn status(path: &Path, project: Option<&ProjectName>, json: bool) -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// Enrols this server and updates the configuration.
+fn enrol(config: PathBuf, server: String, token: halite_cicd_proto::Token, ca_sha256: String) -> ExitCode {
+    let request = halite_agent::enrol::Request {
+        server,
+        token,
+        ca_sha256,
+        config,
+        agent_version: ABOUT.version.to_owned(),
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(halite_agent::enrol::enrol(&request)) {
+        Ok(r) => {
+            println!(
+                "✓ enrolled as {}\n  CA:          {}\n  certificate: {}\n  key:         {}\n  {} now points at {}\n\n\
+                 Next: add projects to {}, then `halite-agent check` and `systemctl restart halite-agent`.",
+                r.name,
+                r.ca.display(),
+                r.cert.display(),
+                r.key.display(),
+                request.config.display(),
+                request.server,
+                request.config.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("✖ enrolment failed, nothing was changed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
@@ -431,6 +495,7 @@ fn main() -> ExitCode {
             job(&config, &project, &Action::Rollback { by })
         }
         Command::Status { config, project, json } => status(&config, project.as_ref(), json),
+        Command::Enrol { config, server, token, ca_sha256 } => enrol(config, server, token, ca_sha256),
         Command::Usage(problem) => {
             eprintln!("{}", usage(&problem));
             ExitCode::from(2)
@@ -492,6 +557,8 @@ mod tests {
             (&["status", "a", "b"], "at most one project"),
             (&["run", "x"], "run takes no arguments"),
             (&["deploy", "p", "v1.2.3", "--by"], "--by needs a value"),
+            (&["enrol", "--server", "h:1"], "enrol needs --server, --token and --ca-sha256"),
+            (&["enrol", "--server", "h:1", "--token", "nope", "--ca-sha256", "ab"], "invalid token"),
         ] {
             match parse(&args(bad)) {
                 Command::Usage(why) => assert!(why.contains(reason), "{bad:?}: {why}"),
@@ -510,6 +577,7 @@ mod tests {
             "deploy <project> <vX.Y.Z>",
             "rollback <project>",
             "status [<project>]",
+            "enrol --server",
         ] {
             assert!(u.contains(c), "{c}");
         }

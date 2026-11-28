@@ -52,6 +52,10 @@ if getent group docker >/dev/null 2>&1 && ! id -nG "$user" | tr ' ' '\n' | grep 
   say "added $user to the docker group (deploy scripts run docker; note this is root-equivalent)"
 fi
 
+# The state directory: the agent's key and certificate (renewed in place) and job records.
+install -d -m 0700 -o "$user" -g "$group" /var/lib/halite-agent
+chown "$user:$group" /var/lib/halite-agent
+
 # The binary, replaced atomically.
 install -m 0755 -o root -g root "$binary" /usr/local/bin/halite-agent.new
 mv -f /usr/local/bin/halite-agent.new /usr/local/bin/halite-agent

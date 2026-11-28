@@ -68,12 +68,33 @@ fn certificates(what: &'static str, path: &Path) -> Result<Vec<CertificateDer<'s
 /// # Errors
 /// [`TlsError`] naming the file or setting at fault.
 pub fn build(server: &ServerConfig) -> Result<Tls, TlsError> {
+    build_with(server, None)
+}
+
+/// Like [`build`], but with the agent's certificate and key given as PEM text instead of
+/// read from the configured files (a renewed identity that couldn't be saved).
+///
+/// # Errors
+/// [`TlsError`] naming the file or setting at fault.
+pub fn build_with(server: &ServerConfig, identity: Option<&(String, String)>) -> Result<Tls, TlsError> {
     let mut roots = RootCertStore::empty();
     for ca in certificates("CA certificate", &server.ca)? {
         roots.add(ca)?;
     }
-    let chain = certificates("agent certificate", &server.cert)?;
-    let key = PrivateKeyDer::from_pem_file(&server.key).map_err(load_err("agent key", &server.key))?;
+    let (chain, key) = match identity {
+        Some((cert_pem, key_pem)) => {
+            let chain = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(load_err("agent certificate", &server.cert))?;
+            let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+                .map_err(load_err("agent key", &server.key))?;
+            (chain, key)
+        }
+        None => (
+            certificates("agent certificate", &server.cert)?,
+            PrivateKeyDer::from_pem_file(&server.key).map_err(load_err("agent key", &server.key))?,
+        ),
+    };
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)

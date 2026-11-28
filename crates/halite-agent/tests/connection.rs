@@ -108,6 +108,8 @@ fn fast() -> Timing {
         backoff_min: Duration::from_millis(10),
         backoff_max: Duration::from_millis(100),
         stable_after: Duration::from_secs(60),
+        renew_at: halite_agent::identity::RENEW_AT,
+        renew_check: Duration::from_hours(6),
     }
 }
 

@@ -19,7 +19,8 @@ Each release (tag `vX.Y.Z`) has static Linux builds for x86-64 and arm64. On the
 tar -xzf halite-agent-vX.Y.Z-linux-x86_64.tar.gz && cd halite-agent-vX.Y.Z-linux-x86_64
 sha256sum -c ../SHA256SUMS --ignore-missing
 sudo ./install.sh --user deploy        # the account that owns the projects' checkouts and scripts
-sudoedit /etc/halite-agent/config.toml # then: halite-agent check, systemctl start halite-agent
+sudo halite-agent enrol --server … --token … --ca-sha256 …   # the command `halite-cicd agent add` printed
+sudoedit /etc/halite-agent/config.toml # add projects; then: halite-agent check, systemctl restart halite-agent
 ```
 
 Running `install.sh` again upgrades in place: it keeps the configuration and restarts the service, which waits for a running deploy to finish. The release workflow can be run by hand for a dry run (build and package, no release).
