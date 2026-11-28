@@ -35,6 +35,7 @@ use tracing::{debug, info, warn};
 
 use crate::agents::{self, AgentRow};
 use crate::ca::{Ca, sha256_hex};
+use crate::jobs;
 
 /// Timings of agent connections. Defaults are for production; tests shorten them.
 #[derive(Debug, Clone)]
@@ -347,7 +348,15 @@ impl Hub {
         let end = self
             .run(&agent, fingerprint, (rd, wr), (decoder, buf), &mut queued, &mut kicked, &mut shutdown)
             .await;
-        self.unregister(agent.id, serial);
+        if self.unregister(agent.id, serial) {
+            match jobs::connection_lost(&self.pool, agent.id).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    info!("agent {}: {n} unfinished job(s) marked lost until it reports back", agent.name);
+                }
+                Err(e) => warn!("agent {}: cannot mark jobs lost: {e}", agent.name),
+            }
+        }
         let _ = agents::seen(&self.pool, agent.id).await;
         end
     }
@@ -445,11 +454,22 @@ impl Hub {
                     }
                 }
             }
-            // Jobs arrive with story E3-S3; until then their messages are only logged.
-            m @ (AgentMessage::JobLog { .. }
-            | AgentMessage::JobResult { .. }
-            | AgentMessage::StatusReport { .. }
-            | AgentMessage::StatusError { .. }) => {
+            AgentMessage::JobLog { job_id, seq, stream, line } => {
+                if let Err(e) = jobs::log(&self.pool, agent.id, job_id, seq, stream, &line).await {
+                    warn!("agent {}: cannot store output of job {job_id}: {e}", agent.name);
+                }
+                Ok(None)
+            }
+            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message } => {
+                info!("agent {}: job {job_id} ended: {outcome:?}", agent.name);
+                let result = jobs::JobResult { outcome, live, previous, duration_ms, message };
+                if let Err(e) = jobs::finish(&self.pool, agent.id, job_id, &result).await {
+                    warn!("agent {}: cannot record the result of job {job_id}: {e}", agent.name);
+                }
+                Ok(None)
+            }
+            // Status requests come from the dashboard (E4); until then replies are only logged.
+            m @ (AgentMessage::StatusReport { .. } | AgentMessage::StatusError { .. }) => {
                 debug!("agent {}: {m:?}", agent.name);
                 Ok(None)
             }
@@ -481,11 +501,14 @@ impl Hub {
         serial
     }
 
-    fn unregister(&self, agent_id: i64, serial: u64) {
+    /// Forgets a session; true if it was the agent's current one (not already replaced).
+    fn unregister(&self, agent_id: i64, serial: u64) -> bool {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         if sessions.get(&agent_id).is_some_and(|s| s.serial == serial) {
             sessions.remove(&agent_id);
+            return true;
         }
+        false
     }
 }
 

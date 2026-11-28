@@ -6,6 +6,7 @@ pub mod ca;
 pub mod config;
 pub mod db;
 pub mod hub;
+pub mod jobs;
 pub mod web;
 
 pub use config::Config;

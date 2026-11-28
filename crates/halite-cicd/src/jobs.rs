@@ -1,0 +1,340 @@
+//! Jobs: deploys and rollbacks sent to agents, their output and how they ended.
+//!
+//! A job is only started when its agent is connected and reports the project (nothing
+//! is queued for an offline agent), and only one unfinished job per project exists at a
+//! time (enforced by a unique index). The agent's messages move it along: the first
+//! output line makes it `running`, the result sets its outcome. If the connection drops
+//! first, it becomes `lost` until the agent reconnects and reports the result.
+
+use halite_cicd_proto::{
+    JobId, LogLine, Login, Outcome, ProjectName, ServerMessage, Stream, Version, VersionLabel,
+};
+use sqlx::SqlitePool;
+
+use crate::ca::unix_now;
+use crate::hub::Hub;
+
+/// Most output lines stored per job; later lines are counted but not kept.
+pub const MAX_LOG_LINES: i64 = 20_000;
+
+/// What to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Deploy a release (with the user's major-version confirmation).
+    Deploy {
+        /// Which release.
+        version: Version,
+        /// The review of this major version is done.
+        major: bool,
+    },
+    /// Put the previous version back.
+    Rollback,
+}
+
+/// One job.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct JobRow {
+    /// The job ID (also the agent's).
+    pub id: i64,
+    /// The agent it ran on.
+    pub agent_id: i64,
+    /// The project.
+    pub project: String,
+    /// `deploy` or `rollback`.
+    pub action: String,
+    /// The release, for deploys.
+    pub version: Option<String>,
+    /// Whether the major-version confirmation was given.
+    pub major: bool,
+    /// Who asked.
+    pub requested_by: String,
+    /// sent, running, lost, or the outcome.
+    pub state: String,
+    /// The final error line or explanation.
+    pub message: Option<String>,
+    /// What was live afterwards.
+    pub live: Option<String>,
+    /// The version before it.
+    pub previous: Option<String>,
+    /// When it was asked for.
+    pub created_at: i64,
+    /// When its first output arrived.
+    pub started_at: Option<i64>,
+    /// When its result arrived.
+    pub finished_at: Option<i64>,
+    /// How long it took, as reported by the agent.
+    pub duration_ms: Option<i64>,
+}
+
+/// One output line.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct LogRow {
+    /// The agent's line number.
+    pub seq: i64,
+    /// `stdout` or `stderr`.
+    pub stream: String,
+    /// The text.
+    pub line: String,
+}
+
+/// A job couldn't be started.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The agent isn't connected (jobs aren't queued for offline agents).
+    #[error("agent {0} isn't connected")]
+    Offline(String),
+    /// The agent doesn't report this project.
+    #[error("agent {agent} doesn't manage project {project}")]
+    UnknownProject {
+        /// The agent.
+        agent: String,
+        /// The project.
+        project: String,
+    },
+    /// Another job for this project hasn't finished.
+    #[error("another job for {0} hasn't finished yet")]
+    Busy(String),
+    /// The connection dropped before the command could be sent.
+    #[error("agent {0} disconnected before the job could be sent")]
+    NotSent(String),
+    /// The database failed.
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+}
+
+fn now() -> i64 {
+    i64::try_from(unix_now()).unwrap_or(i64::MAX)
+}
+
+const fn outcome_state(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Succeeded => "succeeded",
+        Outcome::Failed => "failed",
+        Outcome::Rejected => "rejected",
+        Outcome::Busy => "busy",
+        Outcome::Broken => "broken",
+    }
+}
+
+/// Starts a job on a connected agent: records it as `sent` and hands the command to the
+/// agent's connection.
+///
+/// # Errors
+/// [`StartError`] if the agent is offline, doesn't manage the project, the project is
+/// busy, or the connection dropped meanwhile.
+pub async fn start(
+    pool: &SqlitePool,
+    hub: &Hub,
+    agent_id: i64,
+    project: &ProjectName,
+    action: &Action,
+    by: &Login,
+) -> Result<JobId, StartError> {
+    let Some(agent) = hub.connected().into_iter().find(|c| c.id == agent_id) else {
+        let name: Option<(String,)> = sqlx::query_as("SELECT name FROM agents WHERE id = ?")
+            .bind(agent_id)
+            .fetch_optional(pool)
+            .await?;
+        return Err(StartError::Offline(name.map_or_else(|| format!("#{agent_id}"), |(n,)| n)));
+    };
+    if !agent.projects.contains(project) {
+        return Err(StartError::UnknownProject { agent: agent.name, project: project.to_string() });
+    }
+    let (kind, version, major) = match action {
+        Action::Deploy { version, major } => ("deploy", Some(version.to_string()), *major),
+        Action::Rollback => ("rollback", None, false),
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO jobs (agent_id, project, action, version, major, requested_by, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sent', ?)",
+    )
+    .bind(agent_id)
+    .bind(project.as_str())
+    .bind(kind)
+    .bind(&version)
+    .bind(major)
+    .bind(by.as_str())
+    .bind(now())
+    .execute(pool)
+    .await;
+    let id = match inserted {
+        Ok(r) => r.last_insert_rowid(),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(StartError::Busy(project.to_string()));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let job_id = JobId::try_from(id).unwrap_or_default();
+    let message = match action {
+        Action::Deploy { version, major } => ServerMessage::Deploy {
+            job_id,
+            project: project.clone(),
+            version: *version,
+            by: by.clone(),
+            major: *major,
+        },
+        Action::Rollback => ServerMessage::Rollback { job_id, project: project.clone(), by: by.clone() },
+    };
+    if !hub.send(agent_id, message).await {
+        sqlx::query("UPDATE jobs SET state = 'rejected', message = ?, finished_at = ? WHERE id = ?")
+            .bind("the agent disconnected before the job could be sent")
+            .bind(now())
+            .bind(id)
+            .execute(pool)
+            .await?;
+        return Err(StartError::NotSent(agent.name));
+    }
+    Ok(job_id)
+}
+
+/// Stores an output line of a job running on `agent_id` (ignored if the job belongs to
+/// another agent, or past [`MAX_LOG_LINES`]); the first line marks the job running.
+///
+/// # Errors
+/// The database error.
+pub async fn log(
+    pool: &SqlitePool,
+    agent_id: i64,
+    job_id: JobId,
+    seq: u32,
+    stream: Stream,
+    line: &LogLine,
+) -> Result<(), sqlx::Error> {
+    let id = i64::try_from(job_id).unwrap_or(-1);
+    let mut tx = pool.begin().await?;
+    let owned: Option<(String,)> = sqlx::query_as("SELECT state FROM jobs WHERE id = ? AND agent_id = ?")
+        .bind(id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((state,)) = owned else { return Ok(()) };
+    if state == "sent" || state == "lost" {
+        sqlx::query("UPDATE jobs SET state = 'running', started_at = coalesce(started_at, ?) WHERE id = ?")
+            .bind(now())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM job_logs WHERE job_id = ?").bind(id).fetch_one(&mut *tx).await?;
+    if count < MAX_LOG_LINES {
+        let stream = match stream {
+            Stream::Stdout => "stdout",
+            Stream::Stderr => "stderr",
+        };
+        sqlx::query(
+            "INSERT OR IGNORE INTO job_logs (job_id, seq, stream, line, received_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(i64::from(seq))
+        .bind(stream)
+        .bind(line.as_str())
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+/// How a job ended, as the agent reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobResult {
+    /// The outcome.
+    pub outcome: Outcome,
+    /// What was live afterwards.
+    pub live: Option<VersionLabel>,
+    /// The version before it.
+    pub previous: Option<VersionLabel>,
+    /// How long it took.
+    pub duration_ms: u64,
+    /// The final line or explanation.
+    pub message: Option<LogLine>,
+}
+
+/// Records a job's result from `agent_id`. Only an unfinished job of that agent is
+/// updated, so repeated or stray results change nothing.
+///
+/// # Errors
+/// The database error.
+pub async fn finish(
+    pool: &SqlitePool,
+    agent_id: i64,
+    job_id: JobId,
+    result: &JobResult,
+) -> Result<(), sqlx::Error> {
+    let id = i64::try_from(job_id).unwrap_or(-1);
+    sqlx::query(
+        "UPDATE jobs SET state = ?, message = ?, live = ?, previous = ?, duration_ms = ?, finished_at = ? \
+         WHERE id = ? AND agent_id = ? AND state IN ('sent', 'running', 'lost')",
+    )
+    .bind(outcome_state(result.outcome))
+    .bind(result.message.as_ref().map(LogLine::as_str))
+    .bind(result.live.as_ref().map(ToString::to_string))
+    .bind(result.previous.as_ref().map(ToString::to_string))
+    .bind(i64::try_from(result.duration_ms).unwrap_or(i64::MAX))
+    .bind(now())
+    .bind(id)
+    .bind(agent_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Marks the agent's unfinished jobs `lost` (its connection ended).
+///
+/// # Errors
+/// The database error.
+pub async fn connection_lost(pool: &SqlitePool, agent_id: i64) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("UPDATE jobs SET state = 'lost' WHERE agent_id = ? AND state IN ('sent', 'running')")
+        .bind(agent_id)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
+/// `SELECT <job columns> FROM jobs <rest>` as a compile-time string.
+macro_rules! select_jobs {
+    ($rest:literal) => {
+        concat!(
+            "SELECT id, agent_id, project, action, version, major, requested_by, state, message, live, previous, ",
+            "created_at, started_at, finished_at, duration_ms FROM jobs ",
+            $rest
+        )
+    };
+}
+
+/// One job.
+///
+/// # Errors
+/// The database error.
+pub async fn get(pool: &SqlitePool, job_id: i64) -> Result<Option<JobRow>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE id = ?")).bind(job_id).fetch_optional(pool).await
+}
+
+/// A project's jobs, newest first.
+///
+/// # Errors
+/// The database error.
+pub async fn history(
+    pool: &SqlitePool,
+    agent_id: i64,
+    project: &str,
+    limit: i64,
+) -> Result<Vec<JobRow>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE agent_id = ? AND project = ? ORDER BY id DESC LIMIT ?"))
+        .bind(agent_id)
+        .bind(project)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+/// A job's output, in the agent's order.
+///
+/// # Errors
+/// The database error.
+pub async fn logs(pool: &SqlitePool, job_id: i64) -> Result<Vec<LogRow>, sqlx::Error> {
+    sqlx::query_as::<_, LogRow>("SELECT seq, stream, line FROM job_logs WHERE job_id = ? ORDER BY seq")
+        .bind(job_id)
+        .fetch_all(pool)
+        .await
+}
