@@ -90,9 +90,10 @@ pub mod icon {
     /// Open the menu on phones: three bars.
     pub const MENU: &str = r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#;
 
-    /// An icon as inline SVG, hidden from screen readers (the text label names it).
+    /// An icon as inline SVG, hidden from screen readers (the text label names it). Takes
+    /// only `&'static` markup: it is inserted unescaped, so request data can never reach it.
     #[must_use]
-    pub fn svg(paths: &str) -> maud::Markup {
+    pub fn svg(paths: &'static str) -> maud::Markup {
         maud::html! {
             svg.icon viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
                 stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" {
