@@ -782,7 +782,9 @@ mod tests {
             sign_in_code(&pool, &pending, &code_at_step(&secret, base - 1), &o).await,
             Err(AccountError::SignIn)
         ));
-        let fresh = code_at_step(&secret, base);
+        // The step current now, not `base`: under load the hashing above can take longer
+        // than a step, and any current step is still newer than the one setup used.
+        let fresh = code_at_step(&secret, settled_now() / totp::STEP);
         sign_in_code(&pool, &pending, &fresh, &o).await.unwrap();
         let again = sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
         assert!(
