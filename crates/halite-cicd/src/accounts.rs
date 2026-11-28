@@ -463,6 +463,208 @@ pub async fn sign_out(pool: &SqlitePool, secret: &str) -> Result<(), sqlx::Error
     Ok(())
 }
 
+/// Changes a user's role.
+///
+/// # Errors
+/// [`AccountError::NotFound`].
+pub async fn set_role(pool: &SqlitePool, login: &str, role: Role) -> Result<(), AccountError> {
+    let r = sqlx::query("UPDATE users SET role = ? WHERE login = ?")
+        .bind(role.as_str())
+        .bind(login)
+        .execute(pool)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Err(AccountError::NotFound(login.to_owned()));
+    }
+    Ok(())
+}
+
+/// How many enabled admins exist (the last one can't be demoted or disabled).
+///
+/// # Errors
+/// The database error.
+pub async fn active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL")
+            .fetch_one(pool)
+            .await?;
+    Ok(n)
+}
+
+/// Checks a user's current password and a fresh code (marking the code used), for
+/// changes to the account itself.
+async fn reauthenticate(
+    pool: &SqlitePool,
+    user_id: i64,
+    given: String,
+    code: &str,
+) -> Result<(), AccountError> {
+    let row: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT password_hash, totp_secret, totp_last_step FROM users WHERE id = ? AND disabled_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((Some(hash), Some(secret), last)) = row else { return Err(AccountError::SignIn) };
+    let ok = tokio::task::spawn_blocking(move || password::verify(&given, &hash)).await.unwrap_or(false);
+    if !ok {
+        return Err(AccountError::SignIn);
+    }
+    let secret = totp::base32_decode(&secret).ok_or(AccountError::SignIn)?;
+    let step = totp::verify(&secret, code, unix_now(), last.and_then(|l| u64::try_from(l).ok()))
+        .ok_or(AccountError::SignIn)?;
+    let step = i64::try_from(step).unwrap_or(i64::MAX);
+    let used = sqlx::query(
+        "UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+    )
+    .bind(step)
+    .bind(user_id)
+    .bind(step)
+    .execute(pool)
+    .await?;
+    if used.rows_affected() == 1 { Ok(()) } else { Err(AccountError::SignIn) }
+}
+
+/// Changes a user's password after checking the current one and a code, and ends their
+/// other sessions (`keep` is the current session's cookie value).
+///
+/// # Errors
+/// [`AccountError::SignIn`] (wrong password or code) or [`AccountError::Password`].
+pub async fn change_password(
+    pool: &SqlitePool,
+    user_id: i64,
+    current: String,
+    code: &str,
+    new_password: String,
+    keep: &str,
+) -> Result<(), AccountError> {
+    if let Some(problem) = password::problem(&new_password) {
+        return Err(AccountError::Password(problem));
+    }
+    reauthenticate(pool, user_id, current, code).await?;
+    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password))
+        .await
+        .map_err(|_| AccountError::SignIn)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+        .bind(hash)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(user_id)
+        .bind(token::hash(keep))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Replaces a user's authenticator: checks the password and a code from the current
+/// authenticator, then a code from the new secret; ends their other sessions.
+///
+/// # Errors
+/// [`AccountError::SignIn`] (wrong password or current code) or
+/// [`AccountError::BadCode`] (the new code doesn't match the new secret).
+pub async fn replace_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    current: String,
+    code: &str,
+    new_secret_b32: &str,
+    new_code: &str,
+    keep: &str,
+) -> Result<(), AccountError> {
+    let secret =
+        totp::base32_decode(new_secret_b32).filter(|s| s.len() >= 16).ok_or(AccountError::BadCode)?;
+    let new_step = totp::verify(&secret, new_code, unix_now(), None).ok_or(AccountError::BadCode)?;
+    reauthenticate(pool, user_id, current, code).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET totp_secret = ?, totp_last_step = ? WHERE id = ?")
+        .bind(totp::base32_encode(&secret))
+        .bind(i64::try_from(new_step).unwrap_or(i64::MAX))
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(user_id)
+        .bind(token::hash(keep))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// One of a user's signed-in sessions.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SessionInfo {
+    /// Row ID (to end it).
+    pub id: i64,
+    /// When it signed in.
+    pub created_at: i64,
+    /// Last request.
+    pub last_seen_at: i64,
+    /// Client address at sign-in.
+    pub address: Option<String>,
+    /// Browser at sign-in.
+    pub user_agent: Option<String>,
+    /// Whether it's the session asking.
+    pub current: bool,
+}
+
+/// A user's full sessions, most recently used first.
+///
+/// # Errors
+/// The database error.
+pub async fn user_sessions(
+    pool: &SqlitePool,
+    user_id: i64,
+    current: &str,
+) -> Result<Vec<SessionInfo>, sqlx::Error> {
+    sqlx::query_as::<_, SessionInfo>(
+        "SELECT rowid AS id, created_at, last_seen_at, address, user_agent, token_hash = ? AS current FROM sessions \
+         WHERE user_id = ? AND stage = 'full' AND expires_at > ? AND last_seen_at > ? ORDER BY last_seen_at DESC",
+    )
+    .bind(token::hash(current))
+    .bind(user_id)
+    .bind(now())
+    .bind(now() - secs(IDLE_LIFETIME))
+    .fetch_all(pool)
+    .await
+}
+
+/// Ends one of a user's sessions (not the current one); true if it existed.
+///
+/// # Errors
+/// The database error.
+pub async fn end_session(
+    pool: &SqlitePool,
+    user_id: i64,
+    session_id: i64,
+    current: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM sessions WHERE rowid = ? AND user_id = ? AND token_hash != ?")
+        .bind(session_id)
+        .bind(user_id)
+        .bind(token::hash(current))
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// Ends all of a user's sessions but the current one; returns how many.
+///
+/// # Errors
+/// The database error.
+pub async fn end_other_sessions(pool: &SqlitePool, user_id: i64, current: &str) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(user_id)
+        .bind(token::hash(current))
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
 /// Deletes expired sessions and setup links (run now and then).
 ///
 /// # Errors

@@ -138,6 +138,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::project_pages::routes())
         .merge(crate::deploys::routes())
         .merge(crate::history::routes())
+        .merge(crate::account_pages::routes())
         .merge(crate::signin::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
