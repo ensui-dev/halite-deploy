@@ -1,7 +1,12 @@
 //! The connection to the control plane: connect out, say hello, stay alive, answer,
-//! and reconnect with backoff whenever the connection is lost.
+//! run jobs, and reconnect with backoff whenever the connection is lost.
+//!
+//! Jobs outlive connections: a deploy keeps running if the connection drops. Its log
+//! lines are streamed while connected (and dropped otherwise); its result is recorded
+//! in the state and delivered after the next welcome if it couldn't be sent at once.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use halite_cicd_proto::{
@@ -11,12 +16,13 @@ use halite_cicd_proto::{
 use halite_core::About;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until, timeout};
 use tracing::{error, info, warn};
 
 use crate::backoff::Backoff;
 use crate::config::Config;
+use crate::script::{self, Action};
 use crate::state::{Finished, StateError, StateStore};
 use crate::tls::{self, Tls, TlsError};
 
@@ -44,12 +50,12 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_secs(15),
-            silence: Duration::from_secs(60),
+            silence: Duration::from_mins(1),
             connect: Duration::from_secs(10),
             hello: Duration::from_secs(10),
             backoff_min: Duration::from_secs(1),
-            backoff_max: Duration::from_secs(60),
-            stable_after: Duration::from_secs(60),
+            backoff_max: Duration::from_mins(1),
+            stable_after: Duration::from_mins(1),
         }
     }
 }
@@ -65,7 +71,20 @@ pub enum End {
     Lost(String),
 }
 
-/// The agent's connection logic.
+/// Channels between running jobs and the current connection.
+#[derive(Debug, Clone)]
+pub struct Events {
+    /// Log lines and status replies on their way to the control plane.
+    pub tx: mpsc::Sender<AgentMessage>,
+    /// Signalled when a job result has been recorded and should be delivered.
+    pub results: Arc<Notify>,
+}
+
+/// How many messages wait for the connection before log lines are dropped.
+const EVENT_QUEUE: usize = 1024;
+const READ_BUF: usize = 16 * 1024;
+
+/// The agent: configuration, state, and the jobs it's running.
 #[derive(Debug, Clone)]
 pub struct Agent {
     /// The loaded configuration.
@@ -75,10 +94,8 @@ pub struct Agent {
     /// This binary's name and version (sent in `Hello`).
     pub about: About,
     state: Arc<Mutex<StateStore>>,
+    running: Arc<Mutex<BTreeSet<ProjectName>>>,
 }
-
-const READ_BUF: usize = 16 * 1024;
-const NOT_YET: &str = "this agent version can't do that yet";
 
 impl Agent {
     /// Opens the agent's state and logs any warnings about it (damaged file, interrupted jobs).
@@ -90,7 +107,13 @@ impl Agent {
         for w in warnings {
             warn!("{w}");
         }
-        Ok(Self { config, timing, about, state: Arc::new(Mutex::new(state)) })
+        Ok(Self {
+            config,
+            timing,
+            about,
+            state: Arc::new(Mutex::new(state)),
+            running: Arc::new(Mutex::new(BTreeSet::new())),
+        })
     }
 
     /// The projects announced in `Hello`.
@@ -105,13 +128,15 @@ impl Agent {
     /// [`TlsError`] if the configured certificates can't be loaded; nothing else is fatal.
     pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), TlsError> {
         let tls = tls::build(&self.config.server)?;
+        let (tx, mut rx) = mpsc::channel(EVENT_QUEUE);
+        let events = Events { tx, results: Arc::new(Notify::new()) };
         let mut backoff = Backoff::new(self.timing.backoff_min, self.timing.backoff_max);
         loop {
             if *shutdown.borrow() {
                 return Ok(());
             }
             let mut welcomed_at = None;
-            match self.session(&tls, &mut shutdown, &mut welcomed_at).await {
+            match self.session(&tls, &mut shutdown, &mut welcomed_at, &events, &mut rx).await {
                 End::Shutdown => return Ok(()),
                 End::Refused(reason) => {
                     warn!("control plane refused this agent: {reason}");
@@ -134,11 +159,13 @@ impl Agent {
     }
 
     /// One connection, from connecting to its end.
-    pub async fn session(
+    async fn session(
         &self,
         tls: &Tls,
         shutdown: &mut watch::Receiver<bool>,
         welcomed_at: &mut Option<Instant>,
+        events: &Events,
+        rx: &mut mpsc::Receiver<AgentMessage>,
     ) -> End {
         let address = &self.config.server.address;
         let connect = async {
@@ -181,22 +208,27 @@ impl Agent {
         }
         *welcomed_at = Some(Instant::now());
         info!("connected to {address}");
+        if let Err(e) = self.deliver_results(&mut wr).await {
+            return End::Lost(e);
+        }
 
         let start = Instant::now();
         let mut heartbeat = interval_at(start + self.timing.heartbeat, self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_heard = Instant::now();
         loop {
-            tokio::select! {
+            let outgoing: Option<AgentMessage> = tokio::select! {
                 _ = shutdown.changed() => return close(&mut wr).await,
-                _ = heartbeat.tick() => {
-                    let beat = AgentMessage::Heartbeat {
-                        uptime_s: start.elapsed().as_secs(),
-                        load_milli: load_milli(),
-                    };
-                    if let Err(e) = send(&mut wr, &beat).await {
-                        return End::Lost(format!("cannot send heartbeat: {e}"));
+                _ = heartbeat.tick() => Some(AgentMessage::Heartbeat {
+                    uptime_s: start.elapsed().as_secs(),
+                    load_milli: load_milli(),
+                }),
+                Some(event) = rx.recv() => Some(event),
+                () = events.results.notified() => {
+                    if let Err(e) = self.deliver_results(&mut wr).await {
+                        return End::Lost(e);
                     }
+                    None
                 }
                 m = next_message(&mut rd, &mut decoder, &mut buf) => {
                     let message = match m {
@@ -204,12 +236,9 @@ impl Agent {
                         Err(e) => return End::Lost(e),
                     };
                     last_heard = Instant::now();
-                    let reply = match self.handle(message) {
+                    match self.handle(message, events) {
                         Ok(reply) => reply,
                         Err(e) => return End::Lost(e),
-                    };
-                    if let Err(e) = send(&mut wr, &reply).await {
-                        return End::Lost(format!("cannot send reply: {e}"));
                     }
                 }
                 () = sleep_until(last_heard + self.timing.silence) => {
@@ -218,57 +247,144 @@ impl Agent {
                         self.timing.silence.as_secs()
                     ));
                 }
+            };
+            if let Some(message) = outgoing
+                && let Err(e) = send(&mut wr, &message).await
+            {
+                return End::Lost(format!("cannot send: {e}"));
             }
         }
     }
-}
 
-impl Agent {
-    /// The agent's answer to a message received after the welcome.
-    fn handle(&self, message: ServerMessage) -> Result<AgentMessage, String> {
-        match message {
-            ServerMessage::Ping {} => Ok(AgentMessage::Pong {}),
-            ServerMessage::Status { project } => {
-                let text = if self.config.project(&project).is_some() {
-                    NOT_YET.to_owned()
-                } else {
-                    unknown(&project)
-                };
-                Ok(AgentMessage::StatusError { project, message: LogLine::truncate(&text) })
+    /// Sends every recorded result not yet delivered, marking each once sent.
+    async fn deliver_results<W: AsyncWrite + Unpin>(&self, wr: &mut W) -> Result<(), String> {
+        let pending = self.lock_state().unreported();
+        for (job_id, finished) in pending {
+            send(wr, &finished.to_message(job_id))
+                .await
+                .map_err(|e| format!("cannot send a job result: {e}"))?;
+            if let Err(e) = self.lock_state().mark_reported(job_id) {
+                error!("cannot record that job {job_id} was reported: {e}");
             }
-            ServerMessage::Deploy { job_id, project, .. }
-            | ServerMessage::Rollback { job_id, project, .. } => Ok(self.job(job_id, project)),
+        }
+        Ok(())
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, StateStore> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The agent's immediate answer to a message received after the welcome, if any.
+    /// Jobs and status requests run in the background and answer through `events`.
+    fn handle(&self, message: ServerMessage, events: &Events) -> Result<Option<AgentMessage>, String> {
+        match message {
+            ServerMessage::Ping {} => Ok(Some(AgentMessage::Pong {})),
+            ServerMessage::Status { project } => Ok(self.status(project, events)),
+            ServerMessage::Deploy { job_id, project, version, by, major } => {
+                Ok(self.job(job_id, project, Action::Deploy { version, by, major }, events))
+            }
+            ServerMessage::Rollback { job_id, project, by } => {
+                Ok(self.job(job_id, project, Action::Rollback { by }, events))
+            }
             other @ (ServerMessage::Welcome { .. } | ServerMessage::Refused { .. }) => {
                 Err(format!("unexpected {} after the welcome", kind(&other)))
             }
         }
     }
 
-    /// Answers a deploy or rollback. A job ID seen before gets its recorded result,
-    /// never a second run.
-    fn job(&self, job_id: JobId, project: ProjectName) -> AgentMessage {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn status(&self, project: ProjectName, events: &Events) -> Option<AgentMessage> {
+        let Some(config) = self.config.project(&project).cloned() else {
+            return Some(AgentMessage::StatusError {
+                message: LogLine::truncate(&unknown(&project)),
+                project,
+            });
+        };
+        let tx = events.tx.clone();
+        tokio::spawn(async move {
+            let reply = match script::status(&config).await {
+                Ok(s) => AgentMessage::StatusReport {
+                    project,
+                    live: s.live,
+                    previous: s.previous,
+                    healthy: s.healthy,
+                    services: s.services,
+                },
+                Err(e) => AgentMessage::StatusError { project, message: LogLine::truncate(&e) },
+            };
+            let _ = tx.send(reply).await;
+        });
+        None
+    }
+
+    /// Starts a deploy or rollback, unless this job ID was seen before (its recorded
+    /// result is sent again, or nothing while it's still running) or the project is
+    /// unknown or already deploying (recorded as rejected or busy).
+    fn job(
+        &self,
+        job_id: JobId,
+        project: ProjectName,
+        action: Action,
+        events: &Events,
+    ) -> Option<AgentMessage> {
+        let mut state = self.lock_state();
         if let Some(record) = state.lookup(job_id) {
             if record.project != project {
                 let text = format!("job {job_id} was already used for project {}", record.project);
-                return Finished::now(Outcome::Rejected, &text).to_message(job_id);
+                return Some(Finished::now(Outcome::Rejected, &text).to_message(job_id));
             }
             if let Some(finished) = &record.finished {
                 info!("job {job_id} was sent again; answering with its recorded result");
-                return finished.to_message(job_id);
+                return Some(finished.to_message(job_id));
             }
+            info!("job {job_id} was sent again while still running");
+            return None;
         }
-        let finished = if self.config.project(&project).is_some() {
-            // Running the project's driver arrives with story E2-S3a.
-            Finished::now(Outcome::Rejected, NOT_YET)
-        } else {
-            Finished::now(Outcome::Rejected, &unknown(&project))
+        let Some(config) = self.config.project(&project).cloned() else {
+            let finished = Finished::now(Outcome::Rejected, &unknown(&project));
+            record(&mut state, job_id, project, finished, events);
+            return None;
         };
-        let reply = finished.to_message(job_id);
-        if let Err(e) = state.finish(job_id, project, finished) {
-            error!("cannot record job {job_id}: {e}");
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if running.contains(&project) {
+            let text = format!("another deploy of {project} is running on this agent");
+            record(&mut state, job_id, project, Finished::now(Outcome::Busy, &text), events);
+            return None;
         }
-        reply
+        if let Err(e) = state.begin(job_id, project.clone()) {
+            error!("cannot record job {job_id}: {e}");
+            let text = format!("the agent can't record this job, so it won't run it: {e}");
+            return Some(Finished::now(Outcome::Rejected, &text).to_message(job_id));
+        }
+        running.insert(project.clone());
+        drop(running);
+        drop(state);
+        info!("job {job_id}: {} for {project}", describe(&action));
+        let (agent, events) = (self.clone(), events.clone());
+        tokio::spawn(async move {
+            let finished = script::run_job(job_id, config, action, events.tx.clone()).await;
+            info!("job {job_id} for {project} ended: {:?}", finished.outcome);
+            record(&mut agent.lock_state(), job_id, project.clone(), finished, &events);
+            agent.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project);
+        });
+        None
+    }
+}
+
+/// Records a finished job and asks the connection to deliver it.
+fn record(state: &mut StateStore, job_id: JobId, project: ProjectName, finished: Finished, events: &Events) {
+    if let Err(e) = state.finish(job_id, project, finished) {
+        error!("cannot record the result of job {job_id}: {e}");
+    }
+    events.results.notify_one();
+}
+
+fn describe(action: &Action) -> String {
+    match action {
+        Action::Deploy { version, by, major } => {
+            format!("deploy {version} by {by}{}", if *major { " (major version confirmed)" } else { "" })
+        }
+        Action::Rollback { by } => format!("rollback by {by}"),
+        Action::Status => "status".to_owned(),
     }
 }
 
@@ -352,6 +468,11 @@ mod tests {
         Agent::new(config, Timing::default(), About::new("halite-agent", "0.1.0")).unwrap()
     }
 
+    fn events() -> (Events, mpsc::Receiver<AgentMessage>) {
+        let (tx, rx) = mpsc::channel(16);
+        (Events { tx, results: Arc::new(Notify::new()) }, rx)
+    }
+
     fn deploy(job_id: JobId, project: &str) -> ServerMessage {
         ServerMessage::Deploy {
             job_id,
@@ -366,30 +487,31 @@ mod tests {
     fn ping_gets_pong_unknown_projects_are_rejected_and_welcome_is_a_protocol_error() {
         let dir = tempfile::tempdir().unwrap();
         let a = agent(dir.path());
-        assert_eq!(a.handle(ServerMessage::Ping {}).unwrap(), AgentMessage::Pong {});
-        match a.handle(deploy(7, "p")).unwrap() {
-            AgentMessage::JobResult { job_id: 7, outcome: Outcome::Rejected, message: Some(m), .. } => {
-                assert!(m.as_str().contains("isn't configured"), "{m}");
-            }
-            other => panic!("{other:?}"),
-        }
-        match a.handle(ServerMessage::Status { project: "p".parse().unwrap() }).unwrap() {
-            AgentMessage::StatusError { message, .. } => {
+        let (ev, _rx) = events();
+        assert_eq!(a.handle(ServerMessage::Ping {}, &ev).unwrap(), Some(AgentMessage::Pong {}));
+        assert_eq!(a.handle(deploy(7, "p"), &ev).unwrap(), None, "recorded, delivered by the connection");
+        let pending = a.lock_state().unreported();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1.outcome, Outcome::Rejected);
+        assert!(pending[0].1.message.as_ref().unwrap().as_str().contains("isn't configured"));
+        match a.handle(ServerMessage::Status { project: "p".parse().unwrap() }, &ev).unwrap() {
+            Some(AgentMessage::StatusError { message, .. }) => {
                 assert!(message.as_str().contains("isn't configured"));
             }
             other => panic!("{other:?}"),
         }
-        assert!(a.handle(ServerMessage::Welcome { protocol: 1 }).is_err());
+        assert!(a.handle(ServerMessage::Welcome { protocol: 1 }, &ev).is_err());
     }
 
     #[test]
     fn a_repeated_job_gets_its_recorded_result_even_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let first = agent(dir.path()).handle(deploy(11, "p")).unwrap();
-        let again = agent(dir.path()).handle(deploy(11, "p")).unwrap();
-        assert_eq!(first, again);
-        match agent(dir.path()).handle(deploy(11, "other")).unwrap() {
-            AgentMessage::JobResult { outcome: Outcome::Rejected, message: Some(m), .. } => {
+        let (ev, _rx) = events();
+        assert_eq!(agent(dir.path()).handle(deploy(11, "p"), &ev).unwrap(), None);
+        let again = agent(dir.path()).handle(deploy(11, "p"), &ev).unwrap().expect("recorded result");
+        assert!(matches!(again, AgentMessage::JobResult { job_id: 11, outcome: Outcome::Rejected, .. }));
+        match agent(dir.path()).handle(deploy(11, "other"), &ev).unwrap() {
+            Some(AgentMessage::JobResult { outcome: Outcome::Rejected, message: Some(m), .. }) => {
                 assert!(m.as_str().contains("already used for project p"), "{m}");
             }
             other => panic!("{other:?}"),

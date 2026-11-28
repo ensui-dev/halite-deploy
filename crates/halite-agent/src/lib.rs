@@ -5,6 +5,7 @@
 pub mod backoff;
 pub mod config;
 pub mod connection;
+pub mod script;
 pub mod state;
 pub mod tls;
 

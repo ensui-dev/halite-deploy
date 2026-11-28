@@ -266,6 +266,7 @@ dependencies = [
  "halite-cicd-proto",
  "halite-core",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
