@@ -96,3 +96,7 @@ label.check { display: inline-flex; gap: 0.35rem; align-items: center; font-weig
 form.filters { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: end; margin-bottom: 1rem; }
 form.filters label { display: block; width: 100%; margin: 0; }
 form.filters > label + * { margin-right: 0.5rem; }
+.notice { padding: 0.6rem 0.8rem; border-radius: var(--radius); border: 1px solid var(--good, #2a7); }
+.qr { width: 200px; max-width: 100%; background: #fff; padding: 4px; border-radius: var(--radius); }
+.qr svg { display: block; width: 100%; height: auto; }
+fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem 1rem; margin: 0 0 1rem; }

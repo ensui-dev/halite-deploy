@@ -385,7 +385,8 @@ fn setup_form(login: &str, link: &str, secret_b32: &str, error: Option<&str>) ->
                 input #confirm name="confirm" type="password" autocomplete="new-password" required;
                 fieldset {
                     legend { "Two-factor authentication" }
-                    p { "Add this key to your authenticator app (or open the link on your phone):" }
+                    p { "Scan this with your authenticator app, or type the key below:" }
+                    (crate::ui::qr(&uri))
                     p { code.secret { (grouped.join(" ")) } }
                     p { a href=(uri) { "Open in authenticator app" } }
                     label for="code" { "Then enter the 6-digit code it shows" }

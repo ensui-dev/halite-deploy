@@ -141,7 +141,7 @@ async fn setup_sign_in_home_and_sign_out() {
     assert_eq!(p.location.as_deref(), Some("/"));
     let home = b.get("/").await;
     assert_eq!(home.status, StatusCode::OK);
-    assert!(home.body.contains("<span>mario-f · admin</span>"), "{}", home.body);
+    assert!(home.body.contains(r#"<a href="/account">mario-f</a><span> · admin</span>"#), "{}", home.body);
     assert!(home.body.contains(r#"hx-boost="true""#), "signed-in pages use htmx");
 
     let csrf = value_after(&home.body, r#"name="_csrf" value=""#);

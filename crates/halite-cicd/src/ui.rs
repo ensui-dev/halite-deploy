@@ -34,17 +34,33 @@ pub enum Nav {
     History,
     /// The audit log (admins).
     Audit,
+    /// User management (admins).
+    Users,
+    /// Your own account (linked from your name, not the menu).
+    Account,
 }
 
 impl Nav {
     /// Entry, link, label, lowest role that sees it.
-    const ALL: [(Self, &'static str, &'static str, Role); 5] = [
+    const ALL: [(Self, &'static str, &'static str, Role); 6] = [
         (Self::Overview, "/", "Overview", Role::Viewer),
         (Self::Projects, "/projects", "Projects", Role::Viewer),
         (Self::Servers, "/servers", "Servers", Role::Viewer),
         (Self::History, "/history", "History", Role::Viewer),
         (Self::Audit, "/audit", "Audit", Role::Admin),
+        (Self::Users, "/users", "Users", Role::Admin),
     ];
+}
+
+/// A QR code of `text` as inline SVG (dark modules on a white quiet zone), for pairing
+/// authenticator apps. Empty if the text is too long for a QR code.
+#[must_use]
+pub fn qr(text: &str) -> Markup {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return html! {} };
+    let svg =
+        code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(200, 200).quiet_zone(true).build();
+    let start = svg.find("<svg").unwrap_or(0);
+    html! { div.qr role="img" aria-label="QR code for the authenticator app" { (maud::PreEscaped(&svg[start..])) } }
 }
 
 /// What an htmx request says about itself (headers htmx sends).
@@ -122,7 +138,7 @@ pub fn app_page(title: &str, session: &Session, active: Nav, content: &Markup) -
                         }
                     }
                     div.who {
-                        span { (session.user.login) " · " (session.user.role) }
+                        a href="/account" aria-current=[(active == Nav::Account).then_some("page")] { (session.user.login) } span { " · " (session.user.role) }
                         form method="post" action="/logout" {
                             input type="hidden" name="_csrf" value=(session.csrf);
                             button.link type="submit" { "Sign out" }
@@ -283,5 +299,21 @@ mod tests {
         assert!(t.contains("<th scope=\"col\">Name</th>") && t.contains("&lt;x&gt;"));
         assert_eq!(ago(None, 0).into_string(), r#"<span class="muted">never</span>"#);
         assert!(ago(Some(1000), 1000 + 7200).into_string().contains("2 h ago"));
+    }
+}
+#[cfg(test)]
+mod qr_tests {
+    #[test]
+    fn qr_is_inline_svg_without_styles_or_scripts() {
+        let m = super::qr(
+            "otpauth://totp/Halite%20CI%2FCD:mario-f?secret=ABCDEFGHIJKLMNOP&issuer=Halite%20CI%2FCD",
+        )
+        .into_string();
+        assert!(m.starts_with(r#"<div class="qr""#) && m.contains("<svg") && m.contains("</svg>"), "{m}");
+        assert!(
+            !m.contains("style=") && !m.contains("<script") && !m.contains("<?xml"),
+            "{}",
+            &m[..300.min(m.len())]
+        );
     }
 }
