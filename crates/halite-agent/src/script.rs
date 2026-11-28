@@ -303,29 +303,23 @@ fn outcome(
     }
 }
 
-/// Runs a deploy or rollback to the end, streaming its output as `JobLog` messages
-/// (dropped, not queued, while nobody can receive them), then reads `status --json` so
-/// the result says what's live.
-pub async fn run_job(
-    job_id: JobId,
-    project: ProjectConfig,
-    action: Action,
-    events: mpsc::Sender<AgentMessage>,
+/// Runs a deploy or rollback to the end, passing each output line to `on_line`, then
+/// reads `status --json` so the result says what's live. Shared by the agent and the
+/// break-glass command line.
+pub async fn execute(
+    project: &ProjectConfig,
+    action: &Action,
+    on_line: impl FnMut(Stream, String),
 ) -> Finished {
     let started = Instant::now();
     let limit = project.timeout();
-    let mut seq: u32 = 0;
-    let ran = run(&project, &arguments(&project, &action), limit, false, |stream, line| {
-        let _ = events.try_send(AgentMessage::JobLog { job_id, seq, stream, line: LogLine::truncate(&line) });
-        seq = seq.wrapping_add(1);
-    })
-    .await;
+    let ran = run(project, &arguments(project, action), limit, false, on_line).await;
     let exit = ran.exit.unwrap_or(Exit::NotStarted("no exit status".into()));
     let (outcome, message) = outcome(&exit, ran.last_stdout.as_deref(), ran.last_stderr.as_deref(), limit);
     let (live, previous) = if matches!(exit, Exit::NotStarted(_)) {
         (None, None)
     } else {
-        status(&project).await.map_or((None, None), |s| (s.live, s.previous))
+        status(project).await.map_or((None, None), |s| (s.live, s.previous))
     };
     Finished {
         outcome,
@@ -335,6 +329,22 @@ pub async fn run_job(
         message: message.map(|m| LogLine::truncate(&m)),
         finished_at: now(),
     }
+}
+
+/// [`execute`] for the agent: output lines become `JobLog` messages for the current
+/// connection (dropped, not queued, while nobody can receive them).
+pub async fn run_job(
+    job_id: JobId,
+    project: ProjectConfig,
+    action: Action,
+    events: mpsc::Sender<AgentMessage>,
+) -> Finished {
+    let mut seq: u32 = 0;
+    execute(&project, &action, |stream, line| {
+        let _ = events.try_send(AgentMessage::JobLog { job_id, seq, stream, line: LogLine::truncate(&line) });
+        seq = seq.wrapping_add(1);
+    })
+    .await
 }
 
 /// A project's state, read from `status --json`.

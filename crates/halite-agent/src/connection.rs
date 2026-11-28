@@ -22,6 +22,7 @@ use tracing::{error, info, warn};
 
 use crate::backoff::Backoff;
 use crate::config::Config;
+use crate::lock::{LockError, ProjectLock};
 use crate::script::{self, Action};
 use crate::state::{Finished, StateError, StateStore};
 use crate::tls::{self, Tls, TlsError};
@@ -350,6 +351,18 @@ impl Agent {
             record(&mut state, job_id, project, Finished::now(Outcome::Busy, &text), events);
             return None;
         }
+        // The cross-process lock: a break-glass deploy from the command line holds it too.
+        let lock = match ProjectLock::try_acquire(&self.config.state_dir, &project) {
+            Ok(lock) => lock,
+            Err(e @ LockError::Busy(_)) => {
+                record(&mut state, job_id, project, Finished::now(Outcome::Busy, &e.to_string()), events);
+                return None;
+            }
+            Err(e) => {
+                record(&mut state, job_id, project, Finished::now(Outcome::Rejected, &e.to_string()), events);
+                return None;
+            }
+        };
         if let Err(e) = state.begin(job_id, project.clone()) {
             error!("cannot record job {job_id}: {e}");
             let text = format!("the agent can't record this job, so it won't run it: {e}");
@@ -365,6 +378,7 @@ impl Agent {
             info!("job {job_id} for {project} ended: {:?}", finished.outcome);
             record(&mut agent.lock_state(), job_id, project.clone(), finished, &events);
             agent.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project);
+            drop(lock);
         });
         None
     }
