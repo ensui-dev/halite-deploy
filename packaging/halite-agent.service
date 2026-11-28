@@ -45,7 +45,11 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
-UMask=0077
+# Deploy scripts inherit this: their checkouts and generated files must stay readable by
+# other users (e.g. files bind-mounted into containers that run as non-root, like a
+# changelog served by nginx). The agent's own key, certificate and state are written with
+# explicit private modes in its 0700 state directory, so they don't depend on it.
+UMask=0022
 # The agent itself needs a few MB; this also covers the scripts, git and docker CLI it runs.
 MemoryMax=512M
 
