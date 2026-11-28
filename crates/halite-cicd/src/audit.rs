@@ -106,6 +106,43 @@ pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<Entry>, sqlx::E
         .await
 }
 
+/// Filters for [`search`]; empty fields match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Exact actor.
+    pub actor: Option<String>,
+    /// Action, or the start of one (`signin.` matches every sign-in event).
+    pub action: Option<String>,
+    /// ok, denied or failed.
+    pub outcome: Option<String>,
+    /// Only events older than this ID (for paging).
+    pub before: Option<i64>,
+}
+
+/// Events matching `filter`, newest first.
+///
+/// # Errors
+/// The database error.
+pub async fn search(pool: &SqlitePool, filter: &Filter, limit: i64) -> Result<Vec<Entry>, sqlx::Error> {
+    // A prefix match with LIKE's wildcards escaped, so `%` or `_` match only themselves.
+    let prefix = filter
+        .action
+        .as_ref()
+        .map(|a| format!("{}%", a.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+    sqlx::query_as::<_, Entry>(
+        "SELECT id, at, actor, action, target, outcome, address, detail FROM audit_log \
+         WHERE (?1 IS NULL OR actor = ?1) AND (?2 IS NULL OR action LIKE ?2 ESCAPE '\\') AND (?3 IS NULL OR outcome = ?3) \
+         AND (?4 IS NULL OR id < ?4) ORDER BY id DESC LIMIT ?5",
+    )
+    .bind(&filter.actor)
+    .bind(prefix)
+    .bind(&filter.outcome)
+    .bind(filter.before)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

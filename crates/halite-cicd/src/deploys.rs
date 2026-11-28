@@ -349,6 +349,7 @@ fn finished_markup(job: &JobRow, project: Option<&str>, log: &[LogRow], admin_cs
     html! {
         div #job-state { (summary(job, project, admin_csrf)) }
         @if log.is_empty() { (ui::empty("No output.")) } @else { div #job-log.log role="log" { (lines(log)) } }
+        @if !log.is_empty() { p { a href=(format!("/jobs/{}/log.txt", job.id)) download { "Download the output" } } }
         @if log.len() >= usize::try_from(jobs::MAX_LOG_LINES).unwrap_or(usize::MAX) { p.muted { "Only the first " (jobs::MAX_LOG_LINES) " lines are kept." } }
     }
 }

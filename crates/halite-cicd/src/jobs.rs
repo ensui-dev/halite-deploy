@@ -435,3 +435,52 @@ pub async fn abandon(pool: &SqlitePool, job_id: i64, by: &str) -> Result<bool, s
     .await?;
     Ok(r.rows_affected() == 1)
 }
+
+/// One job in the history, with its dashboard project's name (if it still has one).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct HistoryRow {
+    /// The job.
+    #[sqlx(flatten)]
+    pub job: JobRow,
+    /// The dashboard project it belongs to.
+    pub project_name: Option<String>,
+    /// The agent's name.
+    pub agent_name: String,
+}
+
+/// Filters for [`search`]; empty fields match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// The dashboard project.
+    pub project: Option<String>,
+    /// The job's state.
+    pub state: Option<String>,
+    /// Who asked.
+    pub requested_by: Option<String>,
+    /// Only jobs older than this ID (for paging).
+    pub before: Option<i64>,
+}
+
+/// Jobs matching `filter`, newest first.
+///
+/// # Errors
+/// The database error.
+pub async fn search(pool: &SqlitePool, filter: &Filter, limit: i64) -> Result<Vec<HistoryRow>, sqlx::Error> {
+    sqlx::query_as::<_, HistoryRow>(
+        "SELECT j.id, j.agent_id, j.project, j.action, j.version, j.major, j.requested_by, j.state, j.message, j.live, \
+                j.previous, j.created_at, j.started_at, j.finished_at, j.duration_ms, j.abandoned_by, \
+                p.name AS project_name, a.name AS agent_name \
+         FROM jobs j JOIN agents a ON a.id = j.agent_id \
+         LEFT JOIN projects p ON p.agent_id = j.agent_id AND p.agent_project = j.project \
+         WHERE (?1 IS NULL OR p.name = ?1) AND (?2 IS NULL OR j.state = ?2) AND (?3 IS NULL OR j.requested_by = ?3) \
+           AND (?4 IS NULL OR j.id < ?4) \
+         ORDER BY j.id DESC LIMIT ?5",
+    )
+    .bind(&filter.project)
+    .bind(&filter.state)
+    .bind(&filter.requested_by)
+    .bind(filter.before)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}

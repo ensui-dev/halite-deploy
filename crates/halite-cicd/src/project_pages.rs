@@ -313,6 +313,13 @@ async fn detail(
     let can_deploy = session.user.role() >= Role::Deployer;
     let admin = session.user.role() >= Role::Admin;
     let ctx = crate::deploys::DeployCtx::for_session(&state, &session, &p).await;
+    let recent = crate::jobs::search(
+        &state.db,
+        &crate::jobs::Filter { project: Some(p.name.clone()), ..Default::default() },
+        10,
+    )
+    .await
+    .unwrap_or_default();
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.name) }
@@ -337,6 +344,10 @@ async fn detail(
                     button.link type="submit" { "Read the registry again" }
                 }
             }
+        }))
+        (ui::card("Recent jobs", &html! {
+            @if recent.is_empty() { (ui::empty("No jobs yet.")) } @else { (crate::history::job_rows(&recent, false)) }
+            p { a href=(format!("/history?project={}", p.name)) { "Full history →" } }
         }))
         @if admin {
             (ui::card("Registry webhook", &html! {

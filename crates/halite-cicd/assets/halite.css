@@ -93,3 +93,6 @@ select, textarea { font: inherit; padding: 0.5rem 0.6rem; border: 1px solid var(
 .log { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; background: var(--surface-2, #111); color: var(--log-text, #ddd); padding: 0.75rem; border-radius: var(--radius); max-height: 32rem; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 .log .l.err { color: var(--log-err, #f99); }
 label.check { display: inline-flex; gap: 0.35rem; align-items: center; font-weight: normal; }
+form.filters { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: end; margin-bottom: 1rem; }
+form.filters label { display: block; width: 100%; margin: 0; }
+form.filters > label + * { margin-right: 0.5rem; }
