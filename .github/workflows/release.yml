@@ -47,6 +47,9 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
+          # rust-toolchain.toml lists rustfmt and clippy: install them here, or rustup adds
+          # them lazily during the build and can collide with the runner's own cargo-fmt.
+          components: rustfmt, clippy
       # Zig as the C compiler and linker gives fully static musl builds for both
       # architectures (ring has C and assembly parts).
       # These binaries end up on servers: the Zig wheel is pinned by hash, not just version.
