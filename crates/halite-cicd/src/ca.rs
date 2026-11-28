@@ -262,6 +262,12 @@ impl Ca {
         })
     }
 
+    /// When the CA certificate expires (Unix seconds).
+    #[must_use]
+    pub fn expires_at(&self) -> Option<u64> {
+        not_after_of(&self.cert_pem)
+    }
+
     /// Signs an agent certificate for the key in `csr_pem` (whose own signature is
     /// checked). Only the public key is taken from the request; name, usage and
     /// validity are set here: client authentication only, valid 90 days.
@@ -308,6 +314,14 @@ mod tests {
             .unwrap()
             .pem()
             .unwrap()
+    }
+
+    #[test]
+    fn the_ca_reports_its_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = Ca::load_or_create(dir.path(), "halite.test").unwrap();
+        let years = (ca.expires_at().unwrap() - unix_now()) / (365 * 86_400);
+        assert!((9..=10).contains(&years), "about 10 years: {years}");
     }
 
     #[test]
