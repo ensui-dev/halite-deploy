@@ -22,6 +22,8 @@ cargo test --workspace --locked
 cargo deny --locked check advisories bans licenses sources
 ```
 
+The protocol parsers are fuzzed (`fuzz/`, needs the pinned nightly and cargo-fuzz): `cd fuzz && cargo +nightly-2026-11-20 fuzz run -O <target>`, with targets `frame_stream`, `server_message`, `agent_message` and `version`. CI fuzzes each for 30 s per pull request and 10 min weekly.
+
 The shared crates come from [halite-common](https://github.com/ensui-dev/halite-common) by git tag; while it is private, CI reads the `HALITE_COMMON_TOKEN` secret (a read-only token for it).
 
 Licence: [MIT](LICENSE)
