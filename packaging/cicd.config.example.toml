@@ -1,0 +1,20 @@
+# halite-cicd configuration: /etc/halite-cicd/config.toml (root-owned, readable by the
+# halite-cicd group). Check it with: halite-cicd check --config /etc/halite-cicd/config.toml
+
+# Database and the agents' CA. With the systemd unit this is managed by systemd
+# (StateDirectory=halite-cicd).
+data_dir = "/var/lib/halite-cicd"
+
+[web]
+# The dashboard listens on loopback; publish it through the Cloudflare Tunnel.
+listen = "127.0.0.1:8080"
+# Its public address (https), used for links, the Origin check and HSTS.
+public_url = "https://halite.example.net"
+# Behind Cloudflare, the client's real address comes in this header.
+client_ip_header = "CF-Connecting-IP"
+
+[agents]
+# The agent port (mutual TLS). Open it in the firewall only to your agents' addresses.
+listen = "0.0.0.0:7443"
+# The address agents connect to; its host name goes into the listener's certificate.
+address = "halite.example.net:7443"

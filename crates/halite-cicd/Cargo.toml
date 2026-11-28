@@ -17,6 +17,7 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 ring.workspace = true
+rustix.workspace = true
 x509-parser.workspace = true
 maud.workspace = true
 serde.workspace = true

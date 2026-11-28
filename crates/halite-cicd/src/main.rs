@@ -380,6 +380,20 @@ async fn audit_command(config: &Config, limit: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses to run admin commands as root when the data directory belongs to another user
+/// (the service account): files root created there would lock the service out.
+fn wrong_user(data_dir: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(data_dir).ok()?.uid();
+    let me = rustix::process::geteuid().as_raw();
+    (me != owner).then(|| {
+        format!(
+            "{} belongs to another user (uid {owner}); run admin commands as that user, e.g. `sudo -u halite-cicd halite-cicd ...`",
+            data_dir.display()
+        )
+    })
+}
+
 /// Loads the configuration and runs an admin command on a small runtime.
 fn admin<F, Fut>(path: &Path, command: F) -> ExitCode
 where
@@ -393,6 +407,10 @@ where
             return ExitCode::FAILURE;
         }
     };
+    if let Some(problem) = wrong_user(&config.data_dir) {
+        eprintln!("{problem}");
+        return ExitCode::FAILURE;
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

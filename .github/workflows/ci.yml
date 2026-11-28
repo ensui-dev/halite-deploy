@@ -45,11 +45,16 @@ jobs:
       - name: Packaging files are valid
         run: |
           sh -n packaging/install.sh
+          sh -n packaging/install-cicd.sh
           sed 's/@USER@/daemon/' packaging/halite-agent.service > /tmp/halite-agent.service
-          # Any finding other than the binary not being installed on this runner fails the job.
-          out=$(systemd-analyze verify --man=no /tmp/halite-agent.service 2>&1 || true)
-          rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-agent' | grep -v '^$' || true)
-          [ -z "$rest" ] || { printf '%s\n' "$rest"; exit 1; }
+          # The control plane's user doesn't exist on the runner; check its unit as "daemon".
+          sed 's/=halite-cicd$/=daemon/' packaging/halite-cicd.service > /tmp/halite-cicd.service
+          # Any finding other than the binaries not being installed on this runner fails the job.
+          for unit in /tmp/halite-agent.service /tmp/halite-cicd.service; do
+            out=$(systemd-analyze verify --man=no "$unit" 2>&1 || true)
+            rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-' | grep -v '^$' || true)
+            [ -z "$rest" ] || { printf '%s: %s\n' "$unit" "$rest"; exit 1; }
+          done
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
