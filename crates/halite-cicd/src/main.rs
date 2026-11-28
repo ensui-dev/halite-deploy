@@ -193,12 +193,10 @@ async fn serve(config: Config) -> Result<(), String> {
 
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
-    let app = router(AppState::new(
-        pool.clone(),
-        ABOUT,
-        &config.web.public_url,
-        config.web.client_ip_header.as_deref(),
-    ));
+    let app = router(
+        AppState::new(pool.clone(), ABOUT, &config.web.public_url, config.web.client_ip_header.as_deref())
+            .with_hub(hub.clone()),
+    );
     let prune_pool = pool.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_mins(10));

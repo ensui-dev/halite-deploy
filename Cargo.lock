@@ -648,6 +648,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-stream",
  "toml",
  "tower",
  "tower-http",

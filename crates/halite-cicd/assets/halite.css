@@ -74,3 +74,9 @@ th { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
 .htmx-indicator { opacity: 0; transition: opacity 200ms ease-in; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Loading placeholders */
+.skeleton { display: grid; gap: 0.5rem; }
+.skeleton span { display: block; height: 0.9rem; border-radius: 4px; background: var(--border); animation: pulse 1.2s ease-in-out infinite; }
+.skeleton span:nth-child(2n) { width: 70%; }
+@keyframes pulse { 50% { opacity: 0.5; } }
