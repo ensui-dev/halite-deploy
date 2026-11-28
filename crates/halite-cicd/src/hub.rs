@@ -103,6 +103,7 @@ pub struct Hub {
     serials: AtomicU64,
     slots: Arc<Semaphore>,
     changes: broadcast::Sender<()>,
+    job_events: broadcast::Sender<Option<i64>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -137,6 +138,7 @@ impl Hub {
             serials: AtomicU64::new(0),
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             changes: broadcast::channel(16).0,
+            job_events: broadcast::channel(1024).0,
         })
     }
 
@@ -180,6 +182,19 @@ impl Hub {
     /// Tells subscribers that the agents' state changed.
     pub fn notify(&self) {
         let _ = self.changes.send(());
+    }
+
+    /// Woken whenever a job gets output or changes state: `Some(job id)`, or `None` when
+    /// several jobs may have changed (an agent disconnected). Carries no data: listeners
+    /// re-read the job, so a missed or lagged wake-up loses nothing.
+    #[must_use]
+    pub fn job_events(&self) -> broadcast::Receiver<Option<i64>> {
+        self.job_events.subscribe()
+    }
+
+    /// Wakes job listeners.
+    pub fn job_changed(&self, job: Option<i64>) {
+        let _ = self.job_events.send(job);
     }
 
     /// The agents connected now.
@@ -404,6 +419,7 @@ impl Hub {
                 Ok(0) => {}
                 Ok(n) => {
                     info!("agent {}: {n} unfinished job(s) marked lost until it reports back", agent.name);
+                    self.job_changed(None);
                 }
                 Err(e) => warn!("agent {}: cannot mark jobs lost: {e}", agent.name),
             }
@@ -519,6 +535,7 @@ impl Hub {
                 if let Err(e) = jobs::log(&self.pool, agent.id, job_id, seq, stream, &line).await {
                     warn!("agent {}: cannot store output of job {job_id}: {e}", agent.name);
                 }
+                self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
             AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message } => {
@@ -548,6 +565,7 @@ impl Hub {
                 if let Err(e) = jobs::finish(&self.pool, agent.id, job_id, &result).await {
                     warn!("agent {}: cannot record the result of job {job_id}: {e}", agent.name);
                 }
+                self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
             // Status requests come from the dashboard (E4); until then replies are only logged.

@@ -65,6 +65,16 @@ pub struct JobRow {
     pub finished_at: Option<i64>,
     /// How long it took, as reported by the agent.
     pub duration_ms: Option<i64>,
+    /// The admin who abandoned it, if it was lost and given up on.
+    pub abandoned_by: Option<String>,
+}
+
+impl JobRow {
+    /// Whether it has ended (an outcome, or abandoned).
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        !matches!(self.state.as_str(), "sent" | "running" | "lost")
+    }
 }
 
 /// One output line.
@@ -330,7 +340,7 @@ macro_rules! select_jobs {
     ($rest:literal) => {
         concat!(
             "SELECT id, agent_id, project, action, version, major, requested_by, state, message, live, previous, ",
-            "created_at, started_at, finished_at, duration_ms FROM jobs ",
+            "created_at, started_at, finished_at, duration_ms, abandoned_by FROM jobs ",
             $rest
         )
     };
@@ -371,4 +381,57 @@ pub async fn logs(pool: &SqlitePool, job_id: i64) -> Result<Vec<LogRow>, sqlx::E
         .bind(job_id)
         .fetch_all(pool)
         .await
+}
+
+/// Output lines after `seq` (at most `limit`).
+///
+/// # Errors
+/// The database error.
+pub async fn logs_after(
+    pool: &SqlitePool,
+    job_id: i64,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<LogRow>, sqlx::Error> {
+    sqlx::query_as::<_, LogRow>(
+        "SELECT seq, stream, line FROM job_logs WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+    )
+    .bind(job_id)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// The project's unfinished job on this agent, if any.
+///
+/// # Errors
+/// The database error.
+pub async fn active(pool: &SqlitePool, agent_id: i64, project: &str) -> Result<Option<JobRow>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(select_jobs!(
+        "WHERE agent_id = ? AND project = ? AND state IN ('sent', 'running', 'lost')"
+    ))
+    .bind(agent_id)
+    .bind(project)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Gives up on a lost job: it ends as `broken`, abandoned by `by`, which frees its
+/// project. Returns false unless the job was lost. A result the agent reports later is
+/// ignored (the job has ended).
+///
+/// # Errors
+/// The database error.
+pub async fn abandon(pool: &SqlitePool, job_id: i64, by: &str) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE jobs SET state = 'broken', abandoned_by = ?, finished_at = ?, \
+         message = coalesce(message, 'abandoned: the agent never reported a result') WHERE id = ? AND state = 'lost'",
+    )
+    .bind(by)
+    .bind(now())
+    .bind(job_id)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
 }

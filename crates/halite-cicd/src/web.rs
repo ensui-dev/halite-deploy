@@ -136,6 +136,7 @@ pub fn router(state: AppState) -> Router {
         .route("/fragments/{id}", get(fragment))
         .merge(crate::servers::routes())
         .merge(crate::project_pages::routes())
+        .merge(crate::deploys::routes())
         .merge(crate::signin::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
@@ -212,14 +213,14 @@ async fn fragment(
     headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    match crate::signin::current(&state, &headers).await {
-        Some((_, s)) if s.stage == "full" => {}
+    let session = match crate::signin::current(&state, &headers).await {
+        Some((_, s)) if s.stage == "full" => s,
         _ => return (StatusCode::UNAUTHORIZED, "Sign in again.").into_response(),
-    }
+    };
     let markup = match id.as_str() {
         "agents" => crate::servers::table(state, None).await,
         other => match other.strip_prefix("versions-") {
-            Some(project) => match crate::project_pages::versions_fragment(&state, project).await {
+            Some(project) => match crate::project_pages::versions_fragment(&state, &session, project).await {
                 Some(m) => m,
                 None => return (StatusCode::NOT_FOUND, "No such project.").into_response(),
             },
