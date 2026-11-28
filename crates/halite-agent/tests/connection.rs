@@ -398,10 +398,8 @@ async fn a_second_deploy_of_the_same_project_is_busy() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(matches!(
-        result_of(&mut peer, 1).await,
-        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
-    ));
+    let result = result_of(&mut peer, 1).await;
+    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
 
@@ -417,10 +415,8 @@ async fn a_result_finished_while_disconnected_arrives_after_reconnecting() {
     drop(peer); // the control plane goes away mid-deploy; the deploy carries on
     let mut again = accept(&l, &pki.acceptor).await;
     again.welcome().await;
-    assert!(matches!(
-        result_of(&mut again, 5).await,
-        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
-    ));
+    let result = result_of(&mut again, 5).await;
+    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
 
@@ -438,15 +434,11 @@ async fn a_job_sent_again_while_running_runs_once() {
     peer.welcome().await;
     peer.send(&deploy_message(8)).await;
     peer.send(&deploy_message(8)).await;
-    assert!(matches!(
-        result_of(&mut peer, 8).await,
-        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
-    ));
+    let result = result_of(&mut peer, 8).await;
+    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     peer.send(&deploy_message(8)).await; // and once more after it finished: the recorded result
-    assert!(matches!(
-        result_of(&mut peer, 8).await,
-        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
-    ));
+    let result = result_of(&mut peer, 8).await;
+    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "run\n", "the script ran exactly once");
     running.shutdown().await;
 }
@@ -496,9 +488,7 @@ async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
     }
     drop(held);
     peer.send(&deploy_message(22)).await;
-    assert!(matches!(
-        result_of(&mut peer, 22).await,
-        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
-    ));
+    let result = result_of(&mut peer, 22).await;
+    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
