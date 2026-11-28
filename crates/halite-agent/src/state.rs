@@ -7,6 +7,10 @@
 //! file, and the directory flushed. A job that was running when the agent stopped is
 //! resolved as failed at the next start, with a message saying to check the project's
 //! status, because whether it finished is unknown.
+//!
+//! Each result also carries whether it has been delivered to the control plane:
+//! results finished while disconnected (or interrupted by a stop) are sent after the
+//! next welcome, so none is lost.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write as _;
@@ -81,6 +85,9 @@ pub struct JobRecord {
     pub started_at: u64,
     /// How it ended; `None` while running.
     pub finished: Option<Finished>,
+    /// Whether the result has been delivered to the control plane.
+    #[serde(default)]
+    pub reported: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,7 +114,7 @@ pub struct StateStore {
     jobs: Vec<JobRecord>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -150,6 +157,7 @@ impl StateStore {
                 job.job_id, job.project
             ));
             job.finished = Some(Finished::now(Outcome::Failed, INTERRUPTED));
+            job.reported = false;
             changed = true;
         }
         if changed {
@@ -170,7 +178,7 @@ impl StateStore {
     /// [`StateError`] if the state can't be written.
     pub fn begin(&mut self, job_id: JobId, project: ProjectName) -> Result<(), StateError> {
         self.jobs.retain(|j| j.job_id != job_id);
-        self.jobs.push(JobRecord { job_id, project, started_at: now(), finished: None });
+        self.jobs.push(JobRecord { job_id, project, started_at: now(), finished: None, reported: false });
         self.trim();
         self.save()
     }
@@ -187,16 +195,41 @@ impl StateStore {
     ) -> Result<(), StateError> {
         if let Some(job) = self.jobs.iter_mut().find(|j| j.job_id == job_id) {
             job.finished = Some(finished);
+            job.reported = false;
         } else {
+            let started_at = finished.finished_at;
             self.jobs.push(JobRecord {
                 job_id,
                 project,
-                started_at: finished.finished_at,
+                started_at,
                 finished: Some(finished),
+                reported: false,
             });
             self.trim();
         }
         self.save()
+    }
+
+    /// Finished results not yet delivered, oldest first.
+    #[must_use]
+    pub fn unreported(&self) -> Vec<(JobId, Finished)> {
+        self.jobs
+            .iter()
+            .filter(|j| !j.reported)
+            .filter_map(|j| j.finished.clone().map(|f| (j.job_id, f)))
+            .collect()
+    }
+
+    /// Records that a result was delivered.
+    ///
+    /// # Errors
+    /// [`StateError`] if the state can't be written.
+    pub fn mark_reported(&mut self, job_id: JobId) -> Result<(), StateError> {
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.job_id == job_id && !j.reported) {
+            job.reported = true;
+            return self.save();
+        }
+        Ok(())
     }
 
     /// Drops the oldest finished jobs beyond [`MAX_JOBS`] (running jobs are kept).
@@ -313,6 +346,31 @@ mod tests {
         assert!(store.lookup(20).is_some() && store.lookup(MAX_JOBS as u64 + 19).is_some());
         let (again, _) = StateStore::open(dir.path()).unwrap();
         assert_eq!(again.jobs.len(), MAX_JOBS);
+    }
+
+    #[test]
+    fn results_are_delivered_once_even_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = StateStore::open(dir.path()).unwrap();
+        store.begin(1, p("a")).unwrap();
+        assert_eq!(store.unreported(), [], "running jobs have nothing to report");
+        store.finish(1, p("a"), Finished::now(Outcome::Succeeded, "ok")).unwrap();
+        store.finish(2, p("b"), Finished::now(Outcome::Busy, "busy")).unwrap();
+        assert_eq!(store.unreported().iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 2]);
+        store.mark_reported(1).unwrap();
+        drop(store);
+        let (again, _) = StateStore::open(dir.path()).unwrap();
+        assert_eq!(again.unreported().iter().map(|(id, _)| *id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn an_interrupted_job_is_queued_for_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = StateStore::open(dir.path()).unwrap();
+        store.begin(4, p("a")).unwrap();
+        drop(store);
+        let (again, _) = StateStore::open(dir.path()).unwrap();
+        assert_eq!(again.unreported()[0].1.outcome, Outcome::Failed);
     }
 
     #[test]

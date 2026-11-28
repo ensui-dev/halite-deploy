@@ -238,13 +238,16 @@ async fn hello_heartbeat_ping_jobs_and_shutdown() {
         major: false,
     };
     peer.send(&deploy).await;
+    let mut lines = Vec::new();
     loop {
         match peer.recv().await {
-            AgentMessage::JobResult { job_id: 9, outcome: Outcome::Rejected, .. } => break,
+            AgentMessage::JobLog { job_id: 9, line, .. } => lines.push(line.to_string()),
+            AgentMessage::JobResult { job_id: 9, outcome: Outcome::Succeeded, .. } => break,
             AgentMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
+    assert_eq!(lines, ["done v1.2.3 --by mario-f"], "the test script echoes its arguments");
     running.shutdown().await;
     peer.expect_closed().await;
 }
@@ -351,4 +354,126 @@ async fn missing_certificate_files_are_reported() {
     let (_stop, rx) = watch::channel(false);
     let err = agent(&pki, fast()).run(rx).await.unwrap_err();
     assert!(err.to_string().contains("/nonexistent/agent.pem"), "{err}");
+}
+
+// ---------- jobs over the connection ----------
+
+fn set_script(pki: &Pki, body: &str) {
+    std::fs::write(&pki.script, body).unwrap();
+}
+
+fn deploy_message(job_id: u64) -> ServerMessage {
+    ServerMessage::Deploy {
+        job_id,
+        project: "vclubroom".parse().unwrap(),
+        version: "v1.2.3".parse().unwrap(),
+        by: "mario-f".parse().unwrap(),
+        major: false,
+    }
+}
+
+/// Waits for the result of `job_id`, ignoring heartbeats, logs and other results.
+async fn result_of(peer: &mut Peer, job_id: u64) -> AgentMessage {
+    loop {
+        let m = peer.recv().await;
+        if matches!(&m, AgentMessage::JobResult { job_id: id, .. } if *id == job_id) {
+            return m;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_deploy_of_the_same_project_is_busy() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    set_script(&pki, "#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\necho deployed\n");
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    peer.send(&deploy_message(1)).await;
+    peer.send(&deploy_message(2)).await;
+    match result_of(&mut peer, 2).await {
+        AgentMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
+            assert!(m.as_str().contains("another deploy of vclubroom"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        result_of(&mut peer, 1).await,
+        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
+    ));
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_result_finished_while_disconnected_arrives_after_reconnecting() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    set_script(&pki, "#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\necho deployed\n");
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    peer.send(&deploy_message(5)).await;
+    drop(peer); // the control plane goes away mid-deploy; the deploy carries on
+    let mut again = accept(&l, &pki.acceptor).await;
+    again.welcome().await;
+    assert!(matches!(
+        result_of(&mut again, 5).await,
+        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
+    ));
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_job_sent_again_while_running_runs_once() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    let counter = pki.script.with_file_name("runs");
+    set_script(
+        &pki,
+        &format!("#!/bin/sh\n[ \"$1\" = status ] && exit 1\necho run >> {}\nsleep 1\n", counter.display()),
+    );
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    peer.send(&deploy_message(8)).await;
+    peer.send(&deploy_message(8)).await;
+    assert!(matches!(
+        result_of(&mut peer, 8).await,
+        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
+    ));
+    peer.send(&deploy_message(8)).await; // and once more after it finished: the recorded result
+    assert!(matches!(
+        result_of(&mut peer, 8).await,
+        AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }
+    ));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap(), "run\n", "the script ran exactly once");
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_requests_are_answered_from_the_script() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    set_script(
+        &pki,
+        "#!/bin/sh\necho '{\"live\":\"v9.1.1\",\"previous\":\"v9.1.0\",\"healthy\":true,\"services\":{\"backend\":\"healthy\"},\"last\":null}'\n",
+    );
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    peer.send(&ServerMessage::Status { project: "vclubroom".parse().unwrap() }).await;
+    loop {
+        match peer.recv().await {
+            AgentMessage::StatusReport { live, healthy, services, .. } => {
+                assert_eq!(live.unwrap().to_string(), "v9.1.1");
+                assert!(healthy);
+                assert_eq!(services.len(), 1);
+                break;
+            }
+            AgentMessage::Heartbeat { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    running.shutdown().await;
 }
