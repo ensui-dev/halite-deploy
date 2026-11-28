@@ -7,6 +7,7 @@ pub mod audit;
 pub mod ca;
 pub mod config;
 pub mod db;
+pub mod deploys;
 pub mod hub;
 pub mod jobs;
 pub mod project_pages;

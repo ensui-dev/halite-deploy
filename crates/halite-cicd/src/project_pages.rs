@@ -251,18 +251,27 @@ fn images_of(p: &ProjectRow) -> Vec<String> {
     serde_json::from_str(&p.images).unwrap_or_default()
 }
 
-fn versions_markup(p: &ProjectRow, v: &crate::versions::Versions) -> Markup {
+fn versions_markup(
+    p: &ProjectRow,
+    v: &crate::versions::Versions,
+    ctx: Option<&crate::deploys::DeployCtx>,
+) -> Markup {
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
     html! {
         @if let Some(e) = &v.error { p.error role="alert" { "Couldn't read the registry: " (e) } }
         @if v.versions.is_empty() {
             (ui::empty(if images_of(p).is_empty() { "Set this project's image repositories to list its versions." } else { "No releases (vX.Y.Z tags present in every image) yet." }))
         } @else {
+            @if let Some(why) = ctx.and_then(crate::deploys::DeployCtx::blocked) { p.muted { (why) } }
             (ui::table(&["Version", ""], &v.versions.iter().map(|ver| {
                 let tag = ver.to_string();
+                let live = p.live.as_deref() == Some(tag.as_str());
                 vec![
                     html! { code { (tag) } },
-                    if p.live.as_deref() == Some(tag.as_str()) { ui::badge(Tone::Good, "live") } else { html! {} },
+                    html! {
+                        @if live { (ui::badge(Tone::Good, "live")) }
+                        @if let Some(c) = ctx { (crate::deploys::deploy_cell(&p.name, *ver, live, c)) }
+                    },
                 ]
             }).collect::<Vec<_>>()))
         }
@@ -270,17 +279,18 @@ fn versions_markup(p: &ProjectRow, v: &crate::versions::Versions) -> Markup {
     }
 }
 
-async fn versions_for(state: &AppState, p: &ProjectRow, force: bool) -> Markup {
+async fn versions_for(state: &AppState, p: &ProjectRow, session: &Session, force: bool) -> Markup {
     let v =
         crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images_of(p), force)
             .await;
-    versions_markup(p, &v)
+    let ctx = crate::deploys::DeployCtx::for_session(state, session, p).await;
+    versions_markup(p, &v, ctx.as_ref())
 }
 
 /// The versions hole's content for in-page navigation; `None` for unknown projects.
-pub async fn versions_fragment(state: &AppState, name: &str) -> Option<Markup> {
+pub async fn versions_fragment(state: &AppState, session: &Session, name: &str) -> Option<Markup> {
     let p = projects::find(&state.db, name).await.ok().flatten()?;
-    Some(versions_for(state, &p, false).await)
+    Some(versions_for(state, &p, session, false).await)
 }
 
 async fn detail(
@@ -302,12 +312,20 @@ async fn detail(
     let hole_id = format!("versions-{}", p.name);
     let can_deploy = session.user.role() >= Role::Deployer;
     let admin = session.user.role() >= Role::Admin;
+    let ctx = crate::deploys::DeployCtx::for_session(&state, &session, &p).await;
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.name) }
         (ui::card("Project", &html! {
             p { "Runs on " strong { (p.agent_name) } " as " code { (p.agent_project) } "." }
             p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
+            @if let Some(c) = ctx.as_ref().filter(|c| c.ready() && p.live.is_some()) {
+                form method="post" action=(format!("/projects/{}/rollback", p.name))
+                    hx-confirm=(format!("Roll {} back to the version before {}?", p.name, p.live.as_deref().unwrap_or("the live one"))) {
+                    input type="hidden" name="_csrf" value=(c.csrf);
+                    button.danger type="submit" { "Roll back" }
+                }
+            }
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
         }))
@@ -340,7 +358,10 @@ async fn detail(
         let st = state.clone();
         crate::stream::page(
             &page,
-            vec![crate::stream::Hole::new(hole_id, async move { versions_for(&st, &p, false).await })],
+            vec![crate::stream::Hole::new(
+                hole_id,
+                async move { versions_for(&st, &p, &session, false).await },
+            )],
         )
     }
 }
