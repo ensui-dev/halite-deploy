@@ -138,6 +138,22 @@ struct Ran {
     captured: Vec<u8>,
 }
 
+/// Starts the script, retrying briefly while it's "text file busy": exec fails with
+/// ETXTBSY while any process still holds the file open for writing, e.g. just after git
+/// rewrote it, or a child forked elsewhere in this process before the writer closed it.
+async fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    let mut attempt = 0u64;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(20 * attempt)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Runs the script with `args`; each output line goes to `on_line`. With `capture`,
 /// standard output is also kept (up to [`MAX_STATUS_OUTPUT`] bytes).
 async fn run(
@@ -158,7 +174,7 @@ async fn run(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn(&mut cmd).await {
         Ok(c) => c,
         Err(e) => return Ran { exit: Some(Exit::NotStarted(e.to_string())), ..Ran::default() },
     };
@@ -392,6 +408,26 @@ mod tests {
             "[server]\naddress = \"x:1\"\nname = \"x\"\nca = \"/x\"\ncert = \"/x\"\nkey = \"/x\"\n[[project]]\nname = \"p\"\ndriver = \"script\"\nscript = \"/x/deploy.sh\"\n{extra}"
         );
         Config::parse(&text).unwrap().projects.remove(0)
+    }
+
+    #[tokio::test]
+    async fn a_script_still_open_for_writing_is_started_once_it_is_closed() {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deploy.sh");
+        let mut writer =
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path).unwrap();
+        writer.write_all(b"#!/bin/sh\necho started\n").unwrap();
+        let mut cmd = Command::new(&path);
+        cmd.stdout(Stdio::null());
+        let closer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(writer);
+        });
+        let mut child = spawn(&mut cmd).await.expect("started after the writer closed");
+        assert!(child.wait().await.unwrap().success());
+        closer.await.unwrap();
     }
 
     #[test]
