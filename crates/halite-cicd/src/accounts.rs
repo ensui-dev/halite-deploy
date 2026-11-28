@@ -517,10 +517,27 @@ mod tests {
         assert!(session(&pool, &full).await.unwrap().is_none());
     }
 
+    /// The code for an absolute step.
+    fn code_at_step(secret_b32: &str, step: u64) -> String {
+        format!("{:06}", totp::code_at(&totp::base32_decode(secret_b32).unwrap(), step))
+    }
+
     #[tokio::test]
     async fn every_sign_in_failure_looks_the_same() {
         let (_d, pool) = pool().await;
-        let secret = ready_user(&pool, "mario-f", Role::Viewer).await;
+        // Steps are fixed once, so a 30-second boundary passing mid-test can't change them.
+        let base = unix_now() / totp::STEP;
+        let link = add(&pool, "mario-f", Role::Viewer).await.unwrap();
+        let secret = totp::base32_encode(&totp::new_secret());
+        complete_setup(
+            &pool,
+            &link,
+            "a long enough passphrase".into(),
+            &secret,
+            &code_at_step(&secret, base - 1),
+        )
+        .await
+        .unwrap();
         let o = Origin::default();
         for (login, pw) in [("mario-f", "wrong password!!"), ("nobody", "a long enough passphrase")] {
             let err = sign_in_password(&pool, login, pw.into(), &o).await.unwrap_err();
@@ -535,16 +552,16 @@ mod tests {
         let pending =
             sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
         assert!(matches!(sign_in_code(&pool, &pending, "000000", &o).await, Err(AccountError::SignIn)));
-        // The code used at setup (step -1) can't be used again, but the current one can, once.
+        // The code used at setup can't be used again; the next step's can, once.
         assert!(matches!(
-            sign_in_code(&pool, &pending, &code_for(&secret, -1), &o).await,
+            sign_in_code(&pool, &pending, &code_at_step(&secret, base - 1), &o).await,
             Err(AccountError::SignIn)
         ));
-        let now_code = code_for(&secret, 0);
-        sign_in_code(&pool, &pending, &now_code, &o).await.unwrap();
+        let fresh = code_at_step(&secret, base);
+        sign_in_code(&pool, &pending, &fresh, &o).await.unwrap();
         let again = sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
         assert!(
-            matches!(sign_in_code(&pool, &again, &now_code, &o).await, Err(AccountError::SignIn)),
+            matches!(sign_in_code(&pool, &again, &fresh, &o).await, Err(AccountError::SignIn)),
             "no replay"
         );
     }
