@@ -283,7 +283,14 @@ impl RegistryClient {
                     StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                         " (private image? add credentials with `halite-cicd registry login`)"
                     }
-                    StatusCode::NOT_FOUND => " (no such repository, or private)",
+                    // With credentials, a 404 means the repository has no image yet (e.g. no
+                    // release has been built); without, it may also be private.
+                    StatusCode::NOT_FOUND if credentials.is_some() => {
+                        " (nothing published there yet: has a release been built?)"
+                    }
+                    StatusCode::NOT_FOUND => {
+                        " (nothing published there yet, or private: add credentials with `halite-cicd registry login`)"
+                    }
                     _ => "",
                 };
                 return Err(RegistryError::Status { host: r.host, path: r.path, status, hint });
