@@ -1,0 +1,12 @@
+# Runs halite-cicd-backup.service daily (at a random time in the night, catching up after
+# downtime).
+[Unit]
+Description=Daily Halite CI/CD control plane backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
