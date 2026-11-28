@@ -1,6 +1,6 @@
 # Halite CI/CD
 
-Halite CI/CD is part of the [Halite suite](../halite-common/docs/suite.md) (CI/CD, Forge, Projects, Docs, ID: separate Rust apps). It starts as a self-hosted deployment manager for Docker Compose projects on VPSes, with pipelines and runners (CI) to follow: a web dashboard to deploy a chosen version, roll back, see what's live everywhere, and keep a record of who did what.
+Halite CI/CD is part of the [Halite suite](../halite-common/docs/suite.md) (CI/CD, Forge, Projects, Docs, Watch, ID: separate Rust apps). It starts as a self-hosted deployment manager for Docker Compose projects on VPSes, with pipelines and runners (CI) to follow: a web dashboard to deploy a chosen version, roll back, see what's live everywhere, and keep a record of who did what.
 
 - **halite-agent** runs on each application server. It connects *out* to the control plane over mutual TLS, accepts only a fixed set of commands (deploy a version, roll back, status) for the projects in its local config, and deploys with health checks and automatic revert.
 - **halite-cicd** is the control plane: one Rust binary with the web dashboard (axum + Maud + htmx), the agent listener, an internal CA for agent certificates, and a SQLite database.
