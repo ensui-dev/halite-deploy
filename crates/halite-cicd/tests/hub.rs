@@ -1,6 +1,7 @@
 //! The agent listener and hub over real mutual TLS: enrolment, authentication by
 //! certificate, renewal, revocation, replacement, silence, and the real halite-agent.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -462,4 +463,233 @@ async fn enrolment_with_the_wrong_ca_or_token_writes_nothing() {
     assert!(!files.dir.path().join("etc").join("ca.pem").exists());
     // The token wasn't used up by the failed attempt with the wrong CA.
     assert!(halite_agent::enrol::enrol(&request(&p, &files, token, &p.ca.fingerprint)).await.is_ok());
+}
+
+// ---------- jobs ----------
+
+use halite_cicd::jobs::{self, Action, StartError};
+use halite_cicd_proto::{Outcome, Stream};
+
+async fn wait_state(pool: &sqlx::SqlitePool, job: u64, state: &str) -> jobs::JobRow {
+    let id = i64::try_from(job).unwrap();
+    timeout(WAIT, async {
+        loop {
+            let row = jobs::get(pool, id).await.unwrap().unwrap();
+            if row.state == state {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("job {job} never reached {state}"))
+}
+
+/// An enrolled raw agent, connected and welcomed, reporting project vclubroom.
+async fn connected_peer(p: &Plane, name: &str) -> (Peer, i64, Identity) {
+    let id = enrol(p, name).await;
+    let mut peer = connect(p, Some(&id)).await;
+    peer.hello().await;
+    assert!(matches!(peer.recv().await, ServerMessage::Welcome { .. }));
+    let agent_id = agents::find(&p.pool, &name.parse().unwrap()).await.unwrap().id;
+    (peer, agent_id, id)
+}
+
+fn deploy(version: &str) -> Action {
+    Action::Deploy { version: version.parse().unwrap(), major: false }
+}
+
+fn result(job_id: u64, outcome: Outcome, live: Option<&str>) -> AgentMessage {
+    AgentMessage::JobResult {
+        job_id,
+        outcome,
+        live: live.map(|v| v.parse().unwrap()),
+        previous: None,
+        duration_ms: 1234,
+        message: None,
+    }
+}
+
+#[tokio::test]
+async fn a_job_goes_to_the_agent_and_its_output_and_result_are_recorded() {
+    let p = plane(fast()).await;
+    let (mut peer, agent_id, _) = connected_peer(&p, "prod").await;
+    let by = "mario-f".parse().unwrap();
+    let project = "vclubroom".parse().unwrap();
+    let job = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.2.3"), &by).await.unwrap();
+    match peer.recv().await {
+        ServerMessage::Deploy { job_id, project, version, by, major } => {
+            assert_eq!(
+                (job_id, project.as_str(), version.to_string(), by.as_str(), major),
+                (job, "vclubroom", "v1.2.3".into(), "mario-f", false)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(jobs::get(&p.pool, i64::try_from(job).unwrap()).await.unwrap().unwrap().state, "sent");
+    peer.send(&AgentMessage::JobLog {
+        job_id: job,
+        seq: 0,
+        stream: Stream::Stdout,
+        line: halite_cicd_proto::LogLine::truncate("✓ pulled"),
+    })
+    .await;
+    peer.send(&AgentMessage::JobLog {
+        job_id: job,
+        seq: 1,
+        stream: Stream::Stderr,
+        line: halite_cicd_proto::LogLine::truncate("warning"),
+    })
+    .await;
+    wait_state(&p.pool, job, "running").await;
+    peer.send(&result(job, Outcome::Succeeded, Some("v1.2.3"))).await;
+    let row = wait_state(&p.pool, job, "succeeded").await;
+    assert_eq!(row.live.as_deref(), Some("v1.2.3"));
+    assert_eq!(row.duration_ms, Some(1234));
+    assert!(row.started_at.is_some() && row.finished_at.is_some());
+    let lines = jobs::logs(&p.pool, row.id).await.unwrap();
+    assert_eq!(
+        lines.iter().map(|l| (l.seq, l.stream.as_str(), l.line.as_str())).collect::<Vec<_>>(),
+        [(0, "stdout", "✓ pulled"), (1, "stderr", "warning")]
+    );
+    assert_eq!(jobs::history(&p.pool, agent_id, "vclubroom", 10).await.unwrap().len(), 1);
+
+    let back = jobs::start(&p.pool, &p.hub, agent_id, &project, &Action::Rollback, &by).await.unwrap();
+    assert!(matches!(peer.recv().await, ServerMessage::Rollback { job_id, .. } if job_id == back));
+}
+
+#[tokio::test]
+async fn jobs_are_refused_when_offline_unknown_or_busy() {
+    let p = plane(fast()).await;
+    let by: halite_cicd_proto::Login = "u".parse().unwrap();
+    let project: halite_cicd_proto::ProjectName = "vclubroom".parse().unwrap();
+    let offline_token = agents::add(&p.pool, &"offline".parse().unwrap()).await.unwrap();
+    drop(offline_token);
+    let offline_id = agents::find(&p.pool, &"offline".parse().unwrap()).await.unwrap().id;
+    let err = jobs::start(&p.pool, &p.hub, offline_id, &project, &deploy("v1.0.0"), &by).await.unwrap_err();
+    assert!(matches!(err, StartError::Offline(ref n) if n == "offline"), "{err}");
+
+    let (mut peer, agent_id, _) = connected_peer(&p, "prod").await;
+    let err = jobs::start(&p.pool, &p.hub, agent_id, &"other".parse().unwrap(), &deploy("v1.0.0"), &by)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StartError::UnknownProject { .. }), "{err}");
+
+    let first = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.0.0"), &by).await.unwrap();
+    let err = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.0.1"), &by).await.unwrap_err();
+    assert!(matches!(err, StartError::Busy(_)), "{err}");
+    let _ = peer.recv().await;
+    peer.send(&result(first, Outcome::Failed, None)).await;
+    wait_state(&p.pool, first, "failed").await;
+    assert!(
+        jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v1.0.1"), &by).await.is_ok(),
+        "free again once finished"
+    );
+}
+
+#[tokio::test]
+async fn a_job_lost_with_its_connection_is_resolved_when_the_agent_reports_back() {
+    let p = plane(fast()).await;
+    let (mut peer, agent_id, id) = connected_peer(&p, "prod").await;
+    let by = "u".parse().unwrap();
+    let project = "vclubroom".parse().unwrap();
+    let job = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v2.0.0"), &by).await.unwrap();
+    let _ = peer.recv().await;
+    drop(peer);
+    wait_state(&p.pool, job, "lost").await;
+    let err = jobs::start(&p.pool, &p.hub, agent_id, &project, &deploy("v2.0.1"), &by).await.unwrap_err();
+    assert!(matches!(err, StartError::Offline(_) | StartError::Busy(_)), "{err}");
+
+    let mut back = connect(&p, Some(&id)).await;
+    back.hello().await;
+    assert!(matches!(back.recv().await, ServerMessage::Welcome { .. }));
+    back.send(&result(999_999, Outcome::Succeeded, None)).await; // stray: ignored
+    back.send(&result(job, Outcome::Broken, Some("v1.9.0"))).await;
+    let row = wait_state(&p.pool, job, "broken").await;
+    assert_eq!(row.live.as_deref(), Some("v1.9.0"));
+    back.send(&result(job, Outcome::Succeeded, None)).await; // a repeat changes nothing
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(jobs::get(&p.pool, row.id).await.unwrap().unwrap().state, "broken");
+}
+
+#[tokio::test]
+async fn an_agent_cannot_touch_another_agents_jobs() {
+    let p = plane(fast()).await;
+    let (mut owner, owner_id, _) = connected_peer(&p, "owner").await;
+    let (mut other, _, _) = connected_peer(&p, "other").await;
+    let job = jobs::start(
+        &p.pool,
+        &p.hub,
+        owner_id,
+        &"vclubroom".parse().unwrap(),
+        &deploy("v1.0.0"),
+        &"u".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let _ = owner.recv().await;
+    other
+        .send(&AgentMessage::JobLog {
+            job_id: job,
+            seq: 0,
+            stream: Stream::Stdout,
+            line: halite_cicd_proto::LogLine::truncate("forged"),
+        })
+        .await;
+    other.send(&result(job, Outcome::Succeeded, Some("v6.6.6"))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let row = jobs::get(&p.pool, i64::try_from(job).unwrap()).await.unwrap().unwrap();
+    assert_eq!(row.state, "sent");
+    assert_eq!(jobs::logs(&p.pool, row.id).await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn the_real_agent_runs_a_job_end_to_end() {
+    let p = plane_named(fast(), "localhost").await;
+    let token = agents::add(&p.pool, &"prod".parse().unwrap()).await.unwrap();
+    let files = agent_files();
+    halite_agent::enrol::enrol(&request(&p, &files, token, &p.ca.fingerprint)).await.unwrap();
+    // A project with a script following the contract.
+    let script = files.dir.path().join("deploy.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ncase \"$1\" in\n  status) echo '{\"live\":\"v1.0.0\",\"previous\":null,\"healthy\":true}' ;;\n  *) echo \"✓ deploying $1\"; echo '✓ healthy' ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut text = std::fs::read_to_string(&files.config).unwrap();
+    let _ = writeln!(
+        text,
+        "\n[[project]]\nname = \"vclubroom\"\ndriver = \"script\"\nscript = \"{}\"",
+        script.display()
+    );
+    std::fs::write(&files.config, text).unwrap();
+
+    let config = halite_agent::Config::load(&files.config).unwrap();
+    let agent = halite_agent::Agent::new(
+        config,
+        halite_agent::Timing::default(),
+        halite_core::About::new("halite-agent", "0.1.0"),
+    )
+    .unwrap();
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { agent.run(rx).await });
+    eventually(|| p.hub.connected().len() == 1).await;
+    let agent_id = p.hub.connected()[0].id;
+    let job = jobs::start(
+        &p.pool,
+        &p.hub,
+        agent_id,
+        &"vclubroom".parse().unwrap(),
+        &deploy("v1.0.0"),
+        &"mario-f".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let row = wait_state(&p.pool, job, "succeeded").await;
+    assert_eq!(row.live.as_deref(), Some("v1.0.0"));
+    let lines: Vec<String> = jobs::logs(&p.pool, row.id).await.unwrap().into_iter().map(|l| l.line).collect();
+    assert_eq!(lines, ["✓ deploying v1.0.0", "✓ healthy"]);
+    stop.send(true).unwrap();
+    timeout(WAIT, task).await.unwrap().unwrap().unwrap();
 }
