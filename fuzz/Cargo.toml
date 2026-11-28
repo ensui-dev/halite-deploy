@@ -1,0 +1,45 @@
+[package]
+name = "halite-cicd-proto-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+halite-cicd-proto = { path = "../crates/halite-cicd-proto" }
+
+# Kept out of the main workspace: fuzzing needs a nightly compiler.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "frame_stream"
+path = "fuzz_targets/frame_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_message"
+path = "fuzz_targets/server_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_message"
+path = "fuzz_targets/agent_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "version"
+path = "fuzz_targets/version.rs"
+test = false
+doc = false
+bench = false

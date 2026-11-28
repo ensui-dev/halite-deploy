@@ -1,0 +1,400 @@
+//! Protocol tests: every message variant round-trips, malformed input is rejected,
+//! and framing survives arbitrary splitting.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use halite_cicd_proto::frame::{HEADER_LEN, MAX_BUFFERED};
+use halite_cicd_proto::{
+    AgentMessage, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome, PROTOCOL_VERSION,
+    ProjectName, ServerMessage, Stream, Version, VersionLabel, decode, encode, is_compatible,
+};
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+
+// ---------- strategies ----------
+
+fn version() -> impl Strategy<Value = Version> {
+    (0u16..=9999, 0u16..=9999, 0u16..=9999).prop_map(|(a, b, c)| format!("v{a}.{b}.{c}").parse().unwrap())
+}
+fn project() -> impl Strategy<Value = ProjectName> {
+    "[a-z0-9][a-z0-9-]{0,62}".prop_map(|s| s.parse().unwrap())
+}
+fn login() -> impl Strategy<Value = Login> {
+    "[a-z0-9][a-z0-9-]{0,38}".prop_map(|s| s.parse().unwrap())
+}
+fn label() -> impl Strategy<Value = Label> {
+    "[A-Za-z0-9._@+-]{1,64}".prop_map(|s| s.parse().unwrap())
+}
+fn version_label() -> impl Strategy<Value = VersionLabel> {
+    prop_oneof![
+        version().prop_map(VersionLabel::Release),
+        "[0-9a-f]{7,12}".prop_map(|sha| VersionLabel::Other(format!("main@{sha}").parse().unwrap())),
+    ]
+}
+fn log_line() -> impl Strategy<Value = LogLine> {
+    "[^\r\n]{0,300}".prop_map(|s| LogLine::try_from(s).unwrap())
+}
+fn outcome() -> impl Strategy<Value = Outcome> {
+    prop_oneof![
+        Just(Outcome::Succeeded),
+        Just(Outcome::Failed),
+        Just(Outcome::Rejected),
+        Just(Outcome::Busy),
+        Just(Outcome::Broken)
+    ]
+}
+
+fn server_message() -> impl Strategy<Value = ServerMessage> {
+    prop_oneof![
+        any::<u16>().prop_map(|protocol| ServerMessage::Welcome { protocol }),
+        log_line().prop_map(|reason| ServerMessage::Refused { reason }),
+        (any::<u64>(), project(), version(), login(), any::<bool>()).prop_map(
+            |(job_id, project, version, by, major)| ServerMessage::Deploy {
+                job_id,
+                project,
+                version,
+                by,
+                major
+            }
+        ),
+        (any::<u64>(), project(), login()).prop_map(|(job_id, project, by)| ServerMessage::Rollback {
+            job_id,
+            project,
+            by
+        }),
+        project().prop_map(|project| ServerMessage::Status { project }),
+        Just(ServerMessage::Ping {}),
+    ]
+}
+
+fn agent_message() -> impl Strategy<Value = AgentMessage> {
+    prop_oneof![
+        (label(), any::<u16>(), prop::collection::vec(project(), 0..8)).prop_map(
+            |(agent_version, protocol, projects)| AgentMessage::Hello { agent_version, protocol, projects }
+        ),
+        (any::<u64>(), any::<u32>())
+            .prop_map(|(uptime_s, load_milli)| AgentMessage::Heartbeat { uptime_s, load_milli }),
+        Just(AgentMessage::Pong {}),
+        (any::<u64>(), any::<u32>(), prop_oneof![Just(Stream::Stdout), Just(Stream::Stderr)], log_line())
+            .prop_map(|(job_id, seq, stream, line)| AgentMessage::JobLog { job_id, seq, stream, line }),
+        (
+            any::<u64>(),
+            outcome(),
+            proptest::option::of(version_label()),
+            proptest::option::of(version_label()),
+            any::<u64>(),
+            proptest::option::of(log_line())
+        )
+            .prop_map(|(job_id, outcome, live, previous, duration_ms, message)| {
+                AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message }
+            }),
+        (
+            project(),
+            proptest::option::of(version_label()),
+            proptest::option::of(version_label()),
+            any::<bool>(),
+            prop::collection::btree_map(label(), label(), 0..6)
+        )
+            .prop_map(|(project, live, previous, healthy, services)| AgentMessage::StatusReport {
+                project,
+                live,
+                previous,
+                healthy,
+                services
+            }),
+        (project(), log_line()).prop_map(|(project, message)| AgentMessage::StatusError { project, message }),
+    ]
+}
+
+/// Exhaustive matches: adding a variant without a strategy above fails to compile here.
+fn server_variant(m: &ServerMessage) -> &'static str {
+    match m {
+        ServerMessage::Welcome { .. } => "welcome",
+        ServerMessage::Refused { .. } => "refused",
+        ServerMessage::Deploy { .. } => "deploy",
+        ServerMessage::Rollback { .. } => "rollback",
+        ServerMessage::Status { .. } => "status",
+        ServerMessage::Ping {} => "ping",
+    }
+}
+fn agent_variant(m: &AgentMessage) -> &'static str {
+    match m {
+        AgentMessage::Hello { .. } => "hello",
+        AgentMessage::Heartbeat { .. } => "heartbeat",
+        AgentMessage::Pong {} => "pong",
+        AgentMessage::JobLog { .. } => "job_log",
+        AgentMessage::JobResult { .. } => "job_result",
+        AgentMessage::StatusReport { .. } => "status_report",
+        AgentMessage::StatusError { .. } => "status_error",
+    }
+}
+
+fn round_trip<T>(m: &T) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let frame = encode(m).unwrap();
+    let mut d = FrameDecoder::new();
+    d.push(&frame).unwrap();
+    let payload = d.next_frame().unwrap().unwrap();
+    assert_eq!(d.buffered(), 0);
+    decode(&payload).unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    #[test]
+    fn server_messages_round_trip(m in server_message()) {
+        prop_assert_eq!(round_trip(&m), m);
+    }
+
+    #[test]
+    fn agent_messages_round_trip(m in agent_message()) {
+        prop_assert_eq!(round_trip(&m), m);
+    }
+
+    /// Any way of splitting a stream of frames into chunks yields the same messages.
+    #[test]
+    fn framing_survives_any_split(msgs in prop::collection::vec(agent_message(), 1..10), cuts in prop::collection::vec(1usize..64, 1..40)) {
+        let stream: Vec<u8> = msgs.iter().flat_map(|m| encode(m).unwrap()).collect();
+        let mut d = FrameDecoder::new();
+        let mut got = Vec::new();
+        let (mut pos, mut i) = (0, 0);
+        while pos < stream.len() {
+            let n = cuts[i % cuts.len()].min(stream.len() - pos);
+            d.push(&stream[pos..pos + n]).unwrap();
+            pos += n;
+            i += 1;
+            while let Some(p) = d.next_frame().unwrap() {
+                got.push(decode::<AgentMessage>(&p).unwrap());
+            }
+        }
+        prop_assert_eq!(got, msgs);
+    }
+
+    /// Arbitrary bytes never panic the decoder or the message parser.
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
+        let _ = decode::<ServerMessage>(&bytes);
+        let _ = decode::<AgentMessage>(&bytes);
+        let mut d = FrameDecoder::new();
+        if d.push(&bytes).is_ok() {
+            while let Ok(Some(p)) = d.next_frame() {
+                let _ = decode::<AgentMessage>(&p);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_variant_is_generated() {
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let mut server = BTreeSet::new();
+    let mut agent = BTreeSet::new();
+    for _ in 0..2000 {
+        server.insert(server_variant(&server_message().new_tree(&mut runner).unwrap().current()));
+        agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
+    }
+    assert_eq!(server.len(), 6, "{server:?}");
+    assert_eq!(agent.len(), 7, "{agent:?}");
+}
+
+// ---------- the wire format ----------
+
+#[test]
+fn wire_format_is_tagged_json() {
+    let deploy = ServerMessage::Deploy {
+        job_id: 42,
+        project: "vclubroom".parse().unwrap(),
+        version: "v1.2.3".parse().unwrap(),
+        by: "mario-f".parse().unwrap(),
+        major: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&deploy).unwrap(),
+        r#"{"type":"deploy","job_id":42,"project":"vclubroom","version":"v1.2.3","by":"mario-f","major":false}"#
+    );
+    assert_eq!(serde_json::to_string(&ServerMessage::Ping {}).unwrap(), r#"{"type":"ping"}"#);
+    let status = AgentMessage::StatusReport {
+        project: "vclubroom".parse().unwrap(),
+        live: Some("v9.1.1".parse().unwrap()),
+        previous: Some("main@abc1234".parse().unwrap()),
+        healthy: true,
+        services: BTreeMap::from([("backend".parse().unwrap(), "healthy".parse().unwrap())]),
+    };
+    assert_eq!(
+        serde_json::to_string(&status).unwrap(),
+        r#"{"type":"status_report","project":"vclubroom","live":"v9.1.1","previous":"main@abc1234","healthy":true,"services":{"backend":"healthy"}}"#
+    );
+}
+
+// ---------- malformed input ----------
+
+/// The prototypes' malformed commands, sent as raw payloads: none is a valid message.
+#[test]
+fn prototype_malformed_commands_are_rejected() {
+    let long = "x".repeat(65_536);
+    for bad in [
+        "deploy 1.2.3",
+        "deploy v1.2",
+        "deploy v1.2.3.4",
+        "deploy v12345.0.0",
+        "deploy v1.2.3; rm -rf /",
+        "deploy  v1.2.3",
+        "Deploy v1.2.3",
+        "ping ",
+        "status\n",
+        "rollback\0",
+        "deploy v1.2.3\0x",
+        "deploy v.1.2",
+        "deploy v1..2",
+        "deploy v1.2.",
+        "deploy v1.2.-3",
+        "deploy $(id)",
+        "deploy v1.2.3 v4",
+        "../../bin/sh",
+        long.as_str(),
+        "ping",
+        "status",
+        "rollback",
+        "deploy v1.2.3",
+    ] {
+        assert!(decode::<ServerMessage>(bad.as_bytes()).is_err(), "{:?}", &bad[..bad.len().min(40)]);
+    }
+}
+
+/// The same bad versions inside an otherwise valid deploy message.
+#[test]
+fn bad_versions_inside_messages_are_rejected() {
+    for v in [
+        "1.2.3",
+        "v1.2",
+        "v1.2.3.4",
+        "v12345.0.0",
+        "v1.2.3; rm -rf /",
+        "v01.2.3",
+        "$(id)",
+        "main@abc1234",
+        "",
+    ] {
+        let json = format!(
+            r#"{{"type":"deploy","job_id":1,"project":"p","version":{},"by":"u","major":false}}"#,
+            serde_json::to_string(v).unwrap()
+        );
+        assert!(decode::<ServerMessage>(json.as_bytes()).is_err(), "{v:?}");
+    }
+}
+
+#[test]
+fn malformed_json_is_rejected() {
+    let ok = r#"{"type":"deploy","job_id":1,"project":"p","version":"v1.2.3","by":"u","major":false}"#;
+    assert!(decode::<ServerMessage>(ok.as_bytes()).is_ok());
+    for bad in [
+        // unknown type, unknown field, missing field, wrong field type
+        r#"{"type":"shell","cmd":"id"}"#,
+        r#"{"type":"deploy","job_id":1,"project":"p","version":"v1.2.3","by":"u","major":false,"script":"/bin/sh"}"#,
+        r#"{"type":"deploy","job_id":1,"project":"p","version":"v1.2.3","by":"u"}"#,
+        r#"{"type":"deploy","job_id":"1","project":"p","version":"v1.2.3","by":"u","major":false}"#,
+        r#"{"type":"deploy","job_id":-1,"project":"p","version":"v1.2.3","by":"u","major":false}"#,
+        // invalid values in otherwise valid messages
+        r#"{"type":"deploy","job_id":1,"project":"../etc","version":"v1.2.3","by":"u","major":false}"#,
+        r#"{"type":"deploy","job_id":1,"project":"p","version":"v1.2.3","by":"Robert'); DROP","major":false}"#,
+        r#"{"type":"status","project":""}"#,
+        // structure: trailing data, two values, arrays, scalars, empty, no tag, tag case
+        r#"{"type":"ping"} {"type":"ping"}"#,
+        r#"{"type":"ping"}x"#,
+        r#"[{"type":"ping"}]"#,
+        r#""ping""#,
+        "",
+        "{}",
+        r#"{"type":"PING"}"#,
+        r#"{"type":"ping","type":"ping"}"#,
+        r#"{"type":"ping","extra":1}"#,
+    ] {
+        assert!(decode::<ServerMessage>(bad.as_bytes()).is_err(), "{bad}");
+    }
+    // invalid UTF-8
+    assert!(decode::<ServerMessage>(b"{\"type\":\"status\",\"project\":\"\xff\"}").is_err());
+    // agent side: a log line with a line break, a refused label
+    assert!(
+        decode::<AgentMessage>(br#"{"type":"job_log","job_id":1,"seq":0,"stream":"stdout","line":"a\nb"}"#)
+            .is_err()
+    );
+    assert!(decode::<AgentMessage>(br#"{"type":"heartbeat","uptime_s":1,"load_milli":1.5}"#).is_err());
+    // unit-like messages reject extra fields too (Ping and Pong are empty struct variants for this reason)
+    assert!(decode::<AgentMessage>(br#"{"type":"pong","extra":1}"#).is_err());
+    assert!(decode::<AgentMessage>(br#"{"type":"pong"}"#).is_ok());
+}
+
+#[test]
+fn decode_errors_are_bounded() {
+    let huge = format!(r#"{{"type":"{}"}}"#, "x".repeat(60_000));
+    let err = decode::<ServerMessage>(huge.as_bytes()).unwrap_err();
+    assert!(err.to_string().len() < 300, "{}", err.to_string().len());
+}
+
+// ---------- framing ----------
+
+#[test]
+fn empty_and_oversized_frames_fail_from_the_header() {
+    let mut d = FrameDecoder::new();
+    d.push(&0u32.to_be_bytes()).unwrap();
+    assert_eq!(d.next_frame(), Err(FrameError::Empty));
+    assert_eq!(d.next_frame(), Err(FrameError::Empty), "stays failed");
+    assert_eq!(d.push(b"more"), Err(FrameError::Empty), "stays failed");
+
+    let mut d = FrameDecoder::new();
+    let too_big = u32::try_from(MAX_FRAME + 1).unwrap();
+    d.push(&too_big.to_be_bytes()).unwrap();
+    assert_eq!(d.next_frame(), Err(FrameError::TooLarge(too_big)), "rejected before any payload arrives");
+
+    let mut d = FrameDecoder::new();
+    d.push(&u32::MAX.to_be_bytes()).unwrap();
+    assert_eq!(d.next_frame(), Err(FrameError::TooLarge(u32::MAX)));
+}
+
+#[test]
+fn a_maximum_size_frame_is_accepted() {
+    let mut frame = u32::try_from(MAX_FRAME).unwrap().to_be_bytes().to_vec();
+    frame.extend(std::iter::repeat_n(b' ', MAX_FRAME));
+    let mut d = FrameDecoder::new();
+    d.push(&frame).unwrap();
+    assert_eq!(d.next_frame().unwrap().unwrap().len(), MAX_FRAME);
+}
+
+#[test]
+fn partial_frames_wait_for_more_bytes() {
+    let frame = encode(&ServerMessage::Ping {}).unwrap();
+    let mut d = FrameDecoder::new();
+    for (i, b) in frame.iter().enumerate() {
+        assert_eq!(d.next_frame(), Ok(None));
+        d.push(&[*b]).unwrap();
+        assert_eq!(d.buffered(), i + 1);
+    }
+    assert_eq!(decode::<ServerMessage>(&d.next_frame().unwrap().unwrap()).unwrap(), ServerMessage::Ping {});
+    assert_eq!(d.next_frame(), Ok(None));
+}
+
+#[test]
+fn unconsumed_bytes_are_capped() {
+    let mut d = FrameDecoder::new();
+    let chunk = vec![0u8; MAX_BUFFERED];
+    d.push(&chunk[..MAX_BUFFERED - HEADER_LEN]).unwrap();
+    assert_eq!(d.push(&chunk[..=HEADER_LEN]), Err(FrameError::Overflow));
+    assert_eq!(d.buffered(), 0, "buffer released after failure");
+}
+
+#[test]
+fn oversized_messages_are_not_encoded() {
+    let lines: Vec<ProjectName> = (0..2000).map(|i| format!("project-{i:0>50}").parse().unwrap()).collect();
+    let hello = AgentMessage::Hello { agent_version: "0.1.0".parse().unwrap(), protocol: 1, projects: lines };
+    assert!(encode(&hello).is_err());
+}
+
+#[test]
+fn only_the_current_protocol_is_compatible() {
+    assert!(is_compatible(PROTOCOL_VERSION));
+    assert!(!is_compatible(0));
+    assert!(!is_compatible(PROTOCOL_VERSION + 1));
+}
