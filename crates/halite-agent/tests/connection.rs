@@ -489,6 +489,15 @@ async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
         other => panic!("{other:?}"),
     }
     drop(held);
+    // A process another test is starting at this moment holds copies of every open file
+    // until it execs, the lock file included; wait until the lock is really free.
+    let project = "vclubroom".parse().unwrap();
+    for _ in 0..100 {
+        if halite_agent::lock::ProjectLock::try_acquire(&pki.state_dir, &project).is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     peer.send(&deploy_message(22)).await;
     let result = result_of(&mut peer, 22).await;
     assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
