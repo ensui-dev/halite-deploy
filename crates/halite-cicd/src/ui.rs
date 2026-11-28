@@ -15,7 +15,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use maud::{DOCTYPE, Markup, html};
 
-use crate::accounts::Session;
+use crate::accounts::{Role, Session};
 use crate::assets::{HL_FILL, HTMX, HTMX_PRELOAD, HTMX_SSE, STYLESHEET};
 
 /// htmx's configuration (read from a meta tag, so no inline script is needed).
@@ -30,13 +30,20 @@ pub enum Nav {
     Projects,
     /// Servers (agents).
     Servers,
+    /// Job history.
+    History,
+    /// The audit log (admins).
+    Audit,
 }
 
 impl Nav {
-    const ALL: [(Self, &'static str, &'static str); 3] = [
-        (Self::Overview, "/", "Overview"),
-        (Self::Projects, "/projects", "Projects"),
-        (Self::Servers, "/servers", "Servers"),
+    /// Entry, link, label, lowest role that sees it.
+    const ALL: [(Self, &'static str, &'static str, Role); 5] = [
+        (Self::Overview, "/", "Overview", Role::Viewer),
+        (Self::Projects, "/projects", "Projects", Role::Viewer),
+        (Self::Servers, "/servers", "Servers", Role::Viewer),
+        (Self::History, "/history", "History", Role::Viewer),
+        (Self::Audit, "/audit", "Audit", Role::Admin),
     ];
 }
 
@@ -110,7 +117,7 @@ pub fn app_page(title: &str, session: &Session, active: Nav, content: &Markup) -
                 header.bar {
                     a.brand href="/" preload { "Halite CI/CD" }
                     nav aria-label="Main" {
-                        @for (item, href, label) in Nav::ALL {
+                        @for (item, href, label, _) in Nav::ALL.into_iter().filter(|e| session.user.role() >= e.3) {
                             a href=(href) preload aria-current=[(item == active).then_some("page")] { (label) }
                         }
                     }
