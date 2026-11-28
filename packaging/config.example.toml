@@ -5,14 +5,17 @@
 # managed by systemd (StateDirectory=halite-agent).
 state_dir = "/var/lib/halite-agent"
 
+# `halite-agent enrol` (the command printed by `halite-cicd agent add`) fills in this
+# section and writes the files it names.
 [server]
 # The control plane's agent port, and the name on its certificate.
 address = "halite.example.net:7443"
 name = "halite.example.net"
-# The control plane's CA (pinned), and this agent's certificate and key.
+# The control plane's CA, pinned at enrolment (root-owned: the agent can't change it).
 ca = "/etc/halite-agent/ca.pem"
-cert = "/etc/halite-agent/agent.pem"
-key = "/etc/halite-agent/agent.key"
+# This agent's certificate and key, in the state directory so the agent can renew them.
+cert = "/var/lib/halite-agent/agent.pem"
+key = "/var/lib/halite-agent/agent.key"
 
 # One block per project. The script must follow Halite's script-driver contract, be
 # executable, and be modifiable only by its owner.
