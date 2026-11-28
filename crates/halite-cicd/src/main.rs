@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use halite_cicd::agents::{self, AgentRow};
 use halite_cicd::ca::{Ca, unix_now};
+use halite_cicd::hub::{Hub, HubTiming};
 use halite_cicd::{AppState, Config, config, db, router};
 use halite_cicd_proto::ProjectName;
 use halite_core::About;
@@ -133,12 +134,34 @@ fn check(path: &Path) -> ExitCode {
 
 async fn serve(config: Config) -> Result<(), String> {
     let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
-    let app = router(AppState { db: pool.clone(), about: ABOUT, https: config.https() });
-    let listener = tokio::net::TcpListener::bind(config.web.listen)
+    let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+    let hub = Hub::new(pool.clone(), std::sync::Arc::new(ca), HubTiming::default());
+    let acceptor = hub.acceptor().map_err(|e| e.to_string())?;
+    let agent_listener = tokio::net::TcpListener::bind(config.agents.listen)
+        .await
+        .map_err(|e| format!("cannot listen for agents on {}: {e}", config.agents.listen))?;
+    let web_listener = tokio::net::TcpListener::bind(config.web.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.web.listen))?;
-    info!("{ABOUT}: dashboard on http://{} (public {})", config.web.listen, config.web.public_url);
-    axum::serve(listener, app).with_graceful_shutdown(wait_for_signal()).await.map_err(|e| e.to_string())?;
+
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
+    let app = router(AppState { db: pool.clone(), about: ABOUT, https: config.https() });
+    info!(
+        "{ABOUT}: dashboard on http://{} (public {}), agents on {} ({})",
+        config.web.listen, config.web.public_url, config.agents.listen, config.agents.address
+    );
+    let mut web_stopping = stopping.clone();
+    let web = axum::serve(web_listener, app).with_graceful_shutdown(async move {
+        let _ = web_stopping.changed().await;
+    });
+    let signal = async {
+        wait_for_signal().await;
+        let _ = stop.send(true);
+    };
+    let (web_result, ()) = tokio::join!(web, signal);
+    web_result.map_err(|e| e.to_string())?;
+    let _ = agents_task.await;
     pool.close().await;
     info!("stopped");
     Ok(())

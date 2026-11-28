@@ -240,6 +240,9 @@ impl Ca {
         if !fresh || !skey_path.exists() {
             let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
             let mut params = CertificateParams::new(vec![server_name.to_owned()])?;
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, server_name);
+            params.distinguished_name = dn;
             params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
             params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
             validity(&mut params, SERVER_CERT_LIFETIME);
@@ -324,6 +327,9 @@ mod tests {
         assert_eq!(renamed.fingerprint, ca.fingerprint, "same CA");
         assert_ne!(renamed.server_chain_pem, ca.server_chain_pem, "new server certificate for the new name");
         assert_eq!(dns_names_of(&renamed.server_chain_pem), ["other.test"]);
+        let der = rustls_pem(&renamed.server_chain_pem).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert_eq!(cert.subject().to_string(), "CN=other.test");
     }
 
     #[test]
