@@ -1,6 +1,6 @@
 # Integration: Virtual Clubroom's deploy script
 
-The contract the agent's `script` driver (story E2-S3a) is built against. Source: vclubroom-dev, 2026-11-28; script `deploy/deploy.sh` on Virtual Clubroom's branch `feat/E22-S02-release-images` (commit 58ea004), tested piped as the agent will run it.
+The contract the agent's `script` driver (story E2-S3a) is built against. Source: vclubroom-dev, 2026-11-28; script `deploy/deploy.sh` on Virtual Clubroom's branch `feat/E22-S02-release-images` (commits 58ea004 and d174d65), tested piped as the agent will run it.
 
 ## Commands
 | Call | Does |
@@ -8,9 +8,9 @@ The contract the agent's `script` driver (story E2-S3a) is built against. Source
 | `deploy.sh vX.Y.Z [--major] --by <login>` | deploy that version |
 | `deploy.sh rollback --by <login>` | put the previous version back (never blocked by the major rule) |
 | `deploy.sh status --json` | one line of JSON on stdout, nothing else |
-| `deploy.sh main` | build main on the server (not used by the agent) |
+| `deploy.sh main` | build main on the server (not used by the agent). Since commit d174d65, options without a command also mean this (`deploy.sh --by x` = `deploy.sh main --by x`) |
 
-Options may come in any order after the command. `--by` must match `^[a-z0-9][a-z0-9-]{0,38}$`, otherwise exit 2. Versions are validated against `^v\d+\.\d+\.\d+$` before anything runs (the agent's own rule, 1–4 digits per part, is stricter).
+Options may come in any order after the command. **Agent rule:** the command (`vX.Y.Z`, `rollback` or `status`) is always the first argument and is never omitted; the driver builds the argument list from a closed set of forms and has a test that no form starts with an option, because a missing command would build and deploy `main`. `--by` must match `^[a-z0-9][a-z0-9-]{0,38}$`, otherwise exit 2. Versions are validated against `^v\d+\.\d+\.\d+$` before anything runs (the agent's own rule, 1–4 digits per part, is stricter).
 
 ## Exit codes → job outcome
 | Code | Meaning | Halite outcome |
