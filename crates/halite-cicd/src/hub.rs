@@ -34,6 +34,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 use crate::agents::{self, AgentRow};
+use crate::audit::{self, Event, Outcome as AuditOutcome};
 use crate::ca::{Ca, sha256_hex};
 use crate::jobs;
 
@@ -291,6 +292,18 @@ impl Hub {
         };
         match agents::enrol(&self.pool, &self.ca, &token, csr.as_str(), &address.to_string()).await {
             Ok((name, issued)) => {
+                let actor = format!("agent:{name}");
+                let addr = address.to_string();
+                let version = agent_version.to_string();
+                let e = Event {
+                    actor: &actor,
+                    action: "agent.enrol",
+                    target: Some(&name),
+                    outcome: AuditOutcome::Ok,
+                    address: Some(&addr),
+                    detail: Some(&version),
+                };
+                audit::record(&self.pool, e).await;
                 let (Ok(certificate), Ok(ca), Ok(label)) =
                     (issued.pem.parse::<Pem>(), self.ca.cert_pem.parse::<Pem>(), name.parse())
                 else {
@@ -300,7 +313,20 @@ impl Hub {
                 let _ = send(wr, &ServerMessage::Enrolled { name: label, certificate, ca }).await;
                 End::Closed(format!("enrolled {name}"))
             }
-            Err(e) => End::Refused(e.to_string()),
+            Err(e) => {
+                let addr = address.to_string();
+                let detail = e.to_string();
+                let ev = Event {
+                    actor: "anonymous",
+                    action: "agent.enrol",
+                    target: None,
+                    outcome: AuditOutcome::Denied,
+                    address: Some(&addr),
+                    detail: Some(&detail),
+                };
+                audit::record(&self.pool, ev).await;
+                End::Refused(detail)
+            }
         }
     }
 
@@ -319,6 +345,17 @@ impl Hub {
         W: AsyncWrite + Unpin,
     {
         let Ok(Some(agent)) = agents::authenticate(&self.pool, &fingerprint).await else {
+            let addr = address.to_string();
+            let detail = format!("certificate {fingerprint} not accepted");
+            let e = Event {
+                actor: "anonymous",
+                action: "agent.connect",
+                target: None,
+                outcome: AuditOutcome::Denied,
+                address: Some(&addr),
+                detail: Some(&detail),
+            };
+            audit::record(&self.pool, e).await;
             return End::Refused(
                 "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
             );
@@ -441,6 +478,16 @@ impl Hub {
                 match agents::renew(&self.pool, &self.ca, agent, csr.as_str()).await {
                     Ok(issued) => {
                         info!("agent {} renewed its certificate", agent.name);
+                        let actor = format!("agent:{}", agent.name);
+                        let e = Event {
+                            actor: &actor,
+                            action: "agent.renew",
+                            target: Some(&agent.name),
+                            outcome: AuditOutcome::Ok,
+                            address: None,
+                            detail: None,
+                        };
+                        audit::record(&self.pool, e).await;
                         fingerprint.clone_from(&issued.fingerprint);
                         match issued.pem.parse::<Pem>() {
                             Ok(certificate) => Ok(Some(ServerMessage::Renewed { certificate })),
@@ -463,6 +510,27 @@ impl Hub {
             AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message } => {
                 info!("agent {}: job {job_id} ended: {outcome:?}", agent.name);
                 let result = jobs::JobResult { outcome, live, previous, duration_ms, message };
+                let actor = format!("agent:{}", agent.name);
+                let target = format!("job {job_id}");
+                let audit_outcome = match outcome {
+                    halite_cicd_proto::Outcome::Succeeded => AuditOutcome::Ok,
+                    halite_cicd_proto::Outcome::Rejected | halite_cicd_proto::Outcome::Busy => {
+                        AuditOutcome::Denied
+                    }
+                    halite_cicd_proto::Outcome::Failed | halite_cicd_proto::Outcome::Broken => {
+                        AuditOutcome::Failed
+                    }
+                };
+                let detail = format!("{outcome:?}").to_lowercase();
+                let e = Event {
+                    actor: &actor,
+                    action: "job.finish",
+                    target: Some(&target),
+                    outcome: audit_outcome,
+                    address: None,
+                    detail: Some(&detail),
+                };
+                audit::record(&self.pool, e).await;
                 if let Err(e) = jobs::finish(&self.pool, agent.id, job_id, &result).await {
                     warn!("agent {}: cannot record the result of job {job_id}: {e}", agent.name);
                 }

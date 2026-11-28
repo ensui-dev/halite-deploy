@@ -275,3 +275,33 @@ async fn https_dashboards_use_host_prefixed_secure_cookies() {
     let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("__Host-halite=hc1_") && cookie.contains("; Secure"), "{cookie}");
 }
+
+#[tokio::test]
+async fn sign_in_events_are_audited() {
+    let mut b = Browser::new().await;
+    let secret = set_up(&mut b, "mario-f").await;
+    b.post("/login", &[("login", "mario-f"), ("password", "not the password")]).await;
+    let home = sign_in(&mut b, "mario-f", &secret, 0).await;
+    assert_eq!(home.location.as_deref(), Some("/"));
+    let page = b.get("/").await;
+    let csrf = value_after(&page.body, r#"name="_csrf" value=""#);
+    b.post("/logout", &[("_csrf", &csrf)]).await;
+    let events: Vec<(String, String, String)> = halite_cicd::audit::recent(&b.pool, 20)
+        .await
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|e| (e.actor, e.action, e.outcome))
+        .collect();
+    let expect = |a: &str, o: &str| ("mario-f".to_owned(), a.to_owned(), o.to_owned());
+    assert_eq!(
+        events,
+        [
+            expect("account.setup", "ok"),
+            expect("signin.password", "denied"),
+            expect("signin.password", "ok"),
+            expect("signin.code", "ok"),
+            expect("signout", "ok"),
+        ]
+    );
+}

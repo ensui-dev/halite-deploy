@@ -26,6 +26,7 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::accounts::{self, AccountError, Origin, Session};
+use crate::audit::{self, Event, Outcome};
 use crate::web::{AppState, html_response, page};
 
 /// Lockouts for sign-in: one limiter for logins, one for client addresses.
@@ -142,6 +143,18 @@ fn form_page(title: &str, error: Option<&str>, body: &Markup) -> Markup {
     page(title, &content)
 }
 
+async fn audit(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    outcome: Outcome,
+    origin: &Origin,
+    detail: Option<&str>,
+) {
+    let e = Event { actor, action, target: None, outcome, address: origin.address.as_deref(), detail };
+    audit::record(&state.db, e).await;
+}
+
 fn minutes(d: std::time::Duration) -> u64 {
     d.as_secs().div_ceil(60).max(1)
 }
@@ -201,14 +214,19 @@ async fn login_submit(
 ) -> Response {
     let login: String = form.login.trim().to_lowercase().chars().take(64).collect();
     if let Some(wait) = locked(&state.limits, &login, origin.address.as_deref()) {
+        audit(&state, &login, "signin.password", Outcome::Denied, &origin, Some("locked out")).await;
         let msg = format!("Too many attempts; try again in {} minute(s).", minutes(wait));
         return html_response(StatusCode::TOO_MANY_REQUESTS, login_form(Some(&msg), &login));
     }
     let _slot = state.hash_slots.acquire().await;
     match accounts::sign_in_password(&state.db, &login, form.password, &origin).await {
-        Ok(pending) => ([(header::SET_COOKIE, set_cookie(&state, &pending))], Redirect::to("/login/code"))
-            .into_response(),
+        Ok(pending) => {
+            audit(&state, &login, "signin.password", Outcome::Ok, &origin, None).await;
+            ([(header::SET_COOKIE, set_cookie(&state, &pending))], Redirect::to("/login/code"))
+                .into_response()
+        }
         Err(AccountError::SignIn) => {
+            audit(&state, &login, "signin.password", Outcome::Denied, &origin, None).await;
             failed(&state.limits, &login, origin.address.as_deref());
             html_response(
                 StatusCode::UNAUTHORIZED,
@@ -217,6 +235,7 @@ async fn login_submit(
         }
         Err(e) => {
             tracing::error!("sign-in failed: {e}");
+            audit(&state, &login, "signin.password", Outcome::Failed, &origin, Some(&e.to_string())).await;
             html_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 login_form(Some("Something went wrong; try again."), &login),
@@ -268,13 +287,16 @@ async fn code_submit(
     };
     let login = session.user.login.clone();
     if let Some(wait) = locked(&state.limits, &login, origin.address.as_deref()) {
+        audit(&state, &login, "signin.code", Outcome::Denied, &origin, Some("locked out")).await;
         let msg = format!("Too many attempts; try again in {} minute(s).", minutes(wait));
         return html_response(StatusCode::TOO_MANY_REQUESTS, code_form(Some(&msg)));
     }
     if let Ok(full) = accounts::sign_in_code(&state.db, &pending, &form.code, &origin).await {
+        audit(&state, &login, "signin.code", Outcome::Ok, &origin, None).await;
         state.limits.lock().unwrap_or_else(PoisonError::into_inner).logins.success(&login);
         ([(header::SET_COOKIE, set_cookie(&state, &full))], Redirect::to("/")).into_response()
     } else {
+        audit(&state, &login, "signin.code", Outcome::Denied, &origin, None).await;
         failed(&state.limits, &login, origin.address.as_deref());
         html_response(StatusCode::UNAUTHORIZED, code_form(Some("Wrong login, password or code.")))
     }
@@ -288,9 +310,23 @@ struct CsrfForm {
     csrf: String,
 }
 
-async fn logout(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<CsrfForm>) -> Response {
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Form(form): Form<CsrfForm>,
+) -> Response {
     if let Some((value, session)) = current(&state, &headers).await {
         if !csrf_ok(&session, &form.csrf) {
+            audit(
+                &state,
+                &session.user.login,
+                "signout",
+                Outcome::Denied,
+                &origin,
+                Some("CSRF token mismatch"),
+            )
+            .await;
             return (
                 StatusCode::FORBIDDEN,
                 "Forbidden: the form's security token didn't match; reload the page.",
@@ -298,6 +334,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap, Form(form): F
                 .into_response();
         }
         let _ = accounts::sign_out(&state.db, &value).await;
+        audit(&state, &session.user.login, "signout", Outcome::Ok, &origin, None).await;
     }
     ([(header::SET_COOKIE, clear_cookie(&state))], Redirect::to("/login")).into_response()
 }
@@ -358,6 +395,7 @@ async fn setup_page(State(state): State<AppState>, Path(link): Path<String>) -> 
 async fn setup_submit(
     State(state): State<AppState>,
     Path(link): Path<String>,
+    Client(origin): Client,
     Form(form): Form<SetupForm>,
 ) -> Response {
     let user = match accounts::setup_user(&state.db, &link).await {
@@ -377,14 +415,17 @@ async fn setup_submit(
     }
     let _slot = state.hash_slots.acquire().await;
     match accounts::complete_setup(&state.db, &link, form.password, &form.secret, &form.code).await {
-        Ok(_) => html_response(
-            StatusCode::OK,
-            form_page(
-                "Account ready",
-                None,
-                &html! { p { "Your account is set up. " a href="/login" { "Sign in" } "." } },
-            ),
-        ),
+        Ok(_) => {
+            audit(&state, &user.login, "account.setup", Outcome::Ok, &origin, None).await;
+            html_response(
+                StatusCode::OK,
+                form_page(
+                    "Account ready",
+                    None,
+                    &html! { p { "Your account is set up. " a href="/login" { "Sign in" } "." } },
+                ),
+            )
+        }
         Err(e @ (AccountError::Password(_) | AccountError::BadCode)) => html_response(
             StatusCode::BAD_REQUEST,
             setup_form(&user.login, &link, &form.secret, Some(&e.to_string())),

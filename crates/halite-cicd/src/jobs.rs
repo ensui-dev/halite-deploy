@@ -11,6 +11,7 @@ use halite_cicd_proto::{
 };
 use sqlx::SqlitePool;
 
+use crate::audit::{self, Event, Outcome as AuditOutcome};
 use crate::ca::unix_now;
 use crate::hub::Hub;
 
@@ -123,6 +124,39 @@ const fn outcome_state(outcome: Outcome) -> &'static str {
 /// [`StartError`] if the agent is offline, doesn't manage the project, the project is
 /// busy, or the connection dropped meanwhile.
 pub async fn start(
+    pool: &SqlitePool,
+    hub: &Hub,
+    agent_id: i64,
+    project: &ProjectName,
+    action: &Action,
+    by: &Login,
+) -> Result<JobId, StartError> {
+    let what = match action {
+        Action::Deploy { version, major } => {
+            format!("deploy {version}{}", if *major { " (major confirmed)" } else { "" })
+        }
+        Action::Rollback => "rollback".to_owned(),
+    };
+    let result = start_inner(pool, hub, agent_id, project, action, by).await;
+    let (outcome, target, detail) = match &result {
+        Ok(id) => {
+            (AuditOutcome::Ok, format!("job {id}"), format!("{what} of {project} on agent #{agent_id}"))
+        }
+        Err(e) => (AuditOutcome::Denied, format!("{project} on agent #{agent_id}"), format!("{what}: {e}")),
+    };
+    let e = Event {
+        actor: by.as_str(),
+        action: "job.start",
+        target: Some(&target),
+        outcome,
+        address: None,
+        detail: Some(&detail),
+    };
+    audit::record(pool, e).await;
+    result
+}
+
+async fn start_inner(
     pool: &SqlitePool,
     hub: &Hub,
     agent_id: i64,
