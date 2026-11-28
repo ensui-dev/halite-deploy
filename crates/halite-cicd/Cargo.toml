@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 halite-core.workspace = true
 halite-cicd-proto.workspace = true
+halite-auth.workspace = true
 axum.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true

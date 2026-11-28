@@ -632,6 +632,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "halite-agent",
+ "halite-auth",
  "halite-cicd-proto",
  "halite-core",
  "http-body-util",

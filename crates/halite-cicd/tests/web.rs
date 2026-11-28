@@ -12,7 +12,8 @@ use tower::ServiceExt;
 async fn make_app(https: bool) -> (axum::Router, tempfile::TempDir, sqlx::SqlitePool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::open(&dir.path().join("data")).await.unwrap();
-    let app = router(AppState { db: pool.clone(), about: About::new("halite-cicd", "0.1.0"), https });
+    let url = if https { "https://halite.test" } else { "http://localhost:8080" };
+    let app = router(AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), url, None));
     (app, dir, pool)
 }
 
@@ -64,14 +65,17 @@ async fn every_response_carries_the_security_headers() {
 #[tokio::test]
 async fn pages_are_html_that_isnt_stored_and_link_the_hashed_stylesheet() {
     let (app, _dir, _pool) = make_app(false).await;
-    let resp = get(&app, "/").await;
+    let home = get(&app, "/").await;
+    assert_eq!(home.status(), StatusCode::SEE_OTHER, "signed out: sent to sign in");
+    assert_eq!(home.headers()[header::LOCATION], "/login");
+    let resp = get(&app, "/login").await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(resp.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
     assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
     let body = text(resp).await;
     assert!(body.starts_with("<!DOCTYPE html>"));
     assert!(body.contains(&format!(r#"<link rel="stylesheet" href="{}">"#, STYLESHEET.path)));
-    assert!(body.contains("halite-cicd 0.1.0"));
+    assert!(body.contains("Sign in"));
 
     let css = get(&app, &STYLESHEET.path).await;
     assert_eq!(css.status(), StatusCode::OK);

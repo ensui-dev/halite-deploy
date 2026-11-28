@@ -1,5 +1,6 @@
 //! halite-cicd: the Halite CI/CD control plane: web dashboard, agent hub, jobs.
 
+pub mod accounts;
 pub mod agents;
 pub mod assets;
 pub mod ca;
@@ -7,6 +8,7 @@ pub mod config;
 pub mod db;
 pub mod hub;
 pub mod jobs;
+pub mod signin;
 pub mod web;
 
 pub use config::Config;

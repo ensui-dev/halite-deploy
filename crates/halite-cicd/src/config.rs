@@ -53,6 +53,10 @@ pub struct WebConfig {
     /// The dashboard's public address (e.g. `https://halite.example.net`), used for links,
     /// the Origin check and whether to send HSTS.
     pub public_url: String,
+    /// Header with the client's real address, set by a trusted proxy in front (e.g.
+    /// `CF-Connecting-IP` behind Cloudflare). Unset: the connection's address is used.
+    #[serde(default)]
+    pub client_ip_header: Option<String>,
 }
 
 /// The configuration couldn't be loaded.
@@ -126,6 +130,11 @@ impl Config {
         }
         if url.ends_with('/') {
             problems.push(format!("web.public_url {url:?} must not end with /"));
+        }
+        if let Some(h) = &self.web.client_ip_header
+            && (h.is_empty() || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            problems.push(format!("web.client_ip_header {h:?} must be a header name like CF-Connecting-IP"));
         }
         let address = &self.agents.address;
         let valid_address = address.rsplit_once(':').is_some_and(|(host, port)| {
