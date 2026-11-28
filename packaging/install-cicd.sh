@@ -37,7 +37,7 @@ done
 [ -x "$binary" ] || die "no executable halite-cicd binary at $binary"
 version=$("$binary" --version) || die "$binary doesn't run on this machine (wrong architecture?)"
 # Reading version lists from registries over HTTPS needs the system's CA certificates.
-if ! ls /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt >/dev/null 2>&1; then
+if [ ! -e /etc/ssl/certs/ca-certificates.crt ] && [ ! -e /etc/pki/tls/certs/ca-bundle.crt ]; then
     printf 'install-cicd.sh: warning: no system CA certificates found; install the ca-certificates package or versions from registries cannot be read\n' >&2
 fi
 
