@@ -388,8 +388,10 @@ async fn failures_from_one_address_do_not_lock_the_owner_out_elsewhere() {
             app.oneshot(req).await.unwrap().status()
         }
     };
-    for _ in 0..5 {
-        attempt("203.0.113.66", "wrong").await;
+    for n in 1..=5 {
+        // Each must be a counted failure (401); anything else (a 500 under load) wouldn't
+        // count, and the lockout below would then look broken.
+        assert_eq!(attempt("203.0.113.66", "wrong").await, StatusCode::UNAUTHORIZED, "attempt {n}");
     }
     assert_eq!(
         attempt("203.0.113.66", "wrong").await,
