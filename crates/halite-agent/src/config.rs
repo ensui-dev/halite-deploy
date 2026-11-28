@@ -252,12 +252,22 @@ fn script_problems(script: &Path) -> Vec<String> {
     if mode & 0o022 != 0 {
         problems.push(format!("script {shown} can be modified by group or others (mode {:o})", mode & 0o777));
     }
-    if let Some(dir) = script.parent()
-        && let Ok(d) = std::fs::metadata(dir)
-    {
+    // Whoever can write to a directory on the way can swap the script: every directory
+    // above it must belong to root or the script's owner, and not be writable by everyone
+    // (unless sticky, like /tmp, where only owners can rename).
+    let owner = std::os::unix::fs::MetadataExt::uid(&meta);
+    for dir in script.ancestors().skip(1) {
+        let Ok(d) = std::fs::metadata(dir) else { continue };
         let dmode = d.permissions().mode();
         if dmode & 0o002 != 0 && dmode & 0o1000 == 0 {
             problems.push(format!("script directory {} is writable by others", dir.display()));
+        }
+        let duid = std::os::unix::fs::MetadataExt::uid(&d);
+        if duid != 0 && duid != owner {
+            problems.push(format!(
+                "script directory {} belongs to another user (uid {duid}), who could replace the script",
+                dir.display()
+            ));
         }
     }
     problems
@@ -360,6 +370,26 @@ mod tests {
         let s = script(dir.path(), 0o644);
         let text = with_project(&format!("name = \"p\"\ndriver = \"script\"\nscript = \"{}\"", s.display()));
         assert!(Config::parse(&text).unwrap().validate().join("\n").contains("is not executable"));
+    }
+
+    #[test]
+    fn a_writable_directory_above_the_script_is_reported() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open");
+        let inner = open.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let s = script(&inner, 0o755);
+        let text = with_project(&format!("name = \"p\"\ndriver = \"script\"\nscript = \"{}\"", s.display()));
+        assert!(Config::parse(&text).unwrap().validate().is_empty(), "fine while private");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let problems = Config::parse(&text).unwrap().validate().join("\n");
+        assert!(
+            problems.contains(&format!("script directory {} is writable by others", open.display())),
+            "{problems}"
+        );
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(Config::parse(&text).unwrap().validate().is_empty(), "sticky like /tmp is fine");
     }
 
     #[test]
