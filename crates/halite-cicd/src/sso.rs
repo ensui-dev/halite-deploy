@@ -80,12 +80,15 @@ pub fn best_role(roles: &[String]) -> Option<Role> {
 }
 
 /// A local path to return to: starts with one `/`, nothing that could leave the site.
+/// Control characters are refused too: browsers drop tabs and newlines from URLs, so
+/// `/\t/evil.example` would become `//evil.example`.
 fn safe_next(next: Option<&str>) -> String {
     match next {
         Some(n)
             if n.starts_with('/')
                 && !n.starts_with("//")
-                && !n.contains(['\\', '\r', '\n'])
+                && !n.contains('\\')
+                && !n.chars().any(char::is_control)
                 && n.len() <= 512 =>
         {
             n.to_owned()
@@ -341,7 +344,15 @@ mod tests {
         assert_eq!(r(&["deployer"]), Some(Role::Deployer));
         assert_eq!(r(&["user", "owner"]), None, "unknown roles give no access");
         assert_eq!(safe_next(Some("/projects/vclubroom")), "/projects/vclubroom");
-        for bad in ["//evil.example", "https://evil.example", "/\\evil", "x"] {
+        for bad in [
+            "//evil.example",
+            "https://evil.example",
+            "/\\evil",
+            "x",
+            "/\t/evil.example",
+            "/\n/evil.example",
+            "/\u{7f}x",
+        ] {
             assert_eq!(safe_next(Some(bad)), "/", "{bad}");
         }
     }
