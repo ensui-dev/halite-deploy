@@ -78,6 +78,7 @@ async fn account_body(
             p class=(if tone == Tone::Good { "notice" } else { "error" }) role=(if tone == Tone::Good { "status" } else { "alert" }) { (text) }
         }
         p { "Signed in as " strong { (session.user.login) } " (" (session.user.role) ")." }
+        @if session.user.ready {
         (ui::card("Change your password", &html! {
             form method="post" action="/account/password" {
                 input type="hidden" name="_csrf" value=(session.csrf);
@@ -97,6 +98,14 @@ async fn account_body(
             p { "Moving to a new phone or app? Pair the new one; the old one stops working." }
             p { a href="/account/totp" { "Pair a new authenticator" } }
         }))
+        } @else {
+            (ui::card("Signs in with Halite ID", &html! {
+                p { "This account signs in through Halite ID, which also holds its password, authenticator and passkeys." }
+                @if let Some(sso) = &state.sso {
+                    p { a href=(format!("{}/account", sso.client.config().issuer)) { "Manage them in Halite ID" } }
+                }
+            }))
+        }
         (ui::card("Where you're signed in", &html! {
             (ui::table(&["Signed in", "Last active", "From", "Browser", ""], &sessions.iter().map(|s| vec![
                 ui::ago(Some(s.created_at), now),

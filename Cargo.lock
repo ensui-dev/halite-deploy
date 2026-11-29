@@ -637,7 +637,7 @@ dependencies = [
 [[package]]
 name = "halite-auth"
 version = "0.1.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.2.0#abd47b52fff67f2067c9628d38aaee82cdcf9f7f"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.3.0#119294db78a352f4e1e89252b390b8e1e9a5f8e7"
 dependencies = [
  "argon2",
  "ring",
@@ -652,6 +652,7 @@ dependencies = [
  "halite-auth",
  "halite-cicd-proto",
  "halite-core",
+ "halite-oidc",
  "halite-ui",
  "http-body-util",
  "hyper-rustls",
@@ -689,15 +690,33 @@ dependencies = [
 [[package]]
 name = "halite-core"
 version = "0.1.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.2.0#abd47b52fff67f2067c9628d38aaee82cdcf9f7f"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.3.0#119294db78a352f4e1e89252b390b8e1e9a5f8e7"
 dependencies = [
  "serde",
 ]
 
 [[package]]
+name = "halite-oidc"
+version = "0.1.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.3.0#119294db78a352f4e1e89252b390b8e1e9a5f8e7"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "halite-ui"
 version = "0.1.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.2.0#abd47b52fff67f2067c9628d38aaee82cdcf9f7f"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.3.0#119294db78a352f4e1e89252b390b8e1e9a5f8e7"
 dependencies = [
  "axum",
  "maud",

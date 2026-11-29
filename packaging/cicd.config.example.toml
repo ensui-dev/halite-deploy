@@ -21,3 +21,14 @@ client_ip_header = "CF-Connecting-IP"
 listen = "[::]:7443"
 # The address agents connect to; its host name goes into the listener's certificate.
 address = "halite.example.net:7443"
+
+# Signing in through Halite ID (optional). Register this dashboard at Halite ID first:
+#   halite-id client add halite-cicd --name "Halite CI/CD" --redirect <web.public_url>/auth/callback --first-party
+# then give it roles (admin, deployer, viewer) granted by Halite ID groups:
+#   halite-id app role set halite-cicd deployer --group cicd-deployers
+# Put the printed client secret in the file below (owned by the service's user, mode 0600).
+# With this on, only `local_admin` still signs in with its own password and authenticator.
+#[halite_id]
+#issuer = "https://halite-id.example.net"
+#client_secret_file = "/etc/halite-cicd/halite-id-secret"
+#local_admin = "admin"
