@@ -89,6 +89,7 @@ mod tests {
                 id: 1,
                 login: "mario-f".into(),
                 role: "admin".into(),
+                owner: false,
                 ready: true,
                 disabled_at: None,
             },

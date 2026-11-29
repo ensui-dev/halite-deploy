@@ -83,6 +83,8 @@ enum UserAction {
     Reset(String),
     List,
     Disable(String),
+    Role(String, Role),
+    Owner(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +146,12 @@ fn parse(args: &[String]) -> Command {
                 }
                 ("disable", [login, rest @ ..]) if login_ok(login) => {
                     (Some(UserAction::Disable(login.clone())), rest)
+                }
+                ("role", [login, role, rest @ ..]) if login_ok(login) => {
+                    (role.parse().ok().map(|r| UserAction::Role(login.clone(), r)), rest)
+                }
+                ("owner", [login, rest @ ..]) if login_ok(login) => {
+                    (Some(UserAction::Owner(login.clone())), rest)
                 }
                 _ => (None, rest),
             };
@@ -338,6 +346,7 @@ fn usage() -> String {
          {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
+         {0} user role <login> admin|deployer|viewer [--config PATH]\n       {0} user owner <login> [--config PATH]\n       \
          {0} audit [--limit N] [--config PATH]\n       \
          {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
          {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n       \
@@ -602,13 +611,34 @@ async fn user_command(config: &Config, action: UserAction) -> Result<(), String>
                 } else {
                     "setup pending"
                 };
-                println!("{}: {}, {state}", u.login, u.role);
+                let owner = if u.owner { " (owner)" } else { "" };
+                println!("{}: {}{owner}, {state}", u.login, u.role);
             }
         }
         UserAction::Disable(login) => {
             accounts::disable(&pool, &login).await.map_err(|e| e.to_string())?;
             audit_cli(&pool, "user.disable", &login, None).await;
             println!("{login} disabled and signed out everywhere (re-enable with `user reset`).");
+        }
+        // The server's command line can do what the owner does, including recovering
+        // ownership if the owner's account is lost.
+        UserAction::Role(login, role) => {
+            let target = accounts::find(&pool, &login).await.map_err(|e| e.to_string())?;
+            if role != Role::Admin
+                && target.role() == Role::Admin
+                && target.disabled_at.is_none()
+                && accounts::active_admins(&pool).await.map_err(|e| e.to_string())? <= 1
+            {
+                return Err(format!("{login} is the last admin"));
+            }
+            accounts::set_role(&pool, &login, role).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "user.role", &login, Some(role.as_str())).await;
+            println!("{login} is now {}.", role.as_str());
+        }
+        UserAction::Owner(login) => {
+            accounts::transfer_ownership(&pool, &login).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "user.owner", &login, None).await;
+            println!("{login} is now the owner: they make, change, reset and disable admins.");
         }
     }
     pool.close().await;

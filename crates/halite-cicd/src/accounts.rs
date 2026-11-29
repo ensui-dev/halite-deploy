@@ -75,6 +75,9 @@ pub struct UserRow {
     pub login: String,
     /// admin, deployer or viewer.
     pub role: String,
+    /// Whether this admin is the owner: the one who makes, demotes, disables and resets
+    /// admins.
+    pub owner: bool,
     /// Whether setup was completed.
     pub ready: bool,
     /// When they were disabled, if so.
@@ -109,6 +112,12 @@ pub enum AccountError {
     /// No such user.
     #[error("no user named {0}")]
     NotFound(String),
+    /// The owner can't be demoted or disabled until someone else is the owner.
+    #[error("{0} is the owner: make another admin the owner first")]
+    Owner(String),
+    /// Only an enabled admin can become the owner.
+    #[error("only an enabled admin can become the owner, and {0} isn't one")]
+    NotAdmin(String),
     /// The setup link doesn't work (unknown, used, expired, or the user is disabled).
     #[error("this setup link doesn't work any more; ask an admin for a new one")]
     BadSetup,
@@ -138,7 +147,7 @@ fn secs(d: Duration) -> i64 {
 macro_rules! select_users {
     ($rest:literal) => {
         concat!(
-            "SELECT id, login, role, (password_hash IS NOT NULL AND totp_secret IS NOT NULL) AS ready, disabled_at FROM users ",
+            "SELECT id, login, role, is_owner AS owner, (password_hash IS NOT NULL AND totp_secret IS NOT NULL) AS ready, disabled_at FROM users ",
             $rest
         )
     };
@@ -149,12 +158,17 @@ macro_rules! select_users {
 /// # Errors
 /// [`AccountError::Exists`].
 pub async fn add(pool: &SqlitePool, login: &str, role: Role) -> Result<String, AccountError> {
-    let inserted = sqlx::query("INSERT INTO users (login, role, created_at) VALUES (?, ?, ?)")
-        .bind(login)
-        .bind(role.as_str())
-        .bind(now())
-        .execute(pool)
-        .await;
+    // The first admin becomes the owner.
+    let inserted = sqlx::query(
+        "INSERT INTO users (login, role, created_at, is_owner) \
+         VALUES (?, ?, ?, ? = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE is_owner = 1))",
+    )
+    .bind(login)
+    .bind(role.as_str())
+    .bind(now())
+    .bind(role.as_str())
+    .execute(pool)
+    .await;
     match inserted {
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             return Err(AccountError::Exists(login.to_owned()));
@@ -205,6 +219,9 @@ async fn setup_link(pool: &SqlitePool, login: &str) -> Result<String, AccountErr
 /// [`AccountError::NotFound`].
 pub async fn disable(pool: &SqlitePool, login: &str) -> Result<(), AccountError> {
     let user = find(pool, login).await?;
+    if user.owner {
+        return Err(AccountError::Owner(login.to_owned()));
+    }
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?")
         .bind(now())
@@ -519,13 +536,13 @@ pub async fn sign_in_sso(
             }
         }
     };
-    if login != local_admin {
-        sqlx::query("UPDATE users SET role = ? WHERE id = ?")
-            .bind(role.as_str())
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    // Halite ID never changes the local admin's or the owner's role.
+    sqlx::query("UPDATE users SET role = ? WHERE id = ? AND login != ? AND is_owner = 0")
+        .bind(role.as_str())
+        .bind(id)
+        .bind(local_admin)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok((new_session(pool, id, "full", origin).await?, login, how))
 }
@@ -585,6 +602,9 @@ pub async fn sign_out(pool: &SqlitePool, secret: &str) -> Result<(), sqlx::Error
 /// # Errors
 /// [`AccountError::NotFound`].
 pub async fn set_role(pool: &SqlitePool, login: &str, role: Role) -> Result<(), AccountError> {
+    if role != Role::Admin && find(pool, login).await?.owner {
+        return Err(AccountError::Owner(login.to_owned()));
+    }
     let r = sqlx::query("UPDATE users SET role = ? WHERE login = ?")
         .bind(role.as_str())
         .bind(login)
@@ -593,6 +613,22 @@ pub async fn set_role(pool: &SqlitePool, login: &str, role: Role) -> Result<(), 
     if r.rows_affected() == 0 {
         return Err(AccountError::NotFound(login.to_owned()));
     }
+    Ok(())
+}
+
+/// Makes an enabled admin the owner (the previous owner stays an admin).
+///
+/// # Errors
+/// [`AccountError::NotFound`] or [`AccountError::NotAdmin`].
+pub async fn transfer_ownership(pool: &SqlitePool, login: &str) -> Result<(), AccountError> {
+    let user = find(pool, login).await?;
+    if user.role() != Role::Admin || user.disabled_at.is_some() {
+        return Err(AccountError::NotAdmin(login.to_owned()));
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET is_owner = 0 WHERE is_owner = 1").execute(&mut *tx).await?;
+    sqlx::query("UPDATE users SET is_owner = 1 WHERE id = ?").bind(user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -823,6 +859,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn halite_id_never_changes_the_owners_role() {
+        let (_d, pool) = pool().await;
+        add(&pool, "boss", Role::Admin).await.unwrap();
+        assert!(find(&pool, "boss").await.unwrap().owner, "the first admin is the owner");
+        // Not the configured local admin, but the owner: Halite ID's viewer role doesn't apply.
+        sign_in_sso(&pool, "sub-boss", Some("boss"), Role::Viewer, "someone-else", &Origin::default())
+            .await
+            .unwrap();
+        assert_eq!(find(&pool, "boss").await.unwrap().role, "admin");
+    }
+
+    #[tokio::test]
     async fn halite_id_sign_ins_find_link_or_create_accounts() {
         let (_d, pool) = pool().await;
         let o = Origin::default();
@@ -982,7 +1030,8 @@ mod tests {
     #[tokio::test]
     async fn disabling_or_resetting_ends_sessions_and_idle_sessions_expire() {
         let (_d, pool) = pool().await;
-        let secret = ready_user(&pool, "mario-f", Role::Admin).await;
+        // A deployer: the first admin would be the owner, who can't be disabled.
+        let secret = ready_user(&pool, "mario-f", Role::Deployer).await;
         let o = Origin::default();
         let sign_in = || async {
             let p = sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &o).await.unwrap();
