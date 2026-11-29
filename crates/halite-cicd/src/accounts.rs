@@ -425,6 +425,123 @@ pub async fn sign_in_code(
     Ok(new_session(pool, user_id, "full", origin).await?)
 }
 
+/// Why a verified Halite ID sign-in can't become a session here.
+#[derive(Debug, thiserror::Error)]
+pub enum SsoRefusal {
+    /// The account is disabled in Halite CI/CD.
+    #[error("this account is disabled in Halite CI/CD")]
+    Disabled,
+    /// Halite ID didn't send a usable login (the `profile` scope's `preferred_username`).
+    #[error("Halite ID didn't send a usable login name")]
+    NoLogin,
+    /// The login belongs to an account already tied to another Halite ID identity.
+    #[error("the account {0} is tied to a different Halite ID identity")]
+    Conflict(String),
+    /// A database error.
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+}
+
+/// How a Halite ID sign-in found its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoAccount {
+    /// Already tied to this Halite ID identity.
+    Known,
+    /// An existing account with the same login, now tied to this identity.
+    Linked,
+    /// A new account, created by this sign-in.
+    Created,
+}
+
+/// CI/CD's login rule (a-z 0-9 -, 1–39 characters).
+fn usable_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Signs in someone Halite ID verified: finds their account by Halite ID subject, or
+/// links the account with their login the first time (it's then bound to the subject,
+/// so another identity can't take it), or creates one. Their role follows Halite ID,
+/// except for the configured local admin, whose role Halite ID never changes. Returns
+/// a full session token, the account's login, and how the account was found.
+///
+/// # Errors
+/// [`SsoRefusal`] for a disabled account, a missing login, or a login tied to another
+/// identity.
+pub async fn sign_in_sso(
+    pool: &SqlitePool,
+    subject: &str,
+    login: Option<&str>,
+    role: Role,
+    local_admin: &str,
+    origin: &Origin,
+) -> Result<(String, String, SsoAccount), SsoRefusal> {
+    let mut tx = pool.begin().await?;
+    let by_subject: Option<(i64, String, Option<i64>)> =
+        sqlx::query_as("SELECT id, login, disabled_at FROM users WHERE oidc_subject = ?")
+            .bind(subject)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (id, login, how) = if let Some((id, login, disabled)) = by_subject {
+        if disabled.is_some() {
+            return Err(SsoRefusal::Disabled);
+        }
+        (id, login, SsoAccount::Known)
+    } else {
+        let login = login.map(str::to_lowercase).filter(|l| usable_login(l)).ok_or(SsoRefusal::NoLogin)?;
+        let by_login: Option<(i64, Option<String>, Option<i64>)> =
+            sqlx::query_as("SELECT id, oidc_subject, disabled_at FROM users WHERE login = ?")
+                .bind(&login)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match by_login {
+            Some((_, Some(_), _)) => return Err(SsoRefusal::Conflict(login)),
+            Some((_, None, Some(_))) => return Err(SsoRefusal::Disabled),
+            Some((id, None, None)) => {
+                sqlx::query("UPDATE users SET oidc_subject = ? WHERE id = ?")
+                    .bind(subject)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                (id, login, SsoAccount::Linked)
+            }
+            None => {
+                let done = sqlx::query(
+                    "INSERT INTO users (login, role, created_at, oidc_subject) VALUES (?, ?, ?, ?)",
+                )
+                .bind(&login)
+                .bind(role.as_str())
+                .bind(now())
+                .bind(subject)
+                .execute(&mut *tx)
+                .await?;
+                (done.last_insert_rowid(), login, SsoAccount::Created)
+            }
+        }
+    };
+    if login != local_admin {
+        sqlx::query("UPDATE users SET role = ? WHERE id = ?")
+            .bind(role.as_str())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok((new_session(pool, id, "full", origin).await?, login, how))
+}
+
+/// Whether an account signs in through Halite ID (it's tied to a Halite ID identity).
+///
+/// # Errors
+/// The database error.
+pub async fn uses_halite_id(pool: &SqlitePool, user_id: i64) -> Result<bool, sqlx::Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as("SELECT oidc_subject FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some_and(|(s,)| s.is_some()))
+}
+
 /// The session for a cookie value, if it's valid (not expired, idle or of a disabled
 /// user). Refreshes its last use at most once a minute.
 ///
@@ -703,6 +820,50 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
+    }
+
+    #[tokio::test]
+    async fn halite_id_sign_ins_find_link_or_create_accounts() {
+        let (_d, pool) = pool().await;
+        let o = Origin::default();
+        // A new person: an account is created with Halite ID's role.
+        let (token, login, how) =
+            sign_in_sso(&pool, "7", Some("Mario-F"), Role::Deployer, "ensui", &o).await.unwrap();
+        assert_eq!((login.as_str(), how), ("mario-f", SsoAccount::Created));
+        let s = session(&pool, &token).await.unwrap().unwrap();
+        assert_eq!((s.stage.as_str(), s.user.role.as_str()), ("full", "deployer"));
+        assert!(uses_halite_id(&pool, s.user.id).await.unwrap());
+        // Next time by subject, even if the login changed at Halite ID; the role follows.
+        let (_, login, how) =
+            sign_in_sso(&pool, "7", Some("renamed"), Role::Viewer, "ensui", &o).await.unwrap();
+        assert_eq!((login.as_str(), how), ("mario-f", SsoAccount::Known));
+        assert_eq!(find(&pool, "mario-f").await.unwrap().role, "viewer");
+
+        // The local admin links by login, keeps its role and its own sign-in.
+        add(&pool, "ensui", Role::Admin).await.unwrap();
+        let (_, _, how) = sign_in_sso(&pool, "1", Some("ensui"), Role::Viewer, "ensui", &o).await.unwrap();
+        assert_eq!(how, SsoAccount::Linked);
+        assert_eq!(
+            find(&pool, "ensui").await.unwrap().role,
+            "admin",
+            "Halite ID never changes the local admin's role"
+        );
+        // Another identity can't take a linked login.
+        let other = sign_in_sso(&pool, "99", Some("ensui"), Role::Admin, "ensui", &o).await;
+        assert!(matches!(other, Err(SsoRefusal::Conflict(_))));
+        assert!(matches!(
+            sign_in_sso(&pool, "100", None, Role::Viewer, "ensui", &o).await,
+            Err(SsoRefusal::NoLogin)
+        ));
+        assert!(matches!(
+            sign_in_sso(&pool, "101", Some("bad login!"), Role::Viewer, "ensui", &o).await,
+            Err(SsoRefusal::NoLogin)
+        ));
+        disable(&pool, "mario-f").await.unwrap();
+        assert!(matches!(
+            sign_in_sso(&pool, "7", Some("mario-f"), Role::Viewer, "ensui", &o).await,
+            Err(SsoRefusal::Disabled)
+        ));
     }
 
     fn code_for(secret_b32: &str, offset_steps: i64) -> String {

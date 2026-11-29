@@ -13,6 +13,7 @@ halite-core.workspace = true
 halite-cicd-proto.workspace = true
 halite-auth.workspace = true
 halite-ui.workspace = true
+halite-oidc.workspace = true
 axum.workspace = true
 http-body-util.workspace = true
 hyper-rustls.workspace = true

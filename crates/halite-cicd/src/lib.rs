@@ -19,6 +19,7 @@ pub mod registry;
 pub mod secrets;
 pub mod servers;
 pub mod signin;
+pub mod sso;
 pub mod stream;
 pub mod ui;
 pub mod versions;

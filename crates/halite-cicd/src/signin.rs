@@ -56,7 +56,7 @@ pub const fn cookie_name(https: bool) -> &'static str {
     if https { "__Host-halite" } else { "halite" }
 }
 
-fn set_cookie(state: &AppState, value: &str) -> String {
+pub(crate) fn set_cookie(state: &AppState, value: &str) -> String {
     let secure = if state.https { "; Secure" } else { "" };
     format!("{}={value}; Path=/; HttpOnly; SameSite=Strict{secure}", cookie_name(state.https))
 }
@@ -165,17 +165,29 @@ struct LoginForm {
     password: String,
 }
 
-fn login_form(error: Option<&str>, login: &str) -> Markup {
+fn login_form(error: Option<&str>, login: &str, sso: bool) -> Markup {
+    let local = html! {
+        form method="post" action="/login" {
+            label for="login" { "Login" }
+            input #login name="login" autocomplete="username" required value=(login) autofocus[!sso];
+            label for="password" { "Password" }
+            input #password name="password" type="password" autocomplete="current-password" required;
+            button type="submit" { "Continue" }
+        }
+    };
     form_page(
         "Sign in",
         error,
         &html! {
-            form method="post" action="/login" {
-                label for="login" { "Login" }
-                input #login name="login" autocomplete="username" required value=(login) autofocus;
-                label for="password" { "Password" }
-                input #password name="password" type="password" autocomplete="current-password" required;
-                button type="submit" { "Continue" }
+            @if sso {
+                p { a.button href="/auth/start" { "Sign in with Halite ID" } }
+                details open[!login.is_empty()] {
+                    summary { "Local admin sign-in" }
+                    p.muted { "Only for the local admin account, when Halite ID is unavailable." }
+                    (local)
+                }
+            } @else {
+                (local)
             }
         },
     )
@@ -185,7 +197,7 @@ async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
     if let Some((_, s)) = current(&state, &headers).await {
         return Redirect::to(if s.stage == "full" { "/" } else { "/login/code" }).into_response();
     }
-    html_response(StatusCode::OK, login_form(None, ""))
+    html_response(StatusCode::OK, login_form(None, "", state.sso.is_some()))
 }
 
 /// The lockout key for a login: per login *and* client address, so failures from one
@@ -221,6 +233,22 @@ async fn login_submit(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let login: String = form.login.trim().to_lowercase().chars().take(64).collect();
+    if let Some(sso) = &state.sso
+        && login != sso.local_admin
+    {
+        // With Halite ID set up, only the local admin signs in here.
+        audit(
+            &state,
+            "unknown-login",
+            "signin.password",
+            Outcome::Denied,
+            &origin,
+            Some("not the local admin; use Halite ID"),
+        )
+        .await;
+        let msg = "Sign in with Halite ID. Only the local admin account signs in with a password here.";
+        return html_response(StatusCode::FORBIDDEN, login_form(Some(msg), &login, true));
+    }
     // The audit log is permanent: a typed login that matches no account (maybe a password
     // typed in the wrong field) is recorded as "unknown-login", never as typed.
     let actor = if accounts::exists(&state.db, &login).await.unwrap_or(false) {
@@ -231,7 +259,10 @@ async fn login_submit(
     if let Some(wait) = locked(&state.limits, &login, origin.address.as_deref()) {
         audit(&state, &actor, "signin.password", Outcome::Denied, &origin, Some("locked out")).await;
         let msg = format!("Too many attempts; try again in {} minute(s).", minutes(wait));
-        return html_response(StatusCode::TOO_MANY_REQUESTS, login_form(Some(&msg), &login));
+        return html_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            login_form(Some(&msg), &login, state.sso.is_some()),
+        );
     }
     let _slot = state.hash_slots.acquire().await;
     match accounts::sign_in_password(&state.db, &login, form.password, &origin).await {
@@ -245,7 +276,7 @@ async fn login_submit(
             failed(&state.limits, &login, origin.address.as_deref());
             html_response(
                 StatusCode::UNAUTHORIZED,
-                login_form(Some("Wrong login, password or code."), &login),
+                login_form(Some("Wrong login, password or code."), &login, state.sso.is_some()),
             )
         }
         Err(e) => {
@@ -253,7 +284,7 @@ async fn login_submit(
             audit(&state, &actor, "signin.password", Outcome::Failed, &origin, Some(&e.to_string())).await;
             html_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                login_form(Some("Something went wrong; try again."), &login),
+                login_form(Some("Something went wrong; try again."), &login, state.sso.is_some()),
             )
         }
     }

@@ -19,6 +19,47 @@ pub struct Config {
     pub web: WebConfig,
     /// The listener agents connect to.
     pub agents: AgentsConfig,
+    /// Signing in through Halite ID (optional; without it, only local accounts).
+    #[serde(default)]
+    pub halite_id: Option<HaliteIdConfig>,
+}
+
+/// Signing in through Halite ID. The dashboard's redirect URI is
+/// `<web.public_url>/auth/callback`; register it at Halite ID with
+/// `halite-id client add halite-cicd --name "Halite CI/CD" --redirect … --first-party`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HaliteIdConfig {
+    /// Halite ID's address, e.g. `https://halite-id.ensui.dev`.
+    pub issuer: String,
+    /// This dashboard's client ID at Halite ID (default `halite-cicd`).
+    #[serde(default = "default_client_id")]
+    pub client_id: String,
+    /// A file holding the client secret (readable only by the service's user).
+    pub client_secret_file: PathBuf,
+    /// The one local account that still signs in with its own password and authenticator
+    /// (for when Halite ID is down). Every other account signs in through Halite ID.
+    pub local_admin: String,
+}
+
+fn default_client_id() -> String {
+    "halite-cicd".to_owned()
+}
+
+impl HaliteIdConfig {
+    /// Reads the client secret from its file (trimmed).
+    ///
+    /// # Errors
+    /// What's wrong with the file.
+    pub fn client_secret(&self) -> Result<String, String> {
+        let text = std::fs::read_to_string(&self.client_secret_file)
+            .map_err(|e| format!("cannot read {}: {e}", self.client_secret_file.display()))?;
+        let secret = text.trim().to_owned();
+        if secret.is_empty() {
+            return Err(format!("{} is empty", self.client_secret_file.display()));
+        }
+        Ok(secret)
+    }
 }
 
 /// The agent listener (mutual TLS).
@@ -146,6 +187,27 @@ impl Config {
             problems
                 .push(format!("agents.address {address:?} must be host:port (a DNS name or IPv4 address)"));
         }
+        if let Some(id) = &self.halite_id {
+            let i = &id.issuer;
+            let ok = (i.starts_with("https://") && i.len() > "https://".len())
+                || i.starts_with("http://localhost")
+                || i.starts_with("http://127.0.0.1");
+            if !ok || i.ends_with('/') {
+                problems.push(format!("halite_id.issuer {i:?} must be https:// (or http://localhost for testing), without a trailing /"));
+            }
+            if id.client_id.is_empty() {
+                problems.push("halite_id.client_id must not be empty".to_owned());
+            }
+            if !id.client_secret_file.is_absolute() {
+                problems.push(format!(
+                    "halite_id.client_secret_file {} must be an absolute path",
+                    id.client_secret_file.display()
+                ));
+            }
+            if id.local_admin.trim().is_empty() {
+                problems.push("halite_id.local_admin must name the local admin account".to_owned());
+            }
+        }
         problems
     }
 
@@ -171,6 +233,26 @@ mod tests {
         assert!(c.https());
         assert_eq!(c.agents.server_name(), "halite.example.net");
         assert_eq!(c.validate(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn reads_the_halite_id_section() {
+        let with = format!(
+            "{GOOD}[halite_id]\nissuer = \"https://id.example.net\"\nclient_secret_file = \"/etc/halite-cicd/oidc-secret\"\nlocal_admin = \"ensui\"\n"
+        );
+        let c = Config::parse(&with).unwrap();
+        let id = c.halite_id.as_ref().unwrap();
+        assert_eq!((id.client_id.as_str(), id.local_admin.as_str()), ("halite-cicd", "ensui"));
+        assert_eq!(c.validate(), Vec::<String>::new());
+        let bad = with
+            .replace("https://id.example.net", "http://id.example.net")
+            .replace("/etc/halite-cicd/oidc-secret", "secret");
+        let problems = Config::parse(&bad).unwrap().validate().join("\n");
+        assert!(
+            problems.contains("halite_id.issuer") && problems.contains("client_secret_file"),
+            "{problems}"
+        );
+        assert!(Config::parse(GOOD).unwrap().halite_id.is_none(), "optional");
     }
 
     #[test]

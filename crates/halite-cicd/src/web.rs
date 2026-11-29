@@ -41,6 +41,8 @@ pub struct AppState {
     pub keys: Option<Arc<crate::secrets::Sealer>>,
     /// The dashboard's public address (for webhook URLs).
     pub public_url: String,
+    /// Signing in through Halite ID, when configured.
+    pub sso: Option<Arc<crate::sso::Sso>>,
 }
 
 /// What the dashboard needs to print enrolment commands.
@@ -73,7 +75,15 @@ impl AppState {
             registry: crate::registry::RegistryClient::new(),
             keys: None,
             public_url: public_url.trim_end_matches('/').to_owned(),
+            sso: None,
         }
+    }
+
+    /// The same state, signing in through Halite ID.
+    #[must_use]
+    pub fn with_sso(mut self, sso: Arc<crate::sso::Sso>) -> Self {
+        self.sso = Some(sso);
+        self
     }
 
     /// The same state, able to use stored secrets.
@@ -113,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::history::routes())
         .merge(crate::account_pages::routes())
         .merge(crate::signin::routes())
+        .merge(crate::sso::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
         .with_state(state);

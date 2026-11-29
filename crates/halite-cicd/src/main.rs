@@ -375,11 +375,20 @@ async fn wait_for_signal() {
 fn check(path: &Path) -> ExitCode {
     match Config::load(path) {
         Ok(c) => {
+            if let Some(id) = &c.halite_id
+                && let Err(e) = id.client_secret()
+            {
+                eprintln!("invalid configuration in {}: halite_id.client_secret_file: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
             println!(
-                "configuration OK: dashboard on {} ({}), data in {}",
+                "configuration OK: dashboard on {} ({}), data in {}{}",
                 c.web.listen,
                 c.web.public_url,
-                c.data_dir.display()
+                c.data_dir.display(),
+                c.halite_id
+                    .as_ref()
+                    .map_or_else(String::new, |id| format!("; sign-in through Halite ID at {}", id.issuer))
             );
             ExitCode::SUCCESS
         }
@@ -418,17 +427,30 @@ async fn serve(config: Config) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.web.listen))?;
 
+    let sso = halite_cicd::sso::configured(config.halite_id.as_ref(), &config.web.public_url)
+        .map_err(|e| format!("Halite ID sign-in: {e}"))?;
+    if let Some(s) = &sso {
+        tracing::info!(
+            "signing in through Halite ID at {}; local admin {}",
+            s.client.config().issuer,
+            s.local_admin
+        );
+    }
+
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
-    let app = router(
+    let mut state =
         AppState::new(pool.clone(), ABOUT, &config.web.public_url, config.web.client_ip_header.as_deref())
             .with_hub(hub.clone())
             .with_enrolment(halite_cicd::web::Enrolment {
                 address: config.agents.address.clone(),
                 ca_fingerprint: ca_fingerprint.clone(),
             })
-            .with_keys(std::sync::Arc::new(keys)),
-    );
+            .with_keys(std::sync::Arc::new(keys));
+    if let Some(s) = sso {
+        state = state.with_sso(s);
+    }
+    let app = router(state);
     let prune_pool = pool.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_mins(10));
