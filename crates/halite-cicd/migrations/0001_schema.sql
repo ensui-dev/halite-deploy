@@ -1,6 +1,12 @@
 -- Halite CI/CD on PostgreSQL (decision D38). The schema the SQLite migrations 0001-0010
 -- had built, in one step; an existing installation copies its data across once with
 -- `halite-cicd migrate-from-sqlite`. Times are Unix seconds (UTC).
+--
+-- The audit log (0002_audit.sql, identical to halite-audit's schema) belongs to
+-- halite_cicd_owner once installed: halite-cicd may only read and insert there, so a later
+-- migration can't change it. Its guard (trigger function and triggers) is rebuilt from
+-- halite-audit's GUARD by `halite-cicd db-protect-sql`, run by the superuser; a change to its
+-- columns needs a step there too, not a migration here.
 
 -- Key-value settings of this control plane (installation time, ...).
 CREATE TABLE settings (
