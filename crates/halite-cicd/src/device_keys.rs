@@ -222,11 +222,17 @@ pub async fn take_nonce(pool: &PgPool, user_id: i64, nonce: &str) -> Result<bool
         == 1)
 }
 
-/// A stored answer for an idempotency key.
+/// How long a claimed idempotency key may stay without an answer (a crash mid-request)
+/// before it can be claimed again.
+pub const CLAIM_LIFETIME: i64 = 300;
+
+/// What claiming an idempotency key found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Earlier {
-    /// Not seen: do it.
+    /// Claimed now: do it, then [`remember`] (or [`release`] on a server error).
     New,
+    /// The same request is being done right now (a retry raced the first try).
+    InProgress,
     /// The same request was answered: send this again.
     Answered {
         /// The HTTP status.
@@ -238,20 +244,35 @@ pub enum Earlier {
     Conflict,
 }
 
-/// What an idempotency key was used for before.
+/// Claims an idempotency key for a request, atomically: only one request per key runs.
 ///
 /// # Errors
 /// The database error.
-pub async fn earlier(
+pub async fn claim(
     pool: &PgPool,
     user_id: i64,
     key: &str,
     request_hash: &str,
 ) -> Result<Earlier, sqlx::Error> {
-    sqlx::query("DELETE FROM api_idempotency WHERE created_at < $1")
+    sqlx::query("DELETE FROM api_idempotency WHERE created_at < $1 OR (status = 0 AND created_at < $2)")
         .bind(now() - IDEMPOTENCY_LIFETIME)
+        .bind(now() - CLAIM_LIFETIME)
         .execute(pool)
         .await?;
+    // Status 0 marks a claim without an answer yet.
+    let claimed = sqlx::query(
+        "INSERT INTO api_idempotency (user_id, key, request_hash, status, body, created_at) VALUES ($1, $2, $3, 0, '', $4) \
+         ON CONFLICT (user_id, key) DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(key)
+    .bind(request_hash)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    if claimed.rows_affected() == 1 {
+        return Ok(Earlier::New);
+    }
     let row: Option<(String, i32, String)> = sqlx::query_as(
         "SELECT request_hash, status, body FROM api_idempotency WHERE user_id = $1 AND key = $2",
     )
@@ -260,15 +281,14 @@ pub async fn earlier(
     .fetch_optional(pool)
     .await?;
     Ok(match row {
-        None => Earlier::New,
-        Some((hash, status, body)) if hash == request_hash => {
-            Earlier::Answered { status: u16::try_from(status).unwrap_or(500), body }
-        }
-        Some(_) => Earlier::Conflict,
+        Some((hash, _, _)) if hash != request_hash => Earlier::Conflict,
+        // Still unanswered, or gone between the two statements (expired; a retry claims it).
+        None | Some((_, 0, _)) => Earlier::InProgress,
+        Some((_, status, body)) => Earlier::Answered { status: u16::try_from(status).unwrap_or(500), body },
     })
 }
 
-/// Keeps an answer for an idempotency key.
+/// Stores the answer for a claimed idempotency key.
 ///
 /// # Errors
 /// The database error.
@@ -276,22 +296,31 @@ pub async fn remember(
     pool: &PgPool,
     user_id: i64,
     key: &str,
-    request_hash: &str,
     status: u16,
     body: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO api_idempotency (user_id, key, request_hash, status, body, created_at) VALUES ($1, $2, $3, $4, $5, $6) \
-         ON CONFLICT (user_id, key) DO NOTHING",
+        "UPDATE api_idempotency SET status = $1, body = $2 WHERE user_id = $3 AND key = $4 AND status = 0",
     )
-    .bind(user_id)
-    .bind(key)
-    .bind(request_hash)
     .bind(i32::from(status))
     .bind(body)
-    .bind(now())
+    .bind(user_id)
+    .bind(key)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Gives a claimed key back (the request failed on the server's side; a retry may run).
+///
+/// # Errors
+/// The database error.
+pub async fn release(pool: &PgPool, user_id: i64, key: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM api_idempotency WHERE user_id = $1 AND key = $2 AND status = 0")
+        .bind(user_id)
+        .bind(key)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

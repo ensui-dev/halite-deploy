@@ -25,7 +25,7 @@
 //! `device_signature_required`, `unknown_device_key`, `nonce_expired`, `bad_signature`
 //! (401), `reauthentication_required` (401, registering with an old sign-in),
 //! `insufficient_role` (403), `idempotency_key_required` (400), `idempotency_key_reused`
-//! (422), `validation` (400), `major_confirmation_required`, `rollback_target_changed`,
+//! (422), `in_progress` (409, the same request is still being done), `validation` (400), `major_confirmation_required`, `rollback_target_changed`,
 //! `conflict` (409).
 
 use std::collections::HashMap;
@@ -709,13 +709,8 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = (StatusCode, Value)>,
 {
-    match crate::device_keys::earlier(
-        &state.db,
-        caller.user_id,
-        &signed.idempotency_key,
-        &signed.request_hash,
-    )
-    .await
+    match crate::device_keys::claim(&state.db, caller.user_id, &signed.idempotency_key, &signed.request_hash)
+        .await
     {
         Ok(crate::device_keys::Earlier::Answered { status, body }) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
@@ -732,20 +727,33 @@ where
                 "That Idempotency-Key was used for another request.",
             );
         }
+        Ok(crate::device_keys::Earlier::InProgress) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "in_progress",
+                "That request is still being done; check its result in a moment.",
+            );
+        }
         Ok(crate::device_keys::Earlier::New) => {}
         Err(e) => return server_error(&e),
     }
     let (status, value) = act().await;
-    if !status.is_server_error() {
-        let _ = crate::device_keys::remember(
+    // A server error gives the key back, so a retry runs; any other answer is kept.
+    let kept = if status.is_server_error() {
+        crate::device_keys::release(&state.db, caller.user_id, &signed.idempotency_key).await
+    } else {
+        let body = value.to_string();
+        crate::device_keys::remember(
             &state.db,
             caller.user_id,
             &signed.idempotency_key,
-            &signed.request_hash,
             status.as_u16(),
-            &value.to_string(),
+            &body,
         )
-        .await;
+        .await
+    };
+    if let Err(e) = kept {
+        tracing::error!("API: cannot keep the answer for an idempotency key: {e}");
     }
     if status.is_success() {
         json_status(status, &value)

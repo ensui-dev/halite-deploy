@@ -340,3 +340,32 @@ async fn roles_and_rollback_targets_are_checked() {
     .await;
     assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("conflict")), "still running, not lost");
 }
+
+#[tokio::test]
+async fn an_idempotency_key_runs_one_request_at_a_time() {
+    use halite_cicd::device_keys::{Earlier, claim, release, remember};
+    let plane = plane(fast()).await;
+    let pool = &plane.pool;
+    halite_cicd::accounts::add(pool, "mario-f", halite_cicd::accounts::Role::Deployer).await.unwrap();
+    let user = halite_cicd::accounts::find(pool, "mario-f").await.unwrap().id;
+    assert_eq!(claim(pool, user, "k", "h1").await.unwrap(), Earlier::New);
+    assert_eq!(claim(pool, user, "k", "h1").await.unwrap(), Earlier::InProgress, "a racing retry waits");
+    assert_eq!(claim(pool, user, "k", "h2").await.unwrap(), Earlier::Conflict, "another request");
+    remember(pool, user, "k", 202, r#"{"id":1}"#).await.unwrap();
+    assert_eq!(
+        claim(pool, user, "k", "h1").await.unwrap(),
+        Earlier::Answered { status: 202, body: r#"{"id":1}"#.into() }
+    );
+    // A server error gives the key back.
+    assert_eq!(claim(pool, user, "k2", "h").await.unwrap(), Earlier::New);
+    release(pool, user, "k2").await.unwrap();
+    assert_eq!(claim(pool, user, "k2", "h").await.unwrap(), Earlier::New);
+    // Concurrent claims: exactly one wins.
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let pool = pool.clone();
+        set.spawn(async move { claim(&pool, user, "k3", "h").await.unwrap() });
+    }
+    let results = set.join_all().await;
+    assert_eq!(results.iter().filter(|r| **r == Earlier::New).count(), 1, "{results:?}");
+}
