@@ -337,7 +337,9 @@ async fn job_page(State(state): State<AppState>, headers: HeaderMap, Path(id): P
             div #job { (finished_markup(&job, project.as_deref(), &log, admin_csrf)) }
         } @else {
             div #job hx-ext="sse" sse-connect=(format!("/jobs/{id}/events?after={last}")) sse-swap="done" sse-close="done" hx-swap="outerHTML" {
-                div #job-state sse-swap="state" { (summary(&job, project.as_deref(), admin_csrf)) }
+                // innerHTML, not #job's inherited outerHTML: the event carries the summary only,
+                // so outerHTML would remove this element and every later state change.
+                div #job-state sse-swap="state" hx-swap="innerHTML" { (summary(&job, project.as_deref(), admin_csrf)) }
                 div #job-log.log sse-swap="line" hx-swap="beforeend" role="log" aria-live="polite" { (lines(&log)) }
             }
         }
