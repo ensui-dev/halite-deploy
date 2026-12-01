@@ -15,6 +15,13 @@
 //! - **Polling:** every answer has an `ETag`; `If-None-Match` with it gets `304` and no
 //!   body. Answers are private and must be revalidated.
 //! - **Rate limits:** per account, and per address for refused tokens.
+//! - **Jobs** have a `state`: `sent`, `running`, `lost` (the agent disconnected mid-job; it
+//!   may still report), then `succeeded`, `failed`, `rejected` (refused before it ran),
+//!   `busy` (the agent was already running a job for the project) or `broken`
+//!   (unrecoverable, or abandoned: then `abandoned_by` and `abandoned_at` say who and when).
+//! - A project's `rollback_target` is the version a rollback returns to (`null`, with
+//!   `rollback_unavailable`, when there's none). Validation problems name the field:
+//!   `errors: [{field, message}]`.
 //!
 //! **Signed actions** (story CICD-B, D40): deploying, rolling back and abandoning need a
 //! signature by a device key the app registered (`POST /device-keys` within 5 minutes of
@@ -119,6 +126,27 @@ fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
     if code == "invalid_token" {
         h.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer error=\"invalid_token\""));
     }
+    resp
+}
+
+/// A 400 `validation` problem about one field (`errors: [{field, message}]`, shown next to
+/// the field; `detail` repeats the message for a summary).
+fn field_problem_value(field: &str, message: &str) -> (StatusCode, Value) {
+    let status = StatusCode::BAD_REQUEST;
+    (
+        status,
+        json!({
+            "type": "about:blank", "title": "Bad Request", "status": status.as_u16(), "detail": message,
+            "code": "validation", "errors": [{ "field": field, "message": message }],
+        }),
+    )
+}
+
+fn field_problem(field: &str, message: &str) -> Response {
+    let (status, value) = field_problem_value(field, message);
+    let mut resp = (status, value.to_string()).into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -298,7 +326,24 @@ fn job_json(job: &JobRow, project: &str) -> Value {
         "started_at": job.started_at.unwrap_or(job.created_at),
         "finished_at": job.finished_at,
         "message": job.message,
+        "abandoned_by": job.abandoned_by,
+        "abandoned_at": job.abandoned_by.as_ref().and(job.finished_at),
     })
+}
+
+/// The version a rollback of this project returns to: the one before the live version, as
+/// the agent reported with the last job that changed it.
+async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT previous FROM jobs WHERE agent_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(p.agent_id)
+    .bind(&p.agent_project)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    row.and_then(|(v,)| v)
 }
 
 async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<JobRow>), sqlx::Error> {
@@ -397,6 +442,9 @@ async fn project(
         })
         .collect();
     value["versions_error"] = json!(versions.error);
+    let target = rollback_target(&state, &p).await;
+    value["rollback_unavailable"] = if target.is_some() { Value::Null } else { json!("no_previous_version") };
+    value["rollback_target"] = json!(target);
     value["history"] = history.iter().map(|j| job_json(j, &p.name)).collect();
     json_answer(&headers, &value)
 }
@@ -574,7 +622,7 @@ async fn add_key(
         return problem(StatusCode::BAD_REQUEST, "validation", "Send {name, public_key}.");
     };
     let Some(spki) = halite_oidc::jose::b64url_decode(&new.public_key) else {
-        return problem(StatusCode::BAD_REQUEST, "validation", "public_key must be base64url.");
+        return field_problem("public_key", "public_key must be base64url.");
     };
     match crate::device_keys::add(&state.db, caller.user_id, &new.name, &spki).await {
         Ok(key_id) => {
@@ -583,6 +631,7 @@ async fn add_key(
             json_status(StatusCode::CREATED, &json!({ "key_id": key_id, "name": new.name.trim() }))
         }
         Err(crate::device_keys::KeyError::Db(e)) => server_error(&e),
+        Err(crate::device_keys::KeyError::Invalid { field, message }) => field_problem(field, message),
         Err(e) => problem(StatusCode::BAD_REQUEST, "validation", &e.to_string()),
     }
 }
@@ -874,18 +923,14 @@ async fn deploy(
             }
         };
         let Ok(version) = req.version.parse::<halite_cicd_proto::Version>() else {
-            return problem_value(
-                StatusCode::BAD_REQUEST,
-                "validation",
-                "That isn't a release version (vX.Y.Z).",
-            );
+            return field_problem_value("version", "That isn't a release version (vX.Y.Z).");
         };
         let images: Vec<String> = serde_json::from_str(&p.images).unwrap_or_default();
         let known =
             crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images, false)
                 .await;
         if !known.versions.contains(&version) {
-            return problem_value(StatusCode::BAD_REQUEST, "validation", "There's no such version.");
+            return field_problem_value("version", "There's no such version.");
         }
         let live_major = p
             .live
@@ -938,16 +983,7 @@ async fn rollback(
         };
         // A rollback returns to the version before the live one; the signed request names
         // it, so it's done only if that's still the version it would return to.
-        let previous: Option<(Option<String>,)> = sqlx::query_as(
-            "SELECT previous FROM jobs WHERE agent_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
-        )
-        .bind(p.agent_id)
-        .bind(&p.agent_project)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
-        let previous = previous.and_then(|(v,)| v);
+        let previous = rollback_target(&state, &p).await;
         if previous.as_deref() != Some(req.version.as_str()) {
             let detail = previous.map_or_else(
                 || "There's no earlier version to roll back to.".to_owned(),
@@ -955,10 +991,19 @@ async fn rollback(
             );
             return problem_value(StatusCode::CONFLICT, "rollback_target_changed", &detail);
         }
-        let back_major = req.version.parse::<halite_cicd_proto::Version>().ok().map(halite_cicd_proto::Version::major);
-        let live_major = p.live.as_deref().and_then(|l| l.parse::<halite_cicd_proto::Version>().ok()).map(halite_cicd_proto::Version::major);
+        let back_major =
+            req.version.parse::<halite_cicd_proto::Version>().ok().map(halite_cicd_proto::Version::major);
+        let live_major = p
+            .live
+            .as_deref()
+            .and_then(|l| l.parse::<halite_cicd_proto::Version>().ok())
+            .map(halite_cicd_proto::Version::major);
         if back_major.is_some() && live_major.is_some() && back_major != live_major && !req.confirm_major {
-            return problem_value(StatusCode::CONFLICT, "major_confirmation_required", "Confirm the major-version change.");
+            return problem_value(
+                StatusCode::CONFLICT,
+                "major_confirmation_required",
+                "Confirm the major-version change.",
+            );
         }
         start_job(&state, &caller, &origin, &signed, &p, &jobs::Action::Rollback).await
     })

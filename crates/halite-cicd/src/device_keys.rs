@@ -84,8 +84,13 @@ pub struct DeviceKey {
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     /// The key or its name isn't acceptable.
-    #[error("{0}")]
-    Invalid(&'static str),
+    #[error("{message}")]
+    Invalid {
+        /// The request field at fault (`name` or `public_key`).
+        field: &'static str,
+        /// What's wrong with it.
+        message: &'static str,
+    },
     /// The account has [`MAX_KEYS`] keys already.
     #[error("this account has {MAX_KEYS} device keys already; remove one first")]
     TooMany,
@@ -101,10 +106,13 @@ pub enum KeyError {
 pub async fn add(pool: &PgPool, user_id: i64, name: &str, spki: &[u8]) -> Result<String, KeyError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
-        return Err(KeyError::Invalid("a device key's name has 1-100 characters"));
+        return Err(KeyError::Invalid { field: "name", message: "a device key's name has 1-100 characters" });
     }
     if p256_point(spki).is_none() {
-        return Err(KeyError::Invalid("that isn't a P-256 public key (SubjectPublicKeyInfo, DER)"));
+        return Err(KeyError::Invalid {
+            field: "public_key",
+            message: "that isn't a P-256 public key (SubjectPublicKeyInfo, DER)",
+        });
     }
     let mut tx = pool.begin().await?;
     // Serialise registrations per account, so the limit holds.

@@ -219,6 +219,10 @@ async fn a_registered_phone_deploys_once_per_idempotency_key() {
     // Registering needs a recent sign-in.
     let stale = p.access("42", "mario-f", &["deployer"], now() - 3600);
     assert_eq!(register(&s, &stale, &phone).await.1["code"], "reauthentication_required");
+    let bad = json!({ "name": "", "public_key": b64url(&phone.spki()) }).to_string();
+    let (status, v) =
+        send(&s, post("/api/v1/device-keys", &token, &bad).body(Body::from(bad.clone())).unwrap()).await;
+    assert_eq!((status, &v["errors"][0]["field"]), (StatusCode::BAD_REQUEST, &json!("name")), "{v}");
     let (status, key) = register(&s, &token, &phone).await;
     assert_eq!(status, StatusCode::CREATED, "{key}");
     let key_id = key["key_id"].as_str().unwrap().to_owned();
@@ -293,6 +297,16 @@ async fn roles_and_rollback_targets_are_checked() {
     let (status, key) = register(&s, &viewer, &phone).await;
     assert_eq!(status, StatusCode::CREATED);
     let viewer_key = key["key_id"].as_str().unwrap().to_owned();
+    let detail = send(
+        &s,
+        Request::get("/api/v1/projects/vclubroom")
+            .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .1;
+    assert_eq!(detail["rollback_target"], "v1.1.0", "{detail}");
     let rollback = "/api/v1/projects/vclubroom/rollback";
     let back = r#"{"version":"v1.1.0","confirm_major":false}"#;
     let (status, v) = signed(
