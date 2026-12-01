@@ -23,6 +23,12 @@
 //!   enrolment command is printed for every agent (each picks up its new certificate on
 //!   its next reconnect)
 //!
+//! The database (installed by install-cicd.sh, run as root):
+//! - `halite-cicd migrate [--config PATH]`: apply pending migrations and exit
+//! - `halite-cicd db-setup-sql`, `db-protect-sql`: the SQL the PostgreSQL superuser runs
+//!   before and after migrations (roles, database, the audit log out of the control
+//!   plane's reach; see `halite_db::roles`)
+//!
 //! Moving to PostgreSQL (once, see the migrate module):
 //! - `halite-cicd migrate-from-sqlite <halite.db> [--config PATH]`: copy an installation's
 //!   old SQLite database into the configured, new and empty PostgreSQL database (control
@@ -32,7 +38,8 @@
 //! - `halite-cicd backup [--to DIR] [--keep N] [--config PATH]`: a consistent copy of the
 //!   database, the CA and secret.key under DIR (default `<data_dir>/backups`), keeping the
 //!   newest N (default 14); safe while serving
-//! - `halite-cicd restore <backup> [--config PATH]`: verify, then restore (control plane
+//! - `halite-cicd restore <backup> [--config PATH]`: verify, then restore, as root for the
+//!   installed (protected) database (control plane
 //!   stopped; replaced files are kept in `<data_dir>/pre-restore-<time>/`)
 //!
 //! Private container registries (to list versions):
@@ -68,6 +75,8 @@ enum Command {
     Backup { config: PathBuf, to: Option<PathBuf>, keep: usize },
     Restore { config: PathBuf, from: PathBuf },
     MigrateFromSqlite { config: PathBuf, from: PathBuf },
+    Migrate { config: PathBuf },
+    DbSql { protect: bool },
     Ca { config: PathBuf, rotate: bool },
     Usage,
 }
@@ -137,7 +146,30 @@ fn config_path(rest: &[String]) -> Option<PathBuf> {
     }
 }
 
+/// The database commands: `migrate`, `db-setup-sql`, `db-protect-sql`, `restore`,
+/// `migrate-from-sqlite`.
+fn parse_data(args: &[String]) -> Option<Command> {
+    match args {
+        [cmd, rest @ ..] if cmd == "migrate" => {
+            Some(config_path(rest).map_or(Command::Usage, |config| Command::Migrate { config }))
+        }
+        [cmd] if cmd == "db-setup-sql" || cmd == "db-protect-sql" => {
+            Some(Command::DbSql { protect: cmd == "db-protect-sql" })
+        }
+        [cmd, ..] if cmd == "db-setup-sql" || cmd == "db-protect-sql" => Some(Command::Usage),
+        [cmd, from, rest @ ..]
+            if (cmd == "restore" || cmd == "migrate-from-sqlite") && !from.starts_with("--") =>
+        {
+            Some(from_file(cmd, from, rest))
+        }
+        _ => None,
+    }
+}
+
 fn parse(args: &[String]) -> Command {
+    if let Some(command) = parse_data(args) {
+        return command;
+    }
     let config = config_path;
     match args {
         [flag] if flag == "--version" || flag == "-V" => Command::Version,
@@ -210,11 +242,6 @@ fn parse(args: &[String]) -> Command {
         },
         [cmd, sub, rest @ ..] if cmd == "ca" && (sub == "show" || sub == "rotate") => {
             config(rest).map_or(Command::Usage, |config| Command::Ca { config, rotate: sub == "rotate" })
-        }
-        [cmd, from, rest @ ..]
-            if (cmd == "restore" || cmd == "migrate-from-sqlite") && !from.starts_with("--") =>
-        {
-            from_file(cmd, from, rest)
         }
         [cmd, sub, rest @ ..] if cmd == "registry" => {
             let (action, rest): (Option<RegistryAction>, &[String]) = match (sub.as_str(), rest) {
@@ -303,6 +330,10 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
 
 async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Result<(), String> {
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
+    // Both exist once the control plane has served; before that (right after installing)
+    // a backup creates them, as serving would.
+    Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
+    halite_cicd::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
     let into = to.unwrap_or_else(|| config.data_dir.join("backups"));
     let done = halite_cicd::backup::create(config, &into, keep).map_err(|e| e.to_string())?;
     audit_cli(&pool, "backup.create", &done.display().to_string(), None).await;
@@ -328,10 +359,37 @@ async fn migrate_command(config: &Config, from: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn restore_command(config: &Config, from: &Path) -> Result<(), String> {
-    let aside = halite_cicd::backup::restore(config, from).map_err(|e| e.to_string())?;
+async fn migrate_only(config: &Config) -> Result<(), String> {
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
-    audit_cli(&pool, "backup.restore", &from.display().to_string(), None).await;
+    pool.close().await;
+    println!("The database is up to date.");
+    Ok(())
+}
+
+async fn restore_command(config: &Config, from: &Path) -> Result<(), String> {
+    // The installed database is protected (the audit log is out of the control plane's
+    // reach): only PostgreSQL's superuser replaces it, so root restores through runuser
+    // and records the restore in the same transaction.
+    let aside = if rustix::process::geteuid().is_root() {
+        if config.database_url != config::DEFAULT_DATABASE_URL {
+            return Err("as root, only the local database the installer set up can be restored; \
+                        for another database_url run restore as the service user"
+                .into());
+        }
+        let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
+        let note = format!(
+            "INSERT INTO audit_log (at, actor, action, target, outcome) VALUES ({now}, {}, 'backup.restore', {}, 'ok');",
+            halite_db::roles::literal(&halite_cicd::audit::cli_actor()),
+            halite_db::roles::literal(&from.display().to_string())
+        );
+        halite_cicd::backup::restore(config, from, Some((halite_db::backup::Admin::Peer, Some(&note))))
+            .map_err(|e| e.to_string())?
+    } else {
+        let aside = halite_cicd::backup::restore(config, from, None).map_err(|e| e.to_string())?;
+        let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
+        audit_cli(&pool, "backup.restore", &from.display().to_string(), None).await;
+        aside
+    };
     println!("Restored {} into {}.", from.display(), config.data_dir.display());
     println!("The database and files it replaced are in {}.", aside.display());
     println!("Start the control plane again: systemctl start halite-cicd");
@@ -389,7 +447,8 @@ fn usage() -> String {
          {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
          {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n       \
          {0} backup [--to DIR] [--keep N] [--config PATH]\n       {0} restore <backup dir> [--config PATH]\n       \
-         {0} migrate-from-sqlite <halite.db> [--config PATH]\n       \
+         {0} migrate-from-sqlite <halite.db> [--config PATH]\n       {0} migrate [--config PATH]\n       \
+         {0} db-setup-sql|db-protect-sql   (for the PostgreSQL superuser, see install-cicd.sh)\n       \
          {0} ca show|rotate [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
@@ -715,8 +774,25 @@ fn wrong_user(data_dir: &Path) -> Option<String> {
     })
 }
 
+/// [`admin`], but also as root (a restore of the protected database needs root).
+fn admin_or_root<F, Fut>(path: &Path, command: F) -> ExitCode
+where
+    F: FnOnce(Config) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    run_admin(path, command, rustix::process::geteuid().is_root())
+}
+
 /// Loads the configuration and runs an admin command on a small runtime.
 fn admin<F, Fut>(path: &Path, command: F) -> ExitCode
+where
+    F: FnOnce(Config) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    run_admin(path, command, false)
+}
+
+fn run_admin<F, Fut>(path: &Path, command: F, any_user: bool) -> ExitCode
 where
     F: FnOnce(Config) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
@@ -728,7 +804,7 @@ where
             return ExitCode::FAILURE;
         }
     };
-    if let Some(problem) = wrong_user(&config.data_dir) {
+    if let Some(problem) = (!any_user).then(|| wrong_user(&config.data_dir)).flatten() {
         eprintln!("{problem}");
         return ExitCode::FAILURE;
     }
@@ -792,7 +868,13 @@ fn main() -> ExitCode {
         }
         Command::Ca { config, rotate } => admin(&config, |c| async move { ca_command(&c, rotate).await }),
         Command::Restore { config, from } => {
-            admin(&config, |c| async move { restore_command(&c, &from).await })
+            admin_or_root(&config, |c| async move { restore_command(&c, &from).await })
+        }
+        Command::Migrate { config } => admin(&config, |c| async move { migrate_only(&c).await }),
+        Command::DbSql { protect } => {
+            let roles = halite_cicd::backup::ROLES;
+            print!("{}", if protect { roles.protect_script() } else { roles.setup_sql() });
+            ExitCode::SUCCESS
         }
         Command::Registry { config, action } => {
             admin(&config, |c| async move { registry_command(&c, action).await })
@@ -863,6 +945,12 @@ mod tests {
             }
         );
         assert_eq!(parse(&args(&["migrate-from-sqlite", "--config", "/c"])), Command::Usage);
+        assert_eq!(
+            parse(&args(&["migrate", "--config", "/c"])),
+            Command::Migrate { config: PathBuf::from("/c") }
+        );
+        assert_eq!(parse(&args(&["db-protect-sql"])), Command::DbSql { protect: true });
+        assert_eq!(parse(&args(&["db-setup-sql", "--config", "/c"])), Command::Usage);
         assert_eq!(
             parse(&args(&["ca", "rotate"])),
             Command::Ca { config: PathBuf::from(config::DEFAULT_PATH), rotate: true }

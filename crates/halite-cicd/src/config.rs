@@ -47,8 +47,11 @@ pub struct HaliteIdConfig {
     pub local_admin: String,
 }
 
+/// The database the installer sets up: the local server's socket, peer authentication.
+pub const DEFAULT_DATABASE_URL: &str = "postgres:///halite_cicd?host=/run/postgresql";
+
 fn default_database_url() -> String {
-    "postgres:///halite_cicd?host=/run/postgresql".to_owned()
+    DEFAULT_DATABASE_URL.to_owned()
 }
 
 fn default_client_id() -> String {

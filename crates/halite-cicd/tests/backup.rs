@@ -50,12 +50,15 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     }
     backup::verify(&config, &made).unwrap();
     // While the control plane holds the lock, restoring is refused.
-    assert!(matches!(backup::restore(&config, &made), Err(BackupError::Lock(LockError::Running { .. }))));
+    assert!(matches!(
+        backup::restore(&config, &made, None),
+        Err(BackupError::Lock(LockError::Running { .. }))
+    ));
     drop(serving);
 
     // Restore onto a new server: an empty data directory and a new, empty database.
     let fresh = config_at(&dir.path().join("new-server")).await;
-    backup::restore(&fresh, &made).unwrap();
+    backup::restore(&fresh, &made, None).unwrap();
     let restored = db::open(&fresh.data_dir, &fresh.database_url).await.unwrap();
     assert_eq!(accounts::find(&restored, "mario-f").await.unwrap().login, "mario-f");
     let keys2 = secrets::Sealer::load_or_create(&fresh.data_dir).unwrap();
@@ -69,7 +72,7 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     // Restore over existing data: the replaced database and files are kept aside.
     accounts::add(&pool, "later-user", accounts::Role::Viewer).await.unwrap();
     pool.close().await;
-    let aside: PathBuf = backup::restore(&config, &made).unwrap();
+    let aside: PathBuf = backup::restore(&config, &made, None).unwrap();
     assert!(aside.join("database.dump").is_file() && aside.join("secret.key").is_file());
     let back = db::open(&data, &config.database_url).await.unwrap();
     assert!(accounts::find(&back, "later-user").await.is_err(), "the state from the backup");
@@ -82,7 +85,7 @@ async fn damaged_or_foreign_backups_are_refused_before_touching_anything() {
     let made = backup::create(&config, &dir.path().join("b"), 14).unwrap();
     std::fs::write(made.join("secret.key"), [0u8; 32]).unwrap();
     let target = config_at(&dir.path().join("target")).await;
-    let err = backup::restore(&target, &made).unwrap_err();
+    let err = backup::restore(&target, &made, None).unwrap_err();
     assert!(err.to_string().contains("secret.key doesn't match its checksum"), "{err}");
     assert!(!target.data_dir.join("secret.key").exists(), "nothing restored");
 
