@@ -72,7 +72,7 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     // Restore over existing data: the replaced database and files are kept aside.
     accounts::add(&pool, "later-user", accounts::Role::Viewer).await.unwrap();
     pool.close().await;
-    let aside: PathBuf = backup::restore(&config, &made, None).unwrap();
+    let aside: PathBuf = backup::restore(&config, &made, None).unwrap().aside;
     assert!(aside.join("database.dump").is_file() && aside.join("secret.key").is_file());
     let back = db::open(&data, &config.database_url).await.unwrap();
     assert!(accounts::find(&back, "later-user").await.is_err(), "the state from the backup");

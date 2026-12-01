@@ -708,6 +708,7 @@ name = "halite-db"
 version = "0.4.0"
 dependencies = [
  "ring",
+ "rustix",
  "sqlx",
  "thiserror",
  "tokio",

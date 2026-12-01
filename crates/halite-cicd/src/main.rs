@@ -391,7 +391,15 @@ async fn restore_command(config: &Config, from: &Path) -> Result<(), String> {
         aside
     };
     println!("Restored {} into {}.", from.display(), config.data_dir.display());
-    println!("The database and files it replaced are in {}.", aside.display());
+    println!(
+        "The database and files it replaced are in {} (restore that to go back).",
+        aside.aside.display()
+    );
+    if let Some(kept) = &aside.kept_database {
+        println!(
+            "The previous database is kept as {kept}; drop it once all is well: sudo -u postgres dropdb {kept}"
+        );
+    }
     println!("Start the control plane again: systemctl start halite-cicd");
     Ok(())
 }

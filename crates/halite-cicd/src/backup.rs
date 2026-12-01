@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub use halite_db::backup::{BackupError, list, stamp};
+pub use halite_db::backup::{BackupError, Restored, list, stamp};
 pub use halite_db::lock::{DataLock, LockError};
 use halite_db::roles::Roles;
 
@@ -61,7 +61,8 @@ pub fn verify(config: &Config, backup: &Path) -> Result<(), BackupError> {
 }
 
 /// Restores a backup (the control plane must be stopped). Returns where the replaced
-/// database dump and files were put. A protected database (the installed setup) can only
+/// database dump and files were put (and the previous database's new name, for the
+/// protected database). A protected database (the installed setup) can only
 /// be replaced by PostgreSQL's superuser: pass `as_superuser` (run as root, it goes through
 /// `runuser -u postgres`), with `note`, SQL recording the restore in the same transaction.
 ///
@@ -72,7 +73,7 @@ pub fn restore(
     config: &Config,
     backup: &Path,
     as_superuser: Option<(halite_db::backup::Admin<'_>, Option<&str>)>,
-) -> Result<PathBuf, BackupError> {
+) -> Result<Restored, BackupError> {
     let mut spec = spec(config);
     spec.protection =
         as_superuser.map(|(admin, finally)| halite_db::backup::Protection { roles: ROLES, admin, finally });
