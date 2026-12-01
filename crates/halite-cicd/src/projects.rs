@@ -2,7 +2,7 @@
 //! agent reports (its name in the agent's config), plus the image repositories its
 //! versions come from.
 
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::ca::unix_now;
 
@@ -65,7 +65,7 @@ pub fn valid_image(image: &str) -> bool {
 /// [`ProjectError`] for bad names or images, an agent that doesn't report the project,
 /// or a duplicate.
 pub async fn add(
-    pool: &SqlitePool,
+    pool: &PgPool,
     name: &str,
     agent_id: i64,
     agent_project: &str,
@@ -85,7 +85,7 @@ pub async fn add(
         )));
     }
     let reported: Option<(String,)> =
-        sqlx::query_as("SELECT projects FROM agents WHERE id = ? AND revoked_at IS NULL")
+        sqlx::query_as("SELECT projects FROM agents WHERE id = $1 AND revoked_at IS NULL")
             .bind(agent_id)
             .fetch_optional(pool)
             .await?;
@@ -97,18 +97,18 @@ pub async fn add(
             "that server doesn't report this project (is the agent connected and configured?)".into(),
         ));
     }
-    let inserted = sqlx::query(
-        "INSERT INTO projects (name, agent_id, agent_project, images, created_at) VALUES (?, ?, ?, ?, ?)",
+    let inserted: Result<(i64,), _> = sqlx::query_as(
+        "INSERT INTO projects (name, agent_id, agent_project, images, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(name)
     .bind(agent_id)
     .bind(agent_project)
     .bind(serde_json::to_string(images).unwrap_or_else(|_| "[]".into()))
     .bind(i64::try_from(unix_now()).unwrap_or(i64::MAX))
-    .execute(pool)
+    .fetch_one(pool)
     .await;
     match inserted {
-        Ok(r) => Ok(r.last_insert_rowid()),
+        Ok((id,)) => Ok(id),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(ProjectError::Exists),
         Err(e) => Err(e.into()),
     }
@@ -118,7 +118,7 @@ pub async fn add(
 ///
 /// # Errors
 /// The database error.
-pub async fn find(pool: &SqlitePool, name: &str) -> Result<Option<ProjectRow>, sqlx::Error> {
+pub async fn find(pool: &PgPool, name: &str) -> Result<Option<ProjectRow>, sqlx::Error> {
     Ok(list(pool).await?.into_iter().find(|p| p.name == name))
 }
 
@@ -126,8 +126,8 @@ pub async fn find(pool: &SqlitePool, name: &str) -> Result<Option<ProjectRow>, s
 ///
 /// # Errors
 /// The database error.
-pub async fn remove(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM projects WHERE name = ?").bind(name).execute(pool).await?.rows_affected()
+pub async fn remove(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM projects WHERE name = $1").bind(name).execute(pool).await?.rows_affected()
         == 1)
 }
 
@@ -135,7 +135,7 @@ pub async fn remove(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> 
 ///
 /// # Errors
 /// The database error.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<ProjectRow>, sqlx::Error> {
+pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
     sqlx::query_as::<_, ProjectRow>(
         "SELECT p.id, p.name, p.agent_id, a.name AS agent_name, p.agent_project, p.images, \
                 (SELECT j.live FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \
@@ -152,7 +152,7 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<ProjectRow>, sqlx::Error> {
 ///
 /// # Errors
 /// The database error.
-pub async fn unclaimed(pool: &SqlitePool) -> Result<Vec<(i64, String, String)>, sqlx::Error> {
+pub async fn unclaimed(pool: &PgPool) -> Result<Vec<(i64, String, String)>, sqlx::Error> {
     let agents: Vec<(i64, String, String)> =
         sqlx::query_as("SELECT id, name, projects FROM agents WHERE revoked_at IS NULL ORDER BY name")
             .fetch_all(pool)

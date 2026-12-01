@@ -19,7 +19,7 @@ const ORIGIN: &str = "http://localhost:8080";
 #[allow(dead_code)] // the shared fixture also carries the hub and CA fingerprint
 struct Site {
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     hub: Arc<Hub>,
     ca_fingerprint: String,
     _dir: tempfile::TempDir,
@@ -28,7 +28,7 @@ struct Site {
 async fn site() -> Site {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let pool = db::open(&data).await.unwrap();
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
     let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
     let ca_fingerprint = ca.fingerprint.clone();
     let hub = Hub::new(pool.clone(), ca, HubTiming::default());
@@ -82,7 +82,7 @@ fn code(secret: &str, step: u64) -> String {
 /// Lets the next code pass even if its step was used (replay protection is covered by
 /// the sign-in tests; these tests need more codes than the ±1 step window gives).
 async fn allow_reuse(site: &Site, login: &str) {
-    sqlx::query("UPDATE users SET totp_last_step = NULL WHERE login = ?")
+    sqlx::query("UPDATE users SET totp_last_step = NULL WHERE login = $1")
         .bind(login)
         .execute(&site.pool)
         .await

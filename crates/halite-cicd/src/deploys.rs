@@ -253,7 +253,7 @@ async fn rollback(
 
 /// The dashboard project a job belongs to (by agent and the agent's project name).
 async fn project_of(state: &AppState, job: &JobRow) -> Option<String> {
-    sqlx::query_as::<_, (String,)>("SELECT name FROM projects WHERE agent_id = ? AND agent_project = ?")
+    sqlx::query_as::<_, (String,)>("SELECT name FROM projects WHERE agent_id = $1 AND agent_project = $2")
         .bind(job.agent_id)
         .bind(&job.project)
         .fetch_optional(&state.db)

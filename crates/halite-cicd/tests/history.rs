@@ -19,7 +19,7 @@ const ORIGIN: &str = "http://localhost:8080";
 #[allow(dead_code)] // the shared fixture also carries the hub and CA fingerprint
 struct Site {
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     hub: Arc<Hub>,
     ca_fingerprint: String,
     _dir: tempfile::TempDir,
@@ -28,7 +28,7 @@ struct Site {
 async fn site() -> Site {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let pool = db::open(&data).await.unwrap();
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
     let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
     let ca_fingerprint = ca.fingerprint.clone();
     let hub = Hub::new(pool.clone(), ca, HubTiming::default());
@@ -89,9 +89,9 @@ async fn agent_with_jobs(s: &Site) -> i64 {
 }
 
 async fn job(s: &Site, agent: i64, project: &str, version: &str, by: &str, state: &str, at: i64) -> i64 {
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, created_at, duration_ms) VALUES (?, ?, 'deploy', ?, ?, ?, ?, 4200)")
+    sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, created_at, duration_ms) VALUES ($1, $2, 'deploy', $3, $4, $5, $6, 4200) RETURNING id")
         .bind(agent).bind(project).bind(version).bind(by).bind(state).bind(at)
-        .execute(&s.pool).await.unwrap().last_insert_rowid()
+        .fetch_one(&s.pool).await.unwrap().0
 }
 
 #[tokio::test]
@@ -197,14 +197,16 @@ async fn job_output_downloads_as_text_and_projects_show_recent_jobs() {
     let agent = agent_with_jobs(&s).await;
     let id = job(&s, agent, "app", "v1.0.0", "alice-a", "succeeded", 10).await;
     for (seq, stream, line) in [(1, "stdout", "pulling"), (2, "stderr", "warning: slow")] {
-        sqlx::query("INSERT INTO job_logs (job_id, seq, stream, line, received_at) VALUES (?, ?, ?, ?, 1)")
-            .bind(id)
-            .bind(seq)
-            .bind(stream)
-            .bind(line)
-            .execute(&s.pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO job_logs (job_id, seq, stream, line, received_at) VALUES ($1, $2, $3, $4, 1)",
+        )
+        .bind(id)
+        .bind(seq)
+        .bind(stream)
+        .bind(line)
+        .execute(&s.pool)
+        .await
+        .unwrap();
     }
     let (cookie, _) = user(&s, "viewer-one", Role::Viewer).await;
     let resp = s

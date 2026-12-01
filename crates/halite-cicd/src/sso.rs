@@ -163,12 +163,12 @@ async fn start(State(state): State<AppState>, Query(q): Query<StartQuery>) -> Re
         }
     };
     let next = safe_next(q.next.as_deref());
-    let _ = sqlx::query("DELETE FROM oidc_pending WHERE started_at < ?")
+    let _ = sqlx::query("DELETE FROM oidc_pending WHERE started_at < $1")
         .bind(now() - 600)
         .execute(&state.db)
         .await;
     let stored = sqlx::query(
-        "INSERT INTO oidc_pending (state, nonce, verifier, next, started_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO oidc_pending (state, nonce, verifier, next, started_at) VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(&pending.state)
     .bind(&pending.nonce)
@@ -223,7 +223,7 @@ async fn callback(
         return start_again("This answer doesn't belong to a sign-in started in this browser.");
     }
     let row: Option<(String, String, String, i64)> = sqlx::query_as(
-        "DELETE FROM oidc_pending WHERE state = ? RETURNING nonce, verifier, next, started_at",
+        "DELETE FROM oidc_pending WHERE state = $1 RETURNING nonce, verifier, next, started_at",
     )
     .bind(returned)
     .fetch_optional(&state.db)

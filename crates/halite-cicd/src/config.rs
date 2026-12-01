@@ -12,9 +12,14 @@ pub const DEFAULT_PATH: &str = "/etc/halite-cicd/config.toml";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where the database (and later the internal CA) live. Default `/var/lib/halite-cicd`.
+    /// Where the internal CA and `secret.key` live. Default `/var/lib/halite-cicd`.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+    /// The PostgreSQL database. Default `postgres:///halite_cicd?host=/run/postgresql`:
+    /// the local server's Unix socket with peer authentication (the service's user is the
+    /// database role, no password).
+    #[serde(default = "default_database_url")]
+    pub database_url: String,
     /// The web dashboard.
     pub web: WebConfig,
     /// The listener agents connect to.
@@ -40,6 +45,13 @@ pub struct HaliteIdConfig {
     /// The one local account that still signs in with its own password and authenticator
     /// (for when Halite ID is down). Every other account signs in through Halite ID.
     pub local_admin: String,
+}
+
+/// The database the installer sets up: the local server's socket, peer authentication.
+pub const DEFAULT_DATABASE_URL: &str = "postgres:///halite_cicd?host=/run/postgresql";
+
+fn default_database_url() -> String {
+    DEFAULT_DATABASE_URL.to_owned()
 }
 
 fn default_client_id() -> String {
@@ -159,6 +171,9 @@ impl Config {
     #[must_use]
     pub fn validate(&self) -> Vec<String> {
         let mut problems = Vec::new();
+        if let Err(e) = halite_db::options(&self.database_url, "halite-cicd") {
+            problems.push(e.to_string());
+        }
         if !self.data_dir.is_absolute() {
             problems.push(format!("data_dir {} must be an absolute path", self.data_dir.display()));
         }

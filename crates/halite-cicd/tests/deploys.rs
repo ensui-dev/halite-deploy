@@ -22,7 +22,7 @@ const ORIGIN: &str = "http://localhost:8080";
 struct Web {
     plane: Plane,
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
 }
 
 /// A control plane with a connected agent `prod` reporting `vclubroom`, the project
@@ -38,12 +38,12 @@ async fn web() -> (Web, Peer, i64) {
     let pool = plane.pool.clone();
     let agent_id = halite_cicd::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
     let project = halite_cicd::projects::add(&pool, "vclubroom", agent_id, "vclubroom", &[]).await.unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at) VALUES (?, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
+    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
         .bind(agent_id).execute(&pool).await.unwrap();
     let now =
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
             .unwrap();
-    sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES (?, '[\"v2.0.0\",\"v1.3.0\",\"v1.2.0\",\"v0.9.0\"]', ?)")
+    sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES ($1, '[\"v2.0.0\",\"v1.3.0\",\"v1.2.0\",\"v0.9.0\"]', $2)")
         .bind(project).bind(now).execute(&pool).await.unwrap();
     let state = AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), ORIGIN, None)
         .with_hub(plane.hub.clone());

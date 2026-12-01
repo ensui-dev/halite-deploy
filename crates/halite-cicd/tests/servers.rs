@@ -20,7 +20,7 @@ const ORIGIN: &str = "http://localhost:8080";
 
 struct Site {
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     hub: Arc<Hub>,
     ca_fingerprint: String,
     _dir: tempfile::TempDir,
@@ -29,7 +29,7 @@ struct Site {
 async fn site() -> Site {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let pool = db::open(&data).await.unwrap();
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
     let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
     let ca_fingerprint = ca.fingerprint.clone();
     let hub = Hub::new(pool.clone(), ca, HubTiming::default());

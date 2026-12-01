@@ -10,7 +10,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use halite_core::{About, Check, Health, Status};
 use maud::{Markup, html};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::db;
 
@@ -18,7 +18,7 @@ use crate::db;
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// The database.
-    pub db: SqlitePool,
+    pub db: PgPool,
     /// This binary's name and version.
     pub about: About,
     /// Whether the dashboard is served over HTTPS (HSTS and `__Host-` cookies then).
@@ -60,7 +60,7 @@ impl AppState {
     /// # Panics
     /// If `client_ip_header` isn't a valid header name (validated with the config).
     #[must_use]
-    pub fn new(db: SqlitePool, about: About, public_url: &str, client_ip_header: Option<&str>) -> Self {
+    pub fn new(db: PgPool, about: About, public_url: &str, client_ip_header: Option<&str>) -> Self {
         Self {
             db,
             about,

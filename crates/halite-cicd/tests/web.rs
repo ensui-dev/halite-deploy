@@ -9,9 +9,9 @@ use halite_core::About;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-async fn make_app(https: bool) -> (axum::Router, tempfile::TempDir, sqlx::SqlitePool) {
+async fn make_app(https: bool) -> (axum::Router, tempfile::TempDir, sqlx::PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let pool = db::open(&dir.path().join("data")).await.unwrap();
+    let pool = db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
     let url = if https { "https://halite.test" } else { "http://localhost:8080" };
     let app = router(AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), url, None));
     (app, dir, pool)

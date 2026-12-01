@@ -9,7 +9,7 @@
 use halite_cicd_proto::{
     JobId, LogLine, Login, Outcome, ProjectName, ServerMessage, Stream, Version, VersionLabel,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::audit::{self, Event, Outcome as AuditOutcome};
 use crate::ca::unix_now;
@@ -134,7 +134,7 @@ const fn outcome_state(outcome: Outcome) -> &'static str {
 /// [`StartError`] if the agent is offline, doesn't manage the project, the project is
 /// busy, or the connection dropped meanwhile.
 pub async fn start(
-    pool: &SqlitePool,
+    pool: &PgPool,
     hub: &Hub,
     agent_id: i64,
     project: &ProjectName,
@@ -167,7 +167,7 @@ pub async fn start(
 }
 
 async fn start_inner(
-    pool: &SqlitePool,
+    pool: &PgPool,
     hub: &Hub,
     agent_id: i64,
     project: &ProjectName,
@@ -175,7 +175,7 @@ async fn start_inner(
     by: &Login,
 ) -> Result<JobId, StartError> {
     let Some(agent) = hub.connected().into_iter().find(|c| c.id == agent_id) else {
-        let name: Option<(String,)> = sqlx::query_as("SELECT name FROM agents WHERE id = ?")
+        let name: Option<(String,)> = sqlx::query_as("SELECT name FROM agents WHERE id = $1")
             .bind(agent_id)
             .fetch_optional(pool)
             .await?;
@@ -188,8 +188,8 @@ async fn start_inner(
         Action::Deploy { version, major } => ("deploy", Some(version.to_string()), *major),
         Action::Rollback => ("rollback", None, false),
     };
-    let inserted = sqlx::query(
-        "INSERT INTO jobs (agent_id, project, action, version, major, requested_by, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sent', ?)",
+    let inserted: Result<(i64,), _> = sqlx::query_as(
+        "INSERT INTO jobs (agent_id, project, action, version, major, requested_by, state, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7) RETURNING id",
     )
     .bind(agent_id)
     .bind(project.as_str())
@@ -198,10 +198,10 @@ async fn start_inner(
     .bind(major)
     .bind(by.as_str())
     .bind(now())
-    .execute(pool)
+    .fetch_one(pool)
     .await;
     let id = match inserted {
-        Ok(r) => r.last_insert_rowid(),
+        Ok((id,)) => id,
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             return Err(StartError::Busy(project.to_string()));
         }
@@ -219,7 +219,7 @@ async fn start_inner(
         Action::Rollback => ServerMessage::Rollback { job_id, project: project.clone(), by: by.clone() },
     };
     if !hub.send(agent_id, message).await {
-        sqlx::query("UPDATE jobs SET state = 'rejected', message = ?, finished_at = ? WHERE id = ?")
+        sqlx::query("UPDATE jobs SET state = 'rejected', message = $1, finished_at = $2 WHERE id = $3")
             .bind("the agent disconnected before the job could be sent")
             .bind(now())
             .bind(id)
@@ -236,7 +236,7 @@ async fn start_inner(
 /// # Errors
 /// The database error.
 pub async fn log(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_id: i64,
     job_id: JobId,
     seq: u32,
@@ -245,28 +245,30 @@ pub async fn log(
 ) -> Result<(), sqlx::Error> {
     let id = i64::try_from(job_id).unwrap_or(-1);
     let mut tx = pool.begin().await?;
-    let owned: Option<(String,)> = sqlx::query_as("SELECT state FROM jobs WHERE id = ? AND agent_id = ?")
+    let owned: Option<(String,)> = sqlx::query_as("SELECT state FROM jobs WHERE id = $1 AND agent_id = $2")
         .bind(id)
         .bind(agent_id)
         .fetch_optional(&mut *tx)
         .await?;
     let Some((state,)) = owned else { return Ok(()) };
     if state == "sent" || state == "lost" {
-        sqlx::query("UPDATE jobs SET state = 'running', started_at = coalesce(started_at, ?) WHERE id = ?")
+        sqlx::query("UPDATE jobs SET state = 'running', started_at = coalesce(started_at, $1) WHERE id = $2")
             .bind(now())
             .bind(id)
             .execute(&mut *tx)
             .await?;
     }
-    let (count,): (i64,) =
-        sqlx::query_as("SELECT count(*) FROM job_logs WHERE job_id = ?").bind(id).fetch_one(&mut *tx).await?;
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM job_logs WHERE job_id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     if count < MAX_LOG_LINES {
         let stream = match stream {
             Stream::Stdout => "stdout",
             Stream::Stderr => "stderr",
         };
         sqlx::query(
-            "INSERT OR IGNORE INTO job_logs (job_id, seq, stream, line, received_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO job_logs (job_id, seq, stream, line, received_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(i64::from(seq))
@@ -300,15 +302,15 @@ pub struct JobResult {
 /// # Errors
 /// The database error.
 pub async fn finish(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_id: i64,
     job_id: JobId,
     result: &JobResult,
 ) -> Result<(), sqlx::Error> {
     let id = i64::try_from(job_id).unwrap_or(-1);
     sqlx::query(
-        "UPDATE jobs SET state = ?, message = ?, live = ?, previous = ?, duration_ms = ?, finished_at = ? \
-         WHERE id = ? AND agent_id = ? AND state IN ('sent', 'running', 'lost')",
+        "UPDATE jobs SET state = $1, message = $2, live = $3, previous = $4, duration_ms = $5, finished_at = $6 \
+         WHERE id = $7 AND agent_id = $8 AND state IN ('sent', 'running', 'lost')",
     )
     .bind(outcome_state(result.outcome))
     .bind(result.message.as_ref().map(LogLine::as_str))
@@ -327,11 +329,12 @@ pub async fn finish(
 ///
 /// # Errors
 /// The database error.
-pub async fn connection_lost(pool: &SqlitePool, agent_id: i64) -> Result<u64, sqlx::Error> {
-    let r = sqlx::query("UPDATE jobs SET state = 'lost' WHERE agent_id = ? AND state IN ('sent', 'running')")
-        .bind(agent_id)
-        .execute(pool)
-        .await?;
+pub async fn connection_lost(pool: &PgPool, agent_id: i64) -> Result<u64, sqlx::Error> {
+    let r =
+        sqlx::query("UPDATE jobs SET state = 'lost' WHERE agent_id = $1 AND state IN ('sent', 'running')")
+            .bind(agent_id)
+            .execute(pool)
+            .await?;
     Ok(r.rows_affected())
 }
 
@@ -350,8 +353,8 @@ macro_rules! select_jobs {
 ///
 /// # Errors
 /// The database error.
-pub async fn get(pool: &SqlitePool, job_id: i64) -> Result<Option<JobRow>, sqlx::Error> {
-    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE id = ?")).bind(job_id).fetch_optional(pool).await
+pub async fn get(pool: &PgPool, job_id: i64) -> Result<Option<JobRow>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE id = $1")).bind(job_id).fetch_optional(pool).await
 }
 
 /// A project's jobs, newest first.
@@ -359,25 +362,27 @@ pub async fn get(pool: &SqlitePool, job_id: i64) -> Result<Option<JobRow>, sqlx:
 /// # Errors
 /// The database error.
 pub async fn history(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_id: i64,
     project: &str,
     limit: i64,
 ) -> Result<Vec<JobRow>, sqlx::Error> {
-    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE agent_id = ? AND project = ? ORDER BY id DESC LIMIT ?"))
-        .bind(agent_id)
-        .bind(project)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
+    sqlx::query_as::<_, JobRow>(select_jobs!(
+        "WHERE agent_id = $1 AND project = $2 ORDER BY id DESC LIMIT $3"
+    ))
+    .bind(agent_id)
+    .bind(project)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 /// A job's output, in the agent's order.
 ///
 /// # Errors
 /// The database error.
-pub async fn logs(pool: &SqlitePool, job_id: i64) -> Result<Vec<LogRow>, sqlx::Error> {
-    sqlx::query_as::<_, LogRow>("SELECT seq, stream, line FROM job_logs WHERE job_id = ? ORDER BY seq")
+pub async fn logs(pool: &PgPool, job_id: i64) -> Result<Vec<LogRow>, sqlx::Error> {
+    sqlx::query_as::<_, LogRow>("SELECT seq, stream, line FROM job_logs WHERE job_id = $1 ORDER BY seq")
         .bind(job_id)
         .fetch_all(pool)
         .await
@@ -388,13 +393,13 @@ pub async fn logs(pool: &SqlitePool, job_id: i64) -> Result<Vec<LogRow>, sqlx::E
 /// # Errors
 /// The database error.
 pub async fn logs_after(
-    pool: &SqlitePool,
+    pool: &PgPool,
     job_id: i64,
     after: i64,
     limit: i64,
 ) -> Result<Vec<LogRow>, sqlx::Error> {
     sqlx::query_as::<_, LogRow>(
-        "SELECT seq, stream, line FROM job_logs WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        "SELECT seq, stream, line FROM job_logs WHERE job_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
     )
     .bind(job_id)
     .bind(after)
@@ -407,9 +412,9 @@ pub async fn logs_after(
 ///
 /// # Errors
 /// The database error.
-pub async fn active(pool: &SqlitePool, agent_id: i64, project: &str) -> Result<Option<JobRow>, sqlx::Error> {
+pub async fn active(pool: &PgPool, agent_id: i64, project: &str) -> Result<Option<JobRow>, sqlx::Error> {
     sqlx::query_as::<_, JobRow>(select_jobs!(
-        "WHERE agent_id = ? AND project = ? AND state IN ('sent', 'running', 'lost')"
+        "WHERE agent_id = $1 AND project = $2 AND state IN ('sent', 'running', 'lost')"
     ))
     .bind(agent_id)
     .bind(project)
@@ -423,10 +428,10 @@ pub async fn active(pool: &SqlitePool, agent_id: i64, project: &str) -> Result<O
 ///
 /// # Errors
 /// The database error.
-pub async fn abandon(pool: &SqlitePool, job_id: i64, by: &str) -> Result<bool, sqlx::Error> {
+pub async fn abandon(pool: &PgPool, job_id: i64, by: &str) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE jobs SET state = 'broken', abandoned_by = ?, finished_at = ?, \
-         message = coalesce(message, 'abandoned: the agent never reported a result') WHERE id = ? AND state = 'lost'",
+        "UPDATE jobs SET state = 'broken', abandoned_by = $1, finished_at = $2, \
+         message = coalesce(message, 'abandoned: the agent never reported a result') WHERE id = $3 AND state = 'lost'",
     )
     .bind(by)
     .bind(now())
@@ -465,16 +470,16 @@ pub struct Filter {
 ///
 /// # Errors
 /// The database error.
-pub async fn search(pool: &SqlitePool, filter: &Filter, limit: i64) -> Result<Vec<HistoryRow>, sqlx::Error> {
+pub async fn search(pool: &PgPool, filter: &Filter, limit: i64) -> Result<Vec<HistoryRow>, sqlx::Error> {
     sqlx::query_as::<_, HistoryRow>(
         "SELECT j.id, j.agent_id, j.project, j.action, j.version, j.major, j.requested_by, j.state, j.message, j.live, \
                 j.previous, j.created_at, j.started_at, j.finished_at, j.duration_ms, j.abandoned_by, \
                 p.name AS project_name, a.name AS agent_name \
          FROM jobs j JOIN agents a ON a.id = j.agent_id \
          LEFT JOIN projects p ON p.agent_id = j.agent_id AND p.agent_project = j.project \
-         WHERE (?1 IS NULL OR p.name = ?1) AND (?2 IS NULL OR j.state = ?2) AND (?3 IS NULL OR j.requested_by = ?3) \
-           AND (?4 IS NULL OR j.id < ?4) \
-         ORDER BY j.id DESC LIMIT ?5",
+         WHERE ($1 IS NULL OR p.name = $1) AND ($2 IS NULL OR j.state = $2) AND ($3 IS NULL OR j.requested_by = $3) \
+           AND ($4 IS NULL OR j.id < $4) \
+         ORDER BY j.id DESC LIMIT $5",
     )
     .bind(&filter.project)
     .bind(&filter.state)

@@ -14,6 +14,8 @@ halite-cicd-proto.workspace = true
 halite-auth.workspace = true
 halite-ui.workspace = true
 halite-oidc.workspace = true
+halite-audit.workspace = true
+halite-db = { workspace = true, features = ["sqlite-import"] }
 axum.workspace = true
 http-body-util.workspace = true
 hyper-rustls.workspace = true
@@ -36,6 +38,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+halite-db = { workspace = true, features = ["testing", "sqlite-import"] }
 halite-agent = { path = "../halite-agent" }
 http-body-util.workspace = true
 tempfile.workspace = true
