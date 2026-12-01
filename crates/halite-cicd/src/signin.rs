@@ -83,8 +83,12 @@ pub fn cookie_value(headers: &HeaderMap, https: bool) -> Option<String> {
 /// Rejects state-changing requests whose `Origin` isn't the dashboard's own.
 pub async fn check_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
     // Webhooks come from other services (no Origin); they're authenticated by signature.
-    let webhook = request.uri().path().starts_with("/hooks/");
-    if !webhook && !halite_ui::web::same_origin(request.method(), request.headers(), &state.public_origin) {
+    // The app's API is called by the app, not a browser: it takes no cookies, only Bearer
+    // tokens (and device signatures for actions), so cross-site requests can't use it.
+    let path = request.uri().path();
+    let not_browser = path.starts_with("/hooks/") || path.starts_with("/api/");
+    if !not_browser && !halite_ui::web::same_origin(request.method(), request.headers(), &state.public_origin)
+    {
         return (StatusCode::FORBIDDEN, "Forbidden: this request didn't come from the dashboard.")
             .into_response();
     }
