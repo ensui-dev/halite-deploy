@@ -43,6 +43,8 @@ pub struct AppState {
     pub public_url: String,
     /// Signing in through Halite ID, when configured.
     pub sso: Option<Arc<crate::sso::Sso>>,
+    /// The JSON API's rate limits.
+    pub api_limits: Arc<crate::api::Limits>,
 }
 
 /// What the dashboard needs to print enrolment commands.
@@ -76,6 +78,7 @@ impl AppState {
             keys: None,
             public_url: public_url.trim_end_matches('/').to_owned(),
             sso: None,
+            api_limits: Arc::default(),
         }
     }
 
@@ -124,6 +127,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::account_pages::routes())
         .merge(crate::signin::routes())
         .merge(crate::sso::routes())
+        .merge(crate::api::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
         .with_state(state);

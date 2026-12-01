@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "halite-agent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "halite-cicd-proto",
  "halite-core",
@@ -636,8 +636,8 @@ dependencies = [
 
 [[package]]
 name = "halite-audit"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "sqlx",
  "tracing",
@@ -645,8 +645,8 @@ dependencies = [
 
 [[package]]
 name = "halite-auth"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "argon2",
  "ring",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "halite-cicd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "halite-agent",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "halite-cicd-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "serde",
@@ -700,16 +700,16 @@ dependencies = [
 
 [[package]]
 name = "halite-core"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "halite-db"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "ring",
  "rustix",
@@ -721,8 +721,8 @@ dependencies = [
 
 [[package]]
 name = "halite-oidc"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "bytes",
  "http",
@@ -739,8 +739,8 @@ dependencies = [
 
 [[package]]
 name = "halite-ui"
-version = "0.4.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.4.0#7049009d004befcdd6df2e395620795258bea95a"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?rev=e07a7b79dd2ad999be1c728c5bcd99b3c386b023#e07a7b79dd2ad999be1c728c5bcd99b3c386b023"
 dependencies = [
  "axum",
  "maud",
