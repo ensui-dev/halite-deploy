@@ -174,6 +174,10 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
     assert!(
         page.contains(&format!(r#"sse-connect="/jobs/{job}/events?after=0""#)) && page.contains("Rollback")
     );
+    assert!(
+        page.contains(r#"id="job-state" sse-swap="state" hx-swap="innerHTML""#),
+        "state events replace the summary inside, so the element keeps listening"
+    );
     let events = w
         .app
         .clone()
