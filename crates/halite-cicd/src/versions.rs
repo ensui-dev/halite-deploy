@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use halite_cicd_proto::Version;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::ca::unix_now;
 use crate::registry::{ImageRef, RegistryClient};
@@ -41,7 +41,7 @@ fn secs(d: Duration) -> i64 {
 /// # Errors
 /// The database error.
 pub async fn set_credentials(
-    pool: &SqlitePool,
+    pool: &PgPool,
     keys: &Sealer,
     host: &str,
     username: &str,
@@ -49,7 +49,7 @@ pub async fn set_credentials(
 ) -> Result<(), sqlx::Error> {
     let boxed = keys.seal(&format!("registry:{host}"), secret.as_bytes());
     sqlx::query(
-        "INSERT INTO registry_credentials (host, username, secret, updated_at) VALUES (?, ?, ?, ?) \
+        "INSERT INTO registry_credentials (host, username, secret, updated_at) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (host) DO UPDATE SET username = excluded.username, secret = excluded.secret, updated_at = excluded.updated_at",
     )
     .bind(host)
@@ -65,8 +65,8 @@ pub async fn set_credentials(
 ///
 /// # Errors
 /// The database error.
-pub async fn remove_credentials(pool: &SqlitePool, host: &str) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM registry_credentials WHERE host = ?")
+pub async fn remove_credentials(pool: &PgPool, host: &str) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM registry_credentials WHERE host = $1")
         .bind(host)
         .execute(pool)
         .await?
@@ -78,14 +78,14 @@ pub async fn remove_credentials(pool: &SqlitePool, host: &str) -> Result<bool, s
 ///
 /// # Errors
 /// The database error.
-pub async fn credential_hosts(pool: &SqlitePool) -> Result<Vec<(String, String)>, sqlx::Error> {
+pub async fn credential_hosts(pool: &PgPool) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as("SELECT host, username FROM registry_credentials ORDER BY host").fetch_all(pool).await
 }
 
-async fn credentials(pool: &SqlitePool, keys: Option<&Sealer>, host: &str) -> Option<(String, String)> {
+async fn credentials(pool: &PgPool, keys: Option<&Sealer>, host: &str) -> Option<(String, String)> {
     let keys = keys?;
     let row: Option<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT username, secret FROM registry_credentials WHERE host = ?")
+        sqlx::query_as("SELECT username, secret FROM registry_credentials WHERE host = $1")
             .bind(host)
             .fetch_optional(pool)
             .await
@@ -95,9 +95,9 @@ async fn credentials(pool: &SqlitePool, keys: Option<&Sealer>, host: &str) -> Op
     Some((user, String::from_utf8(secret).ok()?))
 }
 
-async fn cached(pool: &SqlitePool, project_id: i64) -> Option<Versions> {
+async fn cached(pool: &PgPool, project_id: i64) -> Option<Versions> {
     let row: Option<(String, Option<String>, i64)> =
-        sqlx::query_as("SELECT versions, error, fetched_at FROM version_cache WHERE project_id = ?")
+        sqlx::query_as("SELECT versions, error, fetched_at FROM version_cache WHERE project_id = $1")
             .bind(project_id)
             .fetch_optional(pool)
             .await
@@ -114,7 +114,7 @@ async fn cached(pool: &SqlitePool, project_id: i64) -> Option<Versions> {
 /// The project's versions: from the cache while fresh, else (or with `force`) read from
 /// the registry and cached.
 pub async fn get(
-    pool: &SqlitePool,
+    pool: &PgPool,
     client: &RegistryClient,
     keys: Option<&Sealer>,
     project_id: i64,
@@ -161,7 +161,7 @@ pub async fn get(
     };
     let names: Vec<String> = result.versions.iter().map(ToString::to_string).collect();
     let stored = sqlx::query(
-        "INSERT INTO version_cache (project_id, versions, error, fetched_at) VALUES (?, ?, ?, ?) \
+        "INSERT INTO version_cache (project_id, versions, error, fetched_at) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (project_id) DO UPDATE SET versions = excluded.versions, error = excluded.error, fetched_at = excluded.fetched_at",
     )
     .bind(project_id)
@@ -181,13 +181,13 @@ pub async fn get(
 /// # Errors
 /// The database error.
 pub async fn new_webhook_secret(
-    pool: &SqlitePool,
+    pool: &PgPool,
     keys: &Sealer,
     project_id: i64,
 ) -> Result<String, sqlx::Error> {
     let secret = halite_auth::token::hex(&halite_auth::token::random::<32>());
     let sealed = keys.seal(&format!("webhook:{project_id}"), secret.as_bytes());
-    sqlx::query("UPDATE projects SET webhook_secret = ? WHERE id = ?")
+    sqlx::query("UPDATE projects SET webhook_secret = $1 WHERE id = $2")
         .bind(sealed)
         .bind(project_id)
         .execute(pool)
@@ -199,14 +199,14 @@ pub async fn new_webhook_secret(
 /// `X-Hub-Signature-256: sha256=<hex>` or Forgejo/Gitea's `X-Forgejo-Signature` /
 /// `X-Gitea-Signature: <hex>`, checked in constant time.
 pub async fn webhook_signed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     keys: &Sealer,
     project_id: i64,
     headers: &axum::http::HeaderMap,
     body: &[u8],
 ) -> bool {
     let Ok(Some((Some(sealed),))) =
-        sqlx::query_as::<_, (Option<Vec<u8>>,)>("SELECT webhook_secret FROM projects WHERE id = ?")
+        sqlx::query_as::<_, (Option<Vec<u8>>,)>("SELECT webhook_secret FROM projects WHERE id = $1")
             .bind(project_id)
             .fetch_optional(pool)
             .await

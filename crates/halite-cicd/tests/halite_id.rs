@@ -75,14 +75,14 @@ async fn provider() -> Arc<Provider> {
 
 struct Site {
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     provider: Arc<Provider>,
     _dir: tempfile::TempDir,
 }
 
 async fn site() -> Site {
     let dir = tempfile::tempdir().unwrap();
-    let pool = db::open(&dir.path().join("data")).await.unwrap();
+    let pool = db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
     let provider = provider().await;
     let secret_file = dir.path().join("oidc-secret");
     std::fs::write(&secret_file, "hcs_test\n").unwrap();

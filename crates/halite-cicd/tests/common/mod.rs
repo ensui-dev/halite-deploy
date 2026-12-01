@@ -25,7 +25,7 @@ pub const WAIT: Duration = Duration::from_secs(5);
 pub struct Plane {
     pub _dir: tempfile::TempDir,
     pub data: std::path::PathBuf,
-    pub pool: sqlx::SqlitePool,
+    pub pool: sqlx::PgPool,
     pub ca: Arc<Ca>,
     pub hub: Arc<Hub>,
     pub port: u16,
@@ -50,7 +50,7 @@ pub async fn plane(timing: HubTiming) -> Plane {
 pub async fn plane_named(timing: HubTiming, server_name: &str) -> Plane {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let pool = db::open(&data).await.unwrap();
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
     let ca = Arc::new(Ca::load_or_create(&data, server_name).unwrap());
     let hub = Hub::new(pool.clone(), ca.clone(), timing);
     let acceptor = hub.acceptor().unwrap();

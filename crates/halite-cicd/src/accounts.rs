@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use halite_auth::{password, token, totp};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::ca::unix_now;
 
@@ -157,11 +157,11 @@ macro_rules! select_users {
 ///
 /// # Errors
 /// [`AccountError::Exists`].
-pub async fn add(pool: &SqlitePool, login: &str, role: Role) -> Result<String, AccountError> {
+pub async fn add(pool: &PgPool, login: &str, role: Role) -> Result<String, AccountError> {
     // The first admin becomes the owner.
     let inserted = sqlx::query(
         "INSERT INTO users (login, role, created_at, is_owner) \
-         VALUES (?, ?, ?, ? = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE is_owner = 1))",
+         VALUES ($1, $2, $3, $4 = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE is_owner))",
     )
     .bind(login)
     .bind(role.as_str())
@@ -185,30 +185,32 @@ pub async fn add(pool: &SqlitePool, login: &str, role: Role) -> Result<String, A
 ///
 /// # Errors
 /// [`AccountError::NotFound`].
-pub async fn reset(pool: &SqlitePool, login: &str) -> Result<String, AccountError> {
+pub async fn reset(pool: &PgPool, login: &str) -> Result<String, AccountError> {
     let user = find(pool, login).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL, disabled_at = NULL WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL, disabled_at = NULL WHERE id = $1")
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
     tx.commit().await?;
     setup_link(pool, login).await
 }
 
-async fn setup_link(pool: &SqlitePool, login: &str) -> Result<String, AccountError> {
+async fn setup_link(pool: &PgPool, login: &str) -> Result<String, AccountError> {
     let user = find(pool, login).await?;
     let secret = token::new_token("hs1_");
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM user_setups WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO user_setups (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-        .bind(token::hash(&secret))
-        .bind(user.id)
-        .bind(now())
-        .bind(now() + secs(SETUP_LIFETIME))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query("DELETE FROM user_setups WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO user_setups (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(token::hash(&secret))
+    .bind(user.id)
+    .bind(now())
+    .bind(now() + secs(SETUP_LIFETIME))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(secret)
 }
@@ -217,19 +219,19 @@ async fn setup_link(pool: &SqlitePool, login: &str) -> Result<String, AccountErr
 ///
 /// # Errors
 /// [`AccountError::NotFound`].
-pub async fn disable(pool: &SqlitePool, login: &str) -> Result<(), AccountError> {
+pub async fn disable(pool: &PgPool, login: &str) -> Result<(), AccountError> {
     let user = find(pool, login).await?;
     if user.owner {
         return Err(AccountError::Owner(login.to_owned()));
     }
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?")
+    sqlx::query("UPDATE users SET disabled_at = coalesce(disabled_at, $1) WHERE id = $2")
         .bind(now())
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM user_setups WHERE user_id = ?").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM user_setups WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -238,8 +240,8 @@ pub async fn disable(pool: &SqlitePool, login: &str) -> Result<(), AccountError>
 ///
 /// # Errors
 /// [`AccountError::NotFound`].
-pub async fn find(pool: &SqlitePool, login: &str) -> Result<UserRow, AccountError> {
-    sqlx::query_as::<_, UserRow>(select_users!("WHERE login = ?"))
+pub async fn find(pool: &PgPool, login: &str) -> Result<UserRow, AccountError> {
+    sqlx::query_as::<_, UserRow>(select_users!("WHERE login = $1"))
         .bind(login)
         .fetch_optional(pool)
         .await?
@@ -251,9 +253,11 @@ pub async fn find(pool: &SqlitePool, login: &str) -> Result<UserRow, AccountErro
 ///
 /// # Errors
 /// The database error.
-pub async fn exists(pool: &SqlitePool, login: &str) -> Result<bool, sqlx::Error> {
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT 1 FROM users WHERE login = ?").bind(login).fetch_optional(pool).await?;
+pub async fn exists(pool: &PgPool, login: &str) -> Result<bool, sqlx::Error> {
+    let row: Option<(i64,)> = sqlx::query_as("SELECT 1::bigint FROM users WHERE login = $1")
+        .bind(login)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.is_some())
 }
 
@@ -261,7 +265,7 @@ pub async fn exists(pool: &SqlitePool, login: &str) -> Result<bool, sqlx::Error>
 ///
 /// # Errors
 /// The database error.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<UserRow>, AccountError> {
+pub async fn list(pool: &PgPool) -> Result<Vec<UserRow>, AccountError> {
     Ok(sqlx::query_as::<_, UserRow>(select_users!("ORDER BY login")).fetch_all(pool).await?)
 }
 
@@ -269,17 +273,17 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<UserRow>, AccountError> {
 ///
 /// # Errors
 /// [`AccountError::BadSetup`].
-pub async fn setup_user(pool: &SqlitePool, setup_token: &str) -> Result<UserRow, AccountError> {
+pub async fn setup_user(pool: &PgPool, setup_token: &str) -> Result<UserRow, AccountError> {
     let row: Option<(i64,)> = sqlx::query_as(
         "SELECT s.user_id FROM user_setups s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = ? AND s.used_at IS NULL AND s.expires_at > ? AND u.disabled_at IS NULL",
+         WHERE s.token_hash = $1 AND s.used_at IS NULL AND s.expires_at > $2 AND u.disabled_at IS NULL",
     )
     .bind(token::hash(setup_token))
     .bind(now())
     .fetch_optional(pool)
     .await?;
     let Some((id,)) = row else { return Err(AccountError::BadSetup) };
-    sqlx::query_as::<_, UserRow>(select_users!("WHERE id = ?"))
+    sqlx::query_as::<_, UserRow>(select_users!("WHERE id = $1"))
         .bind(id)
         .fetch_one(pool)
         .await
@@ -292,7 +296,7 @@ pub async fn setup_user(pool: &SqlitePool, setup_token: &str) -> Result<UserRow,
 /// # Errors
 /// [`AccountError::BadSetup`], [`AccountError::Password`] or [`AccountError::BadCode`].
 pub async fn complete_setup(
-    pool: &SqlitePool,
+    pool: &PgPool,
     setup_token: &str,
     new_password: String,
     secret_b32: &str,
@@ -308,15 +312,16 @@ pub async fn complete_setup(
         .await
         .map_err(|_| AccountError::SignIn)?;
     let mut tx = pool.begin().await?;
-    let consumed = sqlx::query("UPDATE user_setups SET used_at = ? WHERE token_hash = ? AND used_at IS NULL")
-        .bind(now())
-        .bind(token::hash(setup_token))
-        .execute(&mut *tx)
-        .await?;
+    let consumed =
+        sqlx::query("UPDATE user_setups SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL")
+            .bind(now())
+            .bind(token::hash(setup_token))
+            .execute(&mut *tx)
+            .await?;
     if consumed.rows_affected() != 1 {
         return Err(AccountError::BadSetup);
     }
-    sqlx::query("UPDATE users SET password_hash = ?, totp_secret = ?, totp_last_step = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = $1, totp_secret = $2, totp_last_step = $3 WHERE id = $4")
         .bind(hash)
         .bind(totp::base32_encode(&secret))
         .bind(i64::try_from(step).unwrap_or(i64::MAX))
@@ -340,7 +345,7 @@ pub struct Origin {
 }
 
 async fn new_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     user_id: i64,
     stage: &str,
     origin: &Origin,
@@ -349,7 +354,7 @@ async fn new_session(
     let lifetime = if stage == "full" { ABSOLUTE_LIFETIME } else { PASSWORD_STAGE_LIFETIME };
     sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, stage, csrf, created_at, last_seen_at, expires_at, address, user_agent) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(token::hash(&secret))
     .bind(user_id)
@@ -370,13 +375,13 @@ async fn new_session(
 /// # Errors
 /// [`AccountError::SignIn`] for any failure (unknown, disabled, not set up, wrong password).
 pub async fn sign_in_password(
-    pool: &SqlitePool,
+    pool: &PgPool,
     login: &str,
     given: String,
     origin: &Origin,
 ) -> Result<String, AccountError> {
     let row: Option<SignInRow> =
-        sqlx::query_as("SELECT id, password_hash, disabled_at, totp_secret FROM users WHERE login = ?")
+        sqlx::query_as("SELECT id, password_hash, disabled_at, totp_secret FROM users WHERE login = $1")
             .bind(login)
             .fetch_optional(pool)
             .await?;
@@ -404,14 +409,14 @@ pub async fn sign_in_password(
 /// # Errors
 /// [`AccountError::SignIn`] for any failure (expired step, wrong or reused code).
 pub async fn sign_in_code(
-    pool: &SqlitePool,
+    pool: &PgPool,
     pending: &str,
     code: &str,
     origin: &Origin,
 ) -> Result<String, AccountError> {
     let row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT u.id, u.totp_secret, u.totp_last_step FROM sessions s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = ? AND s.stage = 'password' AND s.expires_at > ? AND u.disabled_at IS NULL",
+         WHERE s.token_hash = $1 AND s.stage = 'password' AND s.expires_at > $2 AND u.disabled_at IS NULL",
     )
     .bind(token::hash(pending))
     .bind(now())
@@ -424,7 +429,7 @@ pub async fn sign_in_code(
     let mut tx = pool.begin().await?;
     // Record the step only if it's newer: two submissions of one code can't both pass.
     let used = sqlx::query(
-        "UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+        "UPDATE users SET totp_last_step = $1 WHERE id = $2 AND (totp_last_step IS NULL OR totp_last_step < $3)",
     )
     .bind(i64::try_from(step).unwrap_or(i64::MAX))
     .bind(user_id)
@@ -434,7 +439,7 @@ pub async fn sign_in_code(
     if used.rows_affected() != 1 {
         return Err(AccountError::SignIn);
     }
-    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
         .bind(token::hash(pending))
         .execute(&mut *tx)
         .await?;
@@ -486,7 +491,7 @@ fn usable_login(login: &str) -> bool {
 /// [`SsoRefusal`] for a disabled account, a missing login, or a login tied to another
 /// identity.
 pub async fn sign_in_sso(
-    pool: &SqlitePool,
+    pool: &PgPool,
     subject: &str,
     login: Option<&str>,
     role: Role,
@@ -495,7 +500,7 @@ pub async fn sign_in_sso(
 ) -> Result<(String, String, SsoAccount), SsoRefusal> {
     let mut tx = pool.begin().await?;
     let by_subject: Option<(i64, String, Option<i64>)> =
-        sqlx::query_as("SELECT id, login, disabled_at FROM users WHERE oidc_subject = ?")
+        sqlx::query_as("SELECT id, login, disabled_at FROM users WHERE oidc_subject = $1")
             .bind(subject)
             .fetch_optional(&mut *tx)
             .await?;
@@ -507,7 +512,7 @@ pub async fn sign_in_sso(
     } else {
         let login = login.map(str::to_lowercase).filter(|l| usable_login(l)).ok_or(SsoRefusal::NoLogin)?;
         let by_login: Option<(i64, Option<String>, Option<i64>)> =
-            sqlx::query_as("SELECT id, oidc_subject, disabled_at FROM users WHERE login = ?")
+            sqlx::query_as("SELECT id, oidc_subject, disabled_at FROM users WHERE login = $1")
                 .bind(&login)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -515,7 +520,7 @@ pub async fn sign_in_sso(
             Some((_, Some(_), _)) => return Err(SsoRefusal::Conflict(login)),
             Some((_, None, Some(_))) => return Err(SsoRefusal::Disabled),
             Some((id, None, None)) => {
-                sqlx::query("UPDATE users SET oidc_subject = ? WHERE id = ?")
+                sqlx::query("UPDATE users SET oidc_subject = $1 WHERE id = $2")
                     .bind(subject)
                     .bind(id)
                     .execute(&mut *tx)
@@ -523,21 +528,21 @@ pub async fn sign_in_sso(
                 (id, login, SsoAccount::Linked)
             }
             None => {
-                let done = sqlx::query(
-                    "INSERT INTO users (login, role, created_at, oidc_subject) VALUES (?, ?, ?, ?)",
+                let (id,): (i64,) = sqlx::query_as(
+                    "INSERT INTO users (login, role, created_at, oidc_subject) VALUES ($1, $2, $3, $4) RETURNING id",
                 )
                 .bind(&login)
                 .bind(role.as_str())
                 .bind(now())
                 .bind(subject)
-                .execute(&mut *tx)
+                .fetch_one(&mut *tx)
                 .await?;
-                (done.last_insert_rowid(), login, SsoAccount::Created)
+                (id, login, SsoAccount::Created)
             }
         }
     };
     // Halite ID never changes the local admin's or the owner's role.
-    sqlx::query("UPDATE users SET role = ? WHERE id = ? AND login != ? AND is_owner = 0")
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND login != $3 AND NOT is_owner")
         .bind(role.as_str())
         .bind(id)
         .bind(local_admin)
@@ -551,8 +556,8 @@ pub async fn sign_in_sso(
 ///
 /// # Errors
 /// The database error.
-pub async fn uses_halite_id(pool: &SqlitePool, user_id: i64) -> Result<bool, sqlx::Error> {
-    let row: Option<(Option<String>,)> = sqlx::query_as("SELECT oidc_subject FROM users WHERE id = ?")
+pub async fn uses_halite_id(pool: &PgPool, user_id: i64) -> Result<bool, sqlx::Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as("SELECT oidc_subject FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_optional(pool)
         .await?;
@@ -564,11 +569,11 @@ pub async fn uses_halite_id(pool: &SqlitePool, user_id: i64) -> Result<bool, sql
 ///
 /// # Errors
 /// The database error.
-pub async fn session(pool: &SqlitePool, secret: &str) -> Result<Option<Session>, sqlx::Error> {
+pub async fn session(pool: &PgPool, secret: &str) -> Result<Option<Session>, sqlx::Error> {
     let hash = token::hash(secret);
     let row: Option<(i64, String, String, i64)> = sqlx::query_as(
         "SELECT s.user_id, s.stage, s.csrf, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = ? AND s.expires_at > ? AND s.last_seen_at > ? AND u.disabled_at IS NULL",
+         WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.last_seen_at > $3 AND u.disabled_at IS NULL",
     )
     .bind(&hash)
     .bind(now())
@@ -577,14 +582,14 @@ pub async fn session(pool: &SqlitePool, secret: &str) -> Result<Option<Session>,
     .await?;
     let Some((user_id, stage, csrf, last_seen)) = row else { return Ok(None) };
     if now() - last_seen >= TOUCH_EVERY {
-        sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+        sqlx::query("UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2")
             .bind(now())
             .bind(&hash)
             .execute(pool)
             .await?;
     }
     let user =
-        sqlx::query_as::<_, UserRow>(select_users!("WHERE id = ?")).bind(user_id).fetch_one(pool).await?;
+        sqlx::query_as::<_, UserRow>(select_users!("WHERE id = $1")).bind(user_id).fetch_one(pool).await?;
     Ok(Some(Session { user, stage, csrf }))
 }
 
@@ -592,8 +597,8 @@ pub async fn session(pool: &SqlitePool, secret: &str) -> Result<Option<Session>,
 ///
 /// # Errors
 /// The database error.
-pub async fn sign_out(pool: &SqlitePool, secret: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM sessions WHERE token_hash = ?").bind(token::hash(secret)).execute(pool).await?;
+pub async fn sign_out(pool: &PgPool, secret: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(token::hash(secret)).execute(pool).await?;
     Ok(())
 }
 
@@ -601,11 +606,11 @@ pub async fn sign_out(pool: &SqlitePool, secret: &str) -> Result<(), sqlx::Error
 ///
 /// # Errors
 /// [`AccountError::NotFound`].
-pub async fn set_role(pool: &SqlitePool, login: &str, role: Role) -> Result<(), AccountError> {
+pub async fn set_role(pool: &PgPool, login: &str, role: Role) -> Result<(), AccountError> {
     if role != Role::Admin && find(pool, login).await?.owner {
         return Err(AccountError::Owner(login.to_owned()));
     }
-    let r = sqlx::query("UPDATE users SET role = ? WHERE login = ?")
+    let r = sqlx::query("UPDATE users SET role = $1 WHERE login = $2")
         .bind(role.as_str())
         .bind(login)
         .execute(pool)
@@ -620,14 +625,14 @@ pub async fn set_role(pool: &SqlitePool, login: &str, role: Role) -> Result<(), 
 ///
 /// # Errors
 /// [`AccountError::NotFound`] or [`AccountError::NotAdmin`].
-pub async fn transfer_ownership(pool: &SqlitePool, login: &str) -> Result<(), AccountError> {
+pub async fn transfer_ownership(pool: &PgPool, login: &str) -> Result<(), AccountError> {
     let user = find(pool, login).await?;
     if user.role() != Role::Admin || user.disabled_at.is_some() {
         return Err(AccountError::NotAdmin(login.to_owned()));
     }
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE users SET is_owner = 0 WHERE is_owner = 1").execute(&mut *tx).await?;
-    sqlx::query("UPDATE users SET is_owner = 1 WHERE id = ?").bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE users SET is_owner = false WHERE is_owner").execute(&mut *tx).await?;
+    sqlx::query("UPDATE users SET is_owner = true WHERE id = $1").bind(user.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -636,7 +641,7 @@ pub async fn transfer_ownership(pool: &SqlitePool, login: &str) -> Result<(), Ac
 ///
 /// # Errors
 /// The database error.
-pub async fn active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+pub async fn active_admins(pool: &PgPool) -> Result<i64, sqlx::Error> {
     let (n,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL")
             .fetch_one(pool)
@@ -646,14 +651,9 @@ pub async fn active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
 
 /// Checks a user's current password and a fresh code (marking the code used), for
 /// changes to the account itself.
-async fn reauthenticate(
-    pool: &SqlitePool,
-    user_id: i64,
-    given: String,
-    code: &str,
-) -> Result<(), AccountError> {
+async fn reauthenticate(pool: &PgPool, user_id: i64, given: String, code: &str) -> Result<(), AccountError> {
     let row: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT password_hash, totp_secret, totp_last_step FROM users WHERE id = ? AND disabled_at IS NULL",
+        "SELECT password_hash, totp_secret, totp_last_step FROM users WHERE id = $1 AND disabled_at IS NULL",
     )
     .bind(user_id)
     .fetch_optional(pool)
@@ -668,7 +668,7 @@ async fn reauthenticate(
         .ok_or(AccountError::SignIn)?;
     let step = i64::try_from(step).unwrap_or(i64::MAX);
     let used = sqlx::query(
-        "UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+        "UPDATE users SET totp_last_step = $1 WHERE id = $2 AND (totp_last_step IS NULL OR totp_last_step < $3)",
     )
     .bind(step)
     .bind(user_id)
@@ -684,7 +684,7 @@ async fn reauthenticate(
 /// # Errors
 /// [`AccountError::SignIn`] (wrong password or code) or [`AccountError::Password`].
 pub async fn change_password(
-    pool: &SqlitePool,
+    pool: &PgPool,
     user_id: i64,
     current: String,
     code: &str,
@@ -699,12 +699,12 @@ pub async fn change_password(
         .await
         .map_err(|_| AccountError::SignIn)?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(hash)
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(user_id)
         .bind(token::hash(keep))
         .execute(&mut *tx)
@@ -720,7 +720,7 @@ pub async fn change_password(
 /// [`AccountError::SignIn`] (wrong password or current code) or
 /// [`AccountError::BadCode`] (the new code doesn't match the new secret).
 pub async fn replace_totp(
-    pool: &SqlitePool,
+    pool: &PgPool,
     user_id: i64,
     current: String,
     code: &str,
@@ -733,13 +733,13 @@ pub async fn replace_totp(
     let new_step = totp::verify(&secret, new_code, unix_now(), None).ok_or(AccountError::BadCode)?;
     reauthenticate(pool, user_id, current, code).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE users SET totp_secret = ?, totp_last_step = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET totp_secret = $1, totp_last_step = $2 WHERE id = $3")
         .bind(totp::base32_encode(&secret))
         .bind(i64::try_from(new_step).unwrap_or(i64::MAX))
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(user_id)
         .bind(token::hash(keep))
         .execute(&mut *tx)
@@ -770,13 +770,13 @@ pub struct SessionInfo {
 /// # Errors
 /// The database error.
 pub async fn user_sessions(
-    pool: &SqlitePool,
+    pool: &PgPool,
     user_id: i64,
     current: &str,
 ) -> Result<Vec<SessionInfo>, sqlx::Error> {
     sqlx::query_as::<_, SessionInfo>(
-        "SELECT rowid AS id, created_at, last_seen_at, address, user_agent, token_hash = ? AS current FROM sessions \
-         WHERE user_id = ? AND stage = 'full' AND expires_at > ? AND last_seen_at > ? ORDER BY last_seen_at DESC",
+        "SELECT id, created_at, last_seen_at, address, user_agent, token_hash = $1 AS current FROM sessions \
+         WHERE user_id = $2 AND stage = 'full' AND expires_at > $3 AND last_seen_at > $4 ORDER BY last_seen_at DESC",
     )
     .bind(token::hash(current))
     .bind(user_id)
@@ -791,12 +791,12 @@ pub async fn user_sessions(
 /// # Errors
 /// The database error.
 pub async fn end_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     user_id: i64,
     session_id: i64,
     current: &str,
 ) -> Result<bool, sqlx::Error> {
-    let r = sqlx::query("DELETE FROM sessions WHERE rowid = ? AND user_id = ? AND token_hash != ?")
+    let r = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2 AND token_hash != $3")
         .bind(session_id)
         .bind(user_id)
         .bind(token::hash(current))
@@ -809,8 +809,8 @@ pub async fn end_session(
 ///
 /// # Errors
 /// The database error.
-pub async fn end_other_sessions(pool: &SqlitePool, user_id: i64, current: &str) -> Result<u64, sqlx::Error> {
-    let r = sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+pub async fn end_other_sessions(pool: &PgPool, user_id: i64, current: &str) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(user_id)
         .bind(token::hash(current))
         .execute(pool)
@@ -822,13 +822,13 @@ pub async fn end_other_sessions(pool: &SqlitePool, user_id: i64, current: &str) 
 ///
 /// # Errors
 /// The database error.
-pub async fn prune(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?")
+pub async fn prune(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= $1 OR last_seen_at <= $2")
         .bind(now())
         .bind(now() - secs(IDLE_LIFETIME))
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM user_setups WHERE expires_at <= ? AND used_at IS NULL")
+    sqlx::query("DELETE FROM user_setups WHERE expires_at <= $1 AND used_at IS NULL")
         .bind(now())
         .execute(pool)
         .await?;
@@ -840,9 +840,10 @@ mod tests {
     use super::*;
     use crate::db;
 
-    async fn pool() -> (tempfile::TempDir, SqlitePool) {
+    async fn pool() -> (tempfile::TempDir, PgPool) {
         let dir = tempfile::tempdir().unwrap();
-        let pool = db::open(&dir.path().join("data")).await.unwrap();
+        let pool =
+            db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
         (dir, pool)
     }
 
@@ -921,7 +922,7 @@ mod tests {
     }
 
     /// Adds a user and completes setup; returns the TOTP secret.
-    async fn ready_user(pool: &SqlitePool, login: &str, role: Role) -> String {
+    async fn ready_user(pool: &PgPool, login: &str, role: Role) -> String {
         let link = add(pool, login, role).await.unwrap();
         let secret = totp::base32_encode(&totp::new_secret());
         complete_setup(pool, &link, "a long enough passphrase".into(), &secret, &code_for(&secret, -1))

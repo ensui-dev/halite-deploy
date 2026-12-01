@@ -23,6 +23,11 @@
 //!   enrolment command is printed for every agent (each picks up its new certificate on
 //!   its next reconnect)
 //!
+//! Moving to PostgreSQL (once, see the migrate module):
+//! - `halite-cicd migrate-from-sqlite <halite.db> [--config PATH]`: copy an installation's
+//!   old SQLite database into the configured, new and empty PostgreSQL database (control
+//!   plane stopped; the SQLite file isn't changed)
+//!
 //! Backups (see the backup module):
 //! - `halite-cicd backup [--to DIR] [--keep N] [--config PATH]`: a consistent copy of the
 //!   database, the CA and secret.key under DIR (default `<data_dir>/backups`), keeping the
@@ -62,6 +67,7 @@ enum Command {
     Registry { config: PathBuf, action: RegistryAction },
     Backup { config: PathBuf, to: Option<PathBuf>, keep: usize },
     Restore { config: PathBuf, from: PathBuf },
+    MigrateFromSqlite { config: PathBuf, from: PathBuf },
     Ca { config: PathBuf, rotate: bool },
     Usage,
 }
@@ -110,12 +116,29 @@ fn backup_options(mut rest: &[String]) -> Option<(Option<PathBuf>, usize, &[Stri
     }
 }
 
-fn parse(args: &[String]) -> Command {
-    let config = |rest: &[String]| match rest {
+/// `restore <backup>` and `migrate-from-sqlite <halite.db>`: a command reading one path.
+fn from_file(cmd: &str, from: &str, rest: &[String]) -> Command {
+    let from = PathBuf::from(from);
+    config_path(rest).map_or(Command::Usage, |config| {
+        if cmd == "restore" {
+            Command::Restore { config, from }
+        } else {
+            Command::MigrateFromSqlite { config, from }
+        }
+    })
+}
+
+/// The configuration file named by the trailing `--config PATH`, or the default.
+fn config_path(rest: &[String]) -> Option<PathBuf> {
+    match rest {
         [] => Some(PathBuf::from(config::DEFAULT_PATH)),
         [flag, path] if flag == "--config" => Some(PathBuf::from(path)),
         _ => None,
-    };
+    }
+}
+
+fn parse(args: &[String]) -> Command {
+    let config = config_path;
     match args {
         [flag] if flag == "--version" || flag == "-V" => Command::Version,
         [cmd, rest @ ..] if cmd == "check" => {
@@ -188,8 +211,11 @@ fn parse(args: &[String]) -> Command {
         [cmd, sub, rest @ ..] if cmd == "ca" && (sub == "show" || sub == "rotate") => {
             config(rest).map_or(Command::Usage, |config| Command::Ca { config, rotate: sub == "rotate" })
         }
-        [cmd, from, rest @ ..] if cmd == "restore" && !from.starts_with("--") => config(rest)
-            .map_or(Command::Usage, |config| Command::Restore { config, from: PathBuf::from(from) }),
+        [cmd, from, rest @ ..]
+            if (cmd == "restore" || cmd == "migrate-from-sqlite") && !from.starts_with("--") =>
+        {
+            from_file(cmd, from, rest)
+        }
         [cmd, sub, rest @ ..] if cmd == "registry" => {
             let (action, rest): (Option<RegistryAction>, &[String]) = match (sub.as_str(), rest) {
                 ("list", rest) => (Some(RegistryAction::List), rest),
@@ -226,10 +252,10 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
         return Ok(());
     }
     let _lock = halite_cicd::backup::lock(&config.data_dir).map_err(|e| match e {
-        halite_cicd::backup::BackupError::Running(_) => {
+        halite_cicd::backup::LockError::Running { .. } => {
             "the control plane is running: stop it first (systemctl stop halite-cicd), then rotate".to_owned()
         }
-        other => other.to_string(),
+        other @ halite_cicd::backup::LockError::Io { .. } => other.to_string(),
     })?;
     let old = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
     let aside = config.data_dir.join(format!("ca.old-{}", halite_cicd::backup::stamp(unix_now())));
@@ -244,7 +270,7 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
             return Err(format!("cannot create the new CA (the old one is back in place): {e}"));
         }
     };
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let detail = format!("{} -> {}", &old.fingerprint[..16], &new.fingerprint[..16]);
     audit_cli(&pool, "ca.rotate", "agents CA", Some(&detail)).await;
     println!("Old CA: {}\n  kept in {}", describe(&old), aside.display());
@@ -276,10 +302,9 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
 }
 
 async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Result<(), String> {
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let into = to.unwrap_or_else(|| config.data_dir.join("backups"));
-    let done =
-        halite_cicd::backup::create(&pool, &config.data_dir, &into, keep).await.map_err(|e| e.to_string())?;
+    let done = halite_cicd::backup::create(config, &into, keep).map_err(|e| e.to_string())?;
     audit_cli(&pool, "backup.create", &done.display().to_string(), None).await;
     println!(
         "Backup written to {} (keeping the newest {keep}). Copy it off this server too, encrypted: it holds the CA key and secret.key.",
@@ -288,20 +313,33 @@ async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Re
     Ok(())
 }
 
+async fn migrate_command(config: &Config, from: &Path) -> Result<(), String> {
+    let counts = halite_cicd::migrate::from_sqlite(config, from).await?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
+    audit_cli(&pool, "db.migrate_from_sqlite", &from.display().to_string(), None).await;
+    println!("Copied {} into the PostgreSQL database:", from.display());
+    for (table, rows) in counts {
+        println!("  {table}: {rows}");
+    }
+    println!(
+        "{} is unchanged (keep it until the new database has run for a while).\nStart the control plane again: systemctl start halite-cicd",
+        from.display()
+    );
+    Ok(())
+}
+
 async fn restore_command(config: &Config, from: &Path) -> Result<(), String> {
-    let aside = halite_cicd::backup::restore(from, &config.data_dir).await.map_err(|e| e.to_string())?;
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let aside = halite_cicd::backup::restore(config, from).map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     audit_cli(&pool, "backup.restore", &from.display().to_string(), None).await;
     println!("Restored {} into {}.", from.display(), config.data_dir.display());
-    if let Some(a) = aside {
-        println!("The files it replaced are in {}.", a.display());
-    }
+    println!("The database and files it replaced are in {}.", aside.display());
     println!("Start the control plane again: systemctl start halite-cicd");
     Ok(())
 }
 
 async fn registry_command(config: &Config, action: RegistryAction) -> Result<(), String> {
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     match action {
         RegistryAction::Login(host, user) => {
             let keys =
@@ -351,6 +389,7 @@ fn usage() -> String {
          {0} registry login <host> --username <user> [--config PATH]   (secret on stdin)\n       \
          {0} registry logout <host> [--config PATH]\n       {0} registry list [--config PATH]\n       \
          {0} backup [--to DIR] [--keep N] [--config PATH]\n       {0} restore <backup dir> [--config PATH]\n       \
+         {0} migrate-from-sqlite <halite.db> [--config PATH]\n       \
          {0} ca show|rotate [--config PATH]\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH
@@ -418,12 +457,12 @@ async fn serve(config: Config) -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", config.data_dir.display()))?;
     }
     let _lock = halite_cicd::backup::lock(&config.data_dir).map_err(|e| match e {
-        halite_cicd::backup::BackupError::Running(p) => {
+        halite_cicd::backup::LockError::Running { path: p, .. } => {
             format!("another halite-cicd is already serving this data directory (it holds {})", p.display())
         }
-        other => other.to_string(),
+        other @ halite_cicd::backup::LockError::Io { .. } => other.to_string(),
     })?;
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let ca = Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string())?;
     let ca_fingerprint = ca.fingerprint.clone();
     let keys = halite_cicd::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
@@ -527,7 +566,7 @@ fn describe(a: &AgentRow) -> String {
 }
 
 async fn agent_command(config: &Config, action: AgentAction) -> Result<(), String> {
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let ca = || Ca::load_or_create(&config.data_dir, config.agents.server_name()).map_err(|e| e.to_string());
     match action {
         AgentAction::Add(name) => {
@@ -563,7 +602,7 @@ async fn agent_command(config: &Config, action: AgentAction) -> Result<(), Strin
 }
 
 /// Records a command-line administration event.
-async fn audit_cli(pool: &sqlx::SqlitePool, action: &str, target: &str, detail: Option<&str>) {
+async fn audit_cli(pool: &sqlx::PgPool, action: &str, target: &str, detail: Option<&str>) {
     let actor = audit::cli_actor();
     let e = Event {
         actor: &actor,
@@ -577,7 +616,7 @@ async fn audit_cli(pool: &sqlx::SqlitePool, action: &str, target: &str, detail: 
 }
 
 async fn user_command(config: &Config, action: UserAction) -> Result<(), String> {
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let link = |token: &str| format!("{}/setup/{token}", config.web.public_url);
     let hours = accounts::SETUP_LIFETIME.as_secs() / 3600;
     match action {
@@ -646,7 +685,7 @@ async fn user_command(config: &Config, action: UserAction) -> Result<(), String>
 }
 
 async fn audit_command(config: &Config, limit: i64) -> Result<(), String> {
-    let pool = db::open(&config.data_dir).await.map_err(|e| e.to_string())?;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let entries = audit::recent(&pool, limit).await.map_err(|e| e.to_string())?;
     for e in entries.iter().rev() {
         let when = ago(Some(e.at));
@@ -758,6 +797,9 @@ fn main() -> ExitCode {
         Command::Registry { config, action } => {
             admin(&config, |c| async move { registry_command(&c, action).await })
         }
+        Command::MigrateFromSqlite { config, from } => {
+            admin(&config, |c| async move { migrate_command(&c, &from).await })
+        }
         Command::Usage => {
             eprintln!("{}", usage());
             ExitCode::from(2)
@@ -813,6 +855,14 @@ mod tests {
             Command::Restore { config: PathBuf::from("/c"), from: PathBuf::from("/b/20261128T101500Z") }
         );
         assert_eq!(parse(&args(&["restore"])), Command::Usage);
+        assert_eq!(
+            parse(&args(&["migrate-from-sqlite", "/var/lib/halite-cicd/halite.db"])),
+            Command::MigrateFromSqlite {
+                config: PathBuf::from(config::DEFAULT_PATH),
+                from: PathBuf::from("/var/lib/halite-cicd/halite.db")
+            }
+        );
+        assert_eq!(parse(&args(&["migrate-from-sqlite", "--config", "/c"])), Command::Usage);
         assert_eq!(
             parse(&args(&["ca", "rotate"])),
             Command::Ca { config: PathBuf::from(config::DEFAULT_PATH), rotate: true }

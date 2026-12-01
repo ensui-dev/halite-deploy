@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use halite_cicd_proto::{ProjectName, Token};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::ca::{Ca, CaError, Issued, hex, random_bytes, sha256_hex, unix_now};
 
@@ -99,8 +99,8 @@ fn new_token() -> Token {
 ///
 /// # Errors
 /// [`AgentError::Exists`] if the name is taken.
-pub async fn add(pool: &SqlitePool, name: &ProjectName) -> Result<Token, AgentError> {
-    let inserted = sqlx::query("INSERT INTO agents (name, created_at) VALUES (?, ?)")
+pub async fn add(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentError> {
+    let inserted = sqlx::query("INSERT INTO agents (name, created_at) VALUES ($1, $2)")
         .bind(name.as_str())
         .bind(now())
         .execute(pool)
@@ -121,20 +121,20 @@ pub async fn add(pool: &SqlitePool, name: &ProjectName) -> Result<Token, AgentEr
 ///
 /// # Errors
 /// [`AgentError::NotFound`] or [`AgentError::Revoked`].
-pub async fn token(pool: &SqlitePool, name: &ProjectName) -> Result<Token, AgentError> {
+pub async fn token(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentError> {
     let agent = find(pool, name).await?;
     if agent.revoked_at.is_some() {
         return Err(AgentError::Revoked(agent.name));
     }
     let token = new_token();
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = ? AND used_at IS NULL")
+    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = $1 AND used_at IS NULL")
         .bind(agent.id)
         .execute(&mut *tx)
         .await?;
     let lifetime = i64::try_from(TOKEN_LIFETIME.as_secs()).unwrap_or(i64::MAX);
     sqlx::query(
-        "INSERT INTO enrolment_tokens (token_hash, agent_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO enrolment_tokens (token_hash, agent_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
     )
     .bind(sha256_hex(token.expose().as_bytes()))
     .bind(agent.id)
@@ -150,8 +150,8 @@ pub async fn token(pool: &SqlitePool, name: &ProjectName) -> Result<Token, Agent
 ///
 /// # Errors
 /// [`AgentError::NotFound`].
-pub async fn find(pool: &SqlitePool, name: &ProjectName) -> Result<AgentRow, AgentError> {
-    sqlx::query_as::<_, AgentRow>(select_agents!("WHERE name = ?"))
+pub async fn find(pool: &PgPool, name: &ProjectName) -> Result<AgentRow, AgentError> {
+    sqlx::query_as::<_, AgentRow>(select_agents!("WHERE name = $1"))
         .bind(name.as_str())
         .fetch_optional(pool)
         .await?
@@ -162,7 +162,7 @@ pub async fn find(pool: &SqlitePool, name: &ProjectName) -> Result<AgentRow, Age
 ///
 /// # Errors
 /// [`AgentError::Db`].
-pub async fn list(pool: &SqlitePool) -> Result<Vec<AgentRow>, AgentError> {
+pub async fn list(pool: &PgPool) -> Result<Vec<AgentRow>, AgentError> {
     Ok(sqlx::query_as::<_, AgentRow>(select_agents!("ORDER BY name")).fetch_all(pool).await?)
 }
 
@@ -171,15 +171,15 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<AgentRow>, AgentError> {
 ///
 /// # Errors
 /// [`AgentError::NotFound`].
-pub async fn revoke(pool: &SqlitePool, name: &ProjectName) -> Result<(), AgentError> {
+pub async fn revoke(pool: &PgPool, name: &ProjectName) -> Result<(), AgentError> {
     let agent = find(pool, name).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE agents SET revoked_at = coalesce(revoked_at, ?) WHERE id = ?")
+    sqlx::query("UPDATE agents SET revoked_at = coalesce(revoked_at, $1) WHERE id = $2")
         .bind(now())
         .bind(agent.id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = ? AND used_at IS NULL")
+    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = $1 AND used_at IS NULL")
         .bind(agent.id)
         .execute(&mut *tx)
         .await?;
@@ -194,7 +194,7 @@ pub async fn revoke(pool: &SqlitePool, name: &ProjectName) -> Result<(), AgentEr
 /// # Errors
 /// [`EnrolError::Invalid`] for any token problem, [`EnrolError::Request`] for a bad request.
 pub async fn enrol(
-    pool: &SqlitePool,
+    pool: &PgPool,
     ca: &Ca,
     token: &Token,
     csr: &str,
@@ -204,7 +204,7 @@ pub async fn enrol(
     let mut tx = pool.begin().await?;
     let row: Option<(i64, String, Option<i64>)> = sqlx::query_as(
         "SELECT a.id, a.name, a.revoked_at FROM enrolment_tokens t JOIN agents a ON a.id = t.agent_id \
-         WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?",
+         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2",
     )
     .bind(&hash)
     .bind(now())
@@ -213,7 +213,7 @@ pub async fn enrol(
     let Some((id, name, None)) = row else { return Err(EnrolError::Invalid) };
     let issued = ca.sign_agent(csr, &name)?;
     let used = sqlx::query(
-        "UPDATE enrolment_tokens SET used_at = ?, used_from = ? WHERE token_hash = ? AND used_at IS NULL",
+        "UPDATE enrolment_tokens SET used_at = $1, used_from = $2 WHERE token_hash = $3 AND used_at IS NULL",
     )
     .bind(now())
     .bind(from)
@@ -233,9 +233,9 @@ pub async fn enrol(
 ///
 /// # Errors
 /// [`EnrolError::Invalid`] if the agent was revoked meanwhile, [`EnrolError::Request`] for a bad request.
-pub async fn renew(pool: &SqlitePool, ca: &Ca, agent: &AgentRow, csr: &str) -> Result<Issued, EnrolError> {
+pub async fn renew(pool: &PgPool, ca: &Ca, agent: &AgentRow, csr: &str) -> Result<Issued, EnrolError> {
     let mut tx = pool.begin().await?;
-    let revoked: Option<(Option<i64>,)> = sqlx::query_as("SELECT revoked_at FROM agents WHERE id = ?")
+    let revoked: Option<(Option<i64>,)> = sqlx::query_as("SELECT revoked_at FROM agents WHERE id = $1")
         .bind(agent.id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -249,16 +249,16 @@ pub async fn renew(pool: &SqlitePool, ca: &Ca, agent: &AgentRow, csr: &str) -> R
 }
 
 async fn store_certificate(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: i64,
     issued: &Issued,
     enrolling: bool,
 ) -> Result<(), sqlx::Error> {
     let not_after = i64::try_from(issued.not_after).unwrap_or(i64::MAX);
     let sql = if enrolling {
-        "UPDATE agents SET cert_fingerprint = ?, cert_serial = ?, cert_not_after = ?, enrolled_at = ? WHERE id = ?"
+        "UPDATE agents SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = $4 WHERE id = $5"
     } else {
-        "UPDATE agents SET cert_fingerprint = ?, cert_serial = ?, cert_not_after = ?, enrolled_at = coalesce(enrolled_at, ?) WHERE id = ?"
+        "UPDATE agents SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = coalesce(enrolled_at, $4) WHERE id = $5"
     };
     sqlx::query(sql)
         .bind(&issued.fingerprint)
@@ -275,8 +275,8 @@ async fn store_certificate(
 ///
 /// # Errors
 /// [`AgentError::Db`].
-pub async fn authenticate(pool: &SqlitePool, fingerprint: &str) -> Result<Option<AgentRow>, AgentError> {
-    Ok(sqlx::query_as::<_, AgentRow>(select_agents!("WHERE cert_fingerprint = ? AND revoked_at IS NULL"))
+pub async fn authenticate(pool: &PgPool, fingerprint: &str) -> Result<Option<AgentRow>, AgentError> {
+    Ok(sqlx::query_as::<_, AgentRow>(select_agents!("WHERE cert_fingerprint = $1 AND revoked_at IS NULL"))
         .bind(fingerprint)
         .fetch_optional(pool)
         .await?)
@@ -287,7 +287,7 @@ pub async fn authenticate(pool: &SqlitePool, fingerprint: &str) -> Result<Option
 /// # Errors
 /// [`AgentError::Db`].
 pub async fn connected(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: i64,
     address: &str,
     version: &str,
@@ -296,7 +296,7 @@ pub async fn connected(
     let projects = serde_json::to_string(&projects.iter().map(ProjectName::as_str).collect::<Vec<_>>())
         .unwrap_or_else(|_| "[]".into());
     sqlx::query(
-        "UPDATE agents SET last_seen_at = ?, last_address = ?, agent_version = ?, projects = ? WHERE id = ?",
+        "UPDATE agents SET last_seen_at = $1, last_address = $2, agent_version = $3, projects = $4 WHERE id = $5",
     )
     .bind(now())
     .bind(address)
@@ -312,8 +312,12 @@ pub async fn connected(
 ///
 /// # Errors
 /// [`AgentError::Db`].
-pub async fn seen(pool: &SqlitePool, id: i64) -> Result<(), AgentError> {
-    sqlx::query("UPDATE agents SET last_seen_at = ? WHERE id = ?").bind(now()).bind(id).execute(pool).await?;
+pub async fn seen(pool: &PgPool, id: i64) -> Result<(), AgentError> {
+    sqlx::query("UPDATE agents SET last_seen_at = $1 WHERE id = $2")
+        .bind(now())
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -329,9 +333,10 @@ mod tests {
         CertificateParams::default().serialize_request(&key).unwrap().pem().unwrap()
     }
 
-    async fn setup() -> (tempfile::TempDir, SqlitePool, Ca) {
+    async fn setup() -> (tempfile::TempDir, PgPool, Ca) {
         let dir = tempfile::tempdir().unwrap();
-        let pool = db::open(&dir.path().join("data")).await.unwrap();
+        let pool =
+            db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
         let ca = Ca::load_or_create(&dir.path().join("data"), "halite.test").unwrap();
         (dir, pool, ca)
     }
@@ -377,7 +382,7 @@ mod tests {
         assert!(matches!(super::token(&pool, &name("prod")).await, Err(AgentError::Revoked(_))));
     }
 
-    async fn token_for(pool: &SqlitePool, n: &str) -> Token {
+    async fn token_for(pool: &PgPool, n: &str) -> Token {
         super::token(pool, &name(n)).await.unwrap()
     }
 

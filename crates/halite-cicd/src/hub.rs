@@ -25,7 +25,7 @@ use halite_cicd_proto::{
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
@@ -96,7 +96,7 @@ struct Session {
 
 /// The hub shared by every agent connection.
 pub struct Hub {
-    pool: SqlitePool,
+    pool: PgPool,
     ca: Arc<Ca>,
     timing: HubTiming,
     sessions: Mutex<HashMap<i64, Session>>,
@@ -129,7 +129,7 @@ enum End {
 impl Hub {
     /// A hub using `pool` for the registry and `ca` for enrolment and renewal.
     #[must_use]
-    pub fn new(pool: SqlitePool, ca: Arc<Ca>, timing: HubTiming) -> Arc<Self> {
+    pub fn new(pool: PgPool, ca: Arc<Ca>, timing: HubTiming) -> Arc<Self> {
         Arc::new(Self {
             pool,
             ca,

@@ -26,7 +26,7 @@ const ORIGIN: &str = "http://localhost:8080";
 #[allow(dead_code)] // the shared fixture also carries the hub and CA fingerprint
 struct Site {
     app: axum::Router,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     hub: Arc<Hub>,
     ca_fingerprint: String,
     keys: Arc<halite_cicd::secrets::Sealer>,
@@ -36,7 +36,7 @@ struct Site {
 async fn site() -> Site {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let pool = db::open(&data).await.unwrap();
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
     let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
     let ca_fingerprint = ca.fingerprint.clone();
     let keys = Arc::new(halite_cicd::secrets::Sealer::load_or_create(&data).unwrap());
@@ -217,7 +217,7 @@ async fn registry_errors_keep_the_last_good_list_and_viewers_cannot_refresh() {
     let (cookie, _) = user(&s, "admin-one", Role::Admin).await;
     let (_, page) = get(&s, &cookie, "/projects/app").await;
     assert!(page.contains("<code>v1.2.0</code>"));
-    sqlx::query("UPDATE projects SET images = ? WHERE id = ?")
+    sqlx::query("UPDATE projects SET images = $1 WHERE id = $2")
         .bind(format!(r#"["{}/team/gone"]"#, fake.base))
         .bind(id)
         .execute(&s.pool)

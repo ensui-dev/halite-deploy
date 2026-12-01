@@ -10,6 +10,12 @@
 #
 # Safe to run again: an upgrade replaces the binary and the unit, keeps the configuration
 # and data, and restarts the service.
+#
+# The database lives in the local PostgreSQL (install it first; Debian: apt install
+# postgresql). For the default database_url the script creates the halite-cicd role and the
+# halite_cicd database. An installation from before PostgreSQL (data in
+# /var/lib/halite-cicd/halite.db) is moved across once, with the service stopped; the old
+# file is kept as halite.db.pre-postgres.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +33,7 @@ while [ $# -gt 0 ]; do
     --admin) [ $# -ge 2 ] || die "--admin needs a login"; admin=$2; shift ;;
     --binary) [ $# -ge 2 ] || die "--binary needs a path"; binary=$2; shift ;;
     --no-start) start=0 ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -65,6 +71,27 @@ fi
 chgrp -R "$user" /etc/halite-cicd
 chmod -R g-w,o-rwx /etc/halite-cicd
 
+# PostgreSQL: the role and the database for the default database_url (peer authentication
+# over the local socket: the system user is the role, no password).
+default_url="postgres:///halite_cicd?host=/run/postgresql"
+db_url=$(sed -n 's/^database_url *= *"\(.*\)".*/\1/p' "$config" | tail -1)
+if [ "${db_url:-$default_url}" = "$default_url" ]; then
+  { command -v psql >/dev/null 2>&1 && id -u postgres >/dev/null 2>&1; } \
+    || die "PostgreSQL isn't installed: install it first (Debian: apt install postgresql), then run this script again"
+  if [ -d /run/systemd/system ]; then systemctl start postgresql; fi
+  pg() { (cd / && runuser -u postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -c "$1"); }
+  if [ "$(pg "SELECT 1 FROM pg_roles WHERE rolname = '$user'")" != 1 ]; then
+    pg "CREATE ROLE \"$user\" LOGIN"
+    say "created the PostgreSQL role $user"
+  fi
+  if [ "$(pg "SELECT 1 FROM pg_database WHERE datname = 'halite_cicd'")" != 1 ]; then
+    pg "CREATE DATABASE halite_cicd OWNER \"$user\""
+    say "created the PostgreSQL database halite_cicd"
+  fi
+else
+  say "database_url is set in $config: using that database as configured (create it beforehand)"
+fi
+
 install -m 0644 -o root -g root "$here/halite-cicd.service" /etc/systemd/system/halite-cicd.service.new
 mv -f /etc/systemd/system/halite-cicd.service.new /etc/systemd/system/halite-cicd.service
 say "installed /etc/systemd/system/halite-cicd.service"
@@ -80,6 +107,23 @@ if ! as_service check --config "$config"; then
   say "the configuration isn't usable yet (see above): fix $config, then run this script again"
   exit 0
 fi
+# Before PostgreSQL the data was in an SQLite file: move it across once, service stopped.
+old_db=/var/lib/halite-cicd/halite.db
+if [ -f "$old_db" ]; then
+  if [ -d /run/systemd/system ] && systemctl is-active --quiet halite-cicd; then
+    systemctl stop halite-cicd
+    say "stopped halite-cicd to move its data"
+  fi
+  say "moving the data from $old_db (SQLite) into PostgreSQL..."
+  as_service migrate-from-sqlite "$old_db" --config "$config" \
+    || die "moving the data failed (see above); $old_db is unchanged. To go back, install the previous release again."
+  # Keep the old file (with its WAL files, renamed alike so SQLite still pairs them).
+  for suffix in "" -wal -shm; do
+    if [ -e "$old_db$suffix" ]; then mv "$old_db$suffix" "$old_db.pre-postgres$suffix"; fi
+  done
+  say "moved; the old database is kept as $old_db.pre-postgres (delete it once all is well)"
+fi
+
 if [ -n "$admin" ]; then
   as_service user add "$admin" --role admin --config "$config"
 fi

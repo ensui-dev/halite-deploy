@@ -293,7 +293,7 @@ async fn enrolment_with_the_wrong_ca_or_token_writes_nothing() {
 use halite_cicd::jobs::{self, Action, StartError};
 use halite_cicd_proto::{Outcome, Stream};
 
-async fn wait_state(pool: &sqlx::SqlitePool, job: u64, state: &str) -> jobs::JobRow {
+async fn wait_state(pool: &sqlx::PgPool, job: u64, state: &str) -> jobs::JobRow {
     let id = i64::try_from(job).unwrap();
     timeout(WAIT, async {
         loop {

@@ -1,11 +1,16 @@
 # halite-cicd configuration: /etc/halite-cicd/config.toml (root-owned, readable by the
 # halite-cicd group). Check it with: halite-cicd check --config /etc/halite-cicd/config.toml
 
-# Database and the agents' CA. With the systemd unit this is managed by systemd
-# (StateDirectory=halite-cicd).
-# Holds the database, the agents' CA and secret.key (which seals registry credentials and
-# webhook secrets). Back up the whole directory: the database is useless without secret.key.
+# Holds the agents' CA and secret.key (which seals registry credentials and webhook secrets
+# stored in the database: the database is useless without it). With the systemd unit this
+# is managed by systemd (StateDirectory=halite-cicd). `halite-cicd backup` saves both
+# together with a dump of the database.
 data_dir = "/var/lib/halite-cicd"
+
+# The PostgreSQL database. The default reaches the local server over its Unix socket with
+# peer authentication: the halite-cicd system user is the database role, no password.
+# install-cicd.sh creates the role and the database for this default.
+# database_url = "postgres:///halite_cicd?host=/run/postgresql"
 
 [web]
 # The dashboard listens on loopback; publish it through the Cloudflare Tunnel.

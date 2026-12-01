@@ -1,10 +1,11 @@
 # halite-cicd: the Halite CI/CD control plane (dashboard + agent listener). Installed by
-# packaging/install-cicd.sh. Its data (database, CA) lives in /var/lib/halite-cicd.
+# packaging/install-cicd.sh. Its database is in the local PostgreSQL (database_url); the
+# agents' CA and secret.key live in /var/lib/halite-cicd.
 [Unit]
 Description=Halite CI/CD control plane
 Documentation=https://github.com/ensui-dev/docs-halite/blob/main/cicd/README.md
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
 
 [Service]
 Type=exec

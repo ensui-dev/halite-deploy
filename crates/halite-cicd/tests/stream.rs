@@ -60,7 +60,7 @@ async fn the_frame_arrives_before_the_slow_hole() {
 
 async fn signed_in() -> (axum::Router, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let pool = db::open(&dir.path().join("data")).await.unwrap();
+    let pool = db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
     let link = accounts::add(&pool, "mario-f", Role::Admin).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
     let base =
