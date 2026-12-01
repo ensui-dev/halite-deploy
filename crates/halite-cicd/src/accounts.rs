@@ -558,7 +558,8 @@ pub async fn link_sso(
         }
     };
     // Halite ID never changes the local admin's or the owner's role.
-    sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND login != $3 AND NOT is_owner")
+    // Only when it changed: the API calls this on every request.
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND login != $3 AND NOT is_owner AND role != $1")
         .bind(role.as_str())
         .bind(id)
         .bind(local_admin)
