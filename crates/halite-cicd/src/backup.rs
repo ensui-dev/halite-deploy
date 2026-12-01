@@ -30,7 +30,8 @@ pub const ROLES: Roles<'static> = Roles {
     app: "halite-cicd",
     owner: "halite_cicd_owner",
     protected_tables: &["audit_log"],
-    protected_functions: &["audit_log_append_only()"],
+    protected_functions: &[halite_audit::GUARD_FUNCTION],
+    guard_sql: halite_audit::GUARD,
 };
 
 fn spec(config: &Config) -> halite_db::backup::Spec<'_> {
