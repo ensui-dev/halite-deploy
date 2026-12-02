@@ -3,6 +3,7 @@
 pub mod account_pages;
 pub mod accounts;
 pub mod agents;
+pub mod api;
 pub mod assets;
 pub mod audit;
 pub mod backup;

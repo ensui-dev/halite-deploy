@@ -498,6 +498,22 @@ pub async fn sign_in_sso(
     local_admin: &str,
     origin: &Origin,
 ) -> Result<(String, String, SsoAccount), SsoRefusal> {
+    let (id, login, how) = link_sso(pool, subject, login, role, local_admin).await?;
+    Ok((new_session(pool, id, "full", origin).await?, login, how))
+}
+
+/// The account of someone Halite ID verified, found, linked or created as for
+/// [`sign_in_sso`], without a session (for the API): its ID, login and how it was found.
+///
+/// # Errors
+/// As [`sign_in_sso`].
+pub async fn link_sso(
+    pool: &PgPool,
+    subject: &str,
+    login: Option<&str>,
+    role: Role,
+    local_admin: &str,
+) -> Result<(i64, String, SsoAccount), SsoRefusal> {
     let mut tx = pool.begin().await?;
     let by_subject: Option<(i64, String, Option<i64>)> =
         sqlx::query_as("SELECT id, login, disabled_at FROM users WHERE oidc_subject = $1")
@@ -542,14 +558,15 @@ pub async fn sign_in_sso(
         }
     };
     // Halite ID never changes the local admin's or the owner's role.
-    sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND login != $3 AND NOT is_owner")
+    // Only when it changed: the API calls this on every request.
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND login != $3 AND NOT is_owner AND role != $1")
         .bind(role.as_str())
         .bind(id)
         .bind(local_admin)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((new_session(pool, id, "full", origin).await?, login, how))
+    Ok((id, login, how))
 }
 
 /// Whether an account signs in through Halite ID (it's tied to a Halite ID identity).
