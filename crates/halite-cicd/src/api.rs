@@ -15,19 +15,36 @@
 //! - **Polling:** every answer has an `ETag`; `If-None-Match` with it gets `304` and no
 //!   body. Answers are private and must be revalidated.
 //! - **Rate limits:** per account, and per address for refused tokens.
+//! - **Jobs** have a `state`: `sent`, `running`, `lost` (the agent disconnected mid-job; it
+//!   may still report), then `succeeded`, `failed`, `rejected` (refused before it ran),
+//!   `busy` (the agent was already running a job for the project) or `broken`
+//!   (unrecoverable, or abandoned: then `abandoned_by` and `abandoned_at` say who and when).
+//! - A project's `rollback_target` is the version a rollback returns to (`null`, with
+//!   `rollback_unavailable`, when there's none). Validation problems name the field:
+//!   `errors: [{field, message}]`.
 //!
-//! Deploying, rolling back and abandoning need a device signature (D40) and come with
-//! story CICD-B.
+//! **Signed actions** (story CICD-B, D40): deploying, rolling back and abandoning need a
+//! signature by a device key the app registered (`POST /device-keys` within 5 minutes of
+//! signing in), over the request and a one-time nonce (`POST /nonce`); see
+//! [`crate::device_keys`]. They carry `Halite-Device-Key`, `Halite-Nonce`,
+//! `Halite-Signature` (base64url DER) and `Idempotency-Key`; a retry with the same
+//! idempotency key (and a fresh signature) gets the first answer again. Codes:
+//! `device_signature_required`, `unknown_device_key`, `nonce_expired`, `bad_signature`
+//! (401), `reauthentication_required` (401, registering with an old sign-in),
+//! `insufficient_role` (403), `idempotency_key_required` (400), `idempotency_key_reused`
+//! (422), `in_progress` (409, the same request is still being done), `validation` (400), `major_confirmation_required`, `rollback_target_changed`,
+//! `conflict` (409).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::body::Bytes;
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -83,6 +100,12 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs", get(job_list))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/log", get(log))
+        .route("/device-keys", post(add_key))
+        .route("/device-keys/{key_id}", delete(remove_key))
+        .route("/nonce", post(nonce))
+        .route("/projects/{name}/deploy", post(deploy))
+        .route("/projects/{name}/rollback", post(rollback))
+        .route("/jobs/{id}/abandon", post(abandon))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "not_found", "There's nothing here.") });
     Router::new().nest("/api/v1", v1)
 }
@@ -103,6 +126,27 @@ fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
     if code == "invalid_token" {
         h.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer error=\"invalid_token\""));
     }
+    resp
+}
+
+/// A 400 `validation` problem about one field (`errors: [{field, message}]`, shown next to
+/// the field; `detail` repeats the message for a summary).
+fn field_problem_value(field: &str, message: &str) -> (StatusCode, Value) {
+    let status = StatusCode::BAD_REQUEST;
+    (
+        status,
+        json!({
+            "type": "about:blank", "title": "Bad Request", "status": status.as_u16(), "detail": message,
+            "code": "validation", "errors": [{ "field": field, "message": message }],
+        }),
+    )
+}
+
+fn field_problem(field: &str, message: &str) -> Response {
+    let (status, value) = field_problem_value(field, message);
+    let mut resp = (status, value.to_string()).into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -145,6 +189,8 @@ fn fail<T>(response: Response) -> Result<T, Box<Response>> {
 /// Who is calling, from the access token.
 #[derive(Debug, Clone)]
 pub struct Caller {
+    /// The account's ID.
+    pub user_id: i64,
     /// The account's login.
     pub login: String,
     /// Its role (as stored: the owner and the local admin keep theirs).
@@ -153,6 +199,8 @@ pub struct Caller {
     pub client_id: String,
     /// The token's ID (device signatures cover it, CICD-B).
     pub jti: String,
+    /// When the person signed in at Halite ID.
+    pub auth_time: Option<u64>,
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -255,7 +303,7 @@ async fn caller(state: &AppState, headers: &HeaderMap, origin: &Origin) -> Resul
         .ok()
         .flatten();
     let role = stored.and_then(|(r,)| r.parse().ok()).unwrap_or(role);
-    Ok(Caller { login, role, client_id: at.client_id, jti: at.jti })
+    Ok(Caller { user_id: id, login, role, client_id: at.client_id, jti: at.jti, auth_time: at.auth_time })
 }
 
 fn server_error(e: &impl std::fmt::Display) -> Response {
@@ -278,7 +326,24 @@ fn job_json(job: &JobRow, project: &str) -> Value {
         "started_at": job.started_at.unwrap_or(job.created_at),
         "finished_at": job.finished_at,
         "message": job.message,
+        "abandoned_by": job.abandoned_by,
+        "abandoned_at": job.abandoned_by.as_ref().and(job.finished_at),
     })
+}
+
+/// The version a rollback of this project returns to: the one before the live version, as
+/// the agent reported with the last job that changed it.
+async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT previous FROM jobs WHERE agent_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(p.agent_id)
+    .bind(&p.agent_project)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    row.and_then(|(v,)| v)
 }
 
 async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<JobRow>), sqlx::Error> {
@@ -377,6 +442,9 @@ async fn project(
         })
         .collect();
     value["versions_error"] = json!(versions.error);
+    let target = rollback_target(&state, &p).await;
+    value["rollback_unavailable"] = if target.is_some() { Value::Null } else { json!("no_previous_version") };
+    value["rollback_target"] = json!(target);
     value["history"] = history.iter().map(|j| job_json(j, &p.name)).collect();
     json_answer(&headers, &value)
 }
@@ -490,6 +558,510 @@ async fn log(
     let (piece, offset) = log_piece(&text, q.after);
     let done = !unfinished(&job.state) && offset == text.len();
     json_answer(&headers, &json!({ "offset": offset, "text": piece, "done": done }))
+}
+
+// ---------- device keys and signed actions (CICD-B) ----------
+
+fn json_status(status: StatusCode, value: &Value) -> Response {
+    let mut resp = (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response();
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn record_action(
+    state: &AppState,
+    caller: &Caller,
+    origin: &Origin,
+    action: &str,
+    target: &str,
+    outcome: Outcome,
+    detail: &str,
+) {
+    let detail = format!("from the Halite app ({}): {detail}", caller.client_id);
+    let event = Event {
+        actor: &caller.login,
+        action,
+        target: Some(target),
+        outcome,
+        address: origin.address.as_deref(),
+        detail: Some(&detail),
+    };
+    audit::record(&state.db, event).await;
+}
+
+#[derive(Debug, Deserialize)]
+struct NewKey {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    public_key: String,
+}
+
+async fn add_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    body: Bytes,
+) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let now = crate::ca::unix_now();
+    if !caller
+        .auth_time
+        .is_some_and(|t| t <= now + 60 && now.saturating_sub(t) <= crate::device_keys::FRESH_SIGN_IN)
+    {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "reauthentication_required",
+            "Sign in again to add this phone.",
+        );
+    }
+    let Ok(new) = serde_json::from_slice::<NewKey>(&body) else {
+        return problem(StatusCode::BAD_REQUEST, "validation", "Send {name, public_key}.");
+    };
+    let Some(spki) = halite_oidc::jose::b64url_decode(&new.public_key) else {
+        return field_problem("public_key", "public_key must be base64url.");
+    };
+    match crate::device_keys::add(&state.db, caller.user_id, &new.name, &spki).await {
+        Ok(key_id) => {
+            record_action(&state, &caller, &origin, "device_key.add", &key_id, Outcome::Ok, new.name.trim())
+                .await;
+            json_status(StatusCode::CREATED, &json!({ "key_id": key_id, "name": new.name.trim() }))
+        }
+        Err(crate::device_keys::KeyError::Db(e)) => server_error(&e),
+        Err(crate::device_keys::KeyError::Invalid { field, message }) => field_problem(field, message),
+        Err(e) => problem(StatusCode::BAD_REQUEST, "validation", &e.to_string()),
+    }
+}
+
+async fn remove_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(key_id): Path<String>,
+) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match crate::device_keys::revoke(&state.db, caller.user_id, &key_id).await {
+        Ok(true) => {
+            record_action(&state, &caller, &origin, "device_key.remove", &key_id, Outcome::Ok, "removed")
+                .await;
+            let mut resp = StatusCode::NO_CONTENT.into_response();
+            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Ok(false) => problem(StatusCode::NOT_FOUND, "not_found", "There's no such key."),
+        Err(e) => server_error(&e),
+    }
+}
+
+async fn nonce(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match crate::device_keys::new_nonce(&state.db, caller.user_id).await {
+        Ok((nonce, expires_at)) => {
+            json_status(StatusCode::OK, &json!({ "nonce": nonce, "expires_at": expires_at }))
+        }
+        Err(e) => server_error(&e),
+    }
+}
+
+/// A checked signed request: its idempotency key and the digest that identifies it.
+struct Signed {
+    key_id: String,
+    idempotency_key: String,
+    request_hash: String,
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// Checks the device signature, the nonce (used up) and the idempotency key.
+async fn signed(
+    state: &AppState,
+    caller: &Caller,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    body: &[u8],
+) -> Result<Signed, Box<Response>> {
+    let unsigned =
+        || fail(problem(StatusCode::UNAUTHORIZED, "device_signature_required", "Confirm on your phone."));
+    let (Some(key_id), Some(nonce), Some(signature)) = (
+        header_str(headers, "halite-device-key"),
+        header_str(headers, "halite-nonce"),
+        header_str(headers, "halite-signature"),
+    ) else {
+        return unsigned();
+    };
+    let Some(idempotency_key) = header_str(headers, "idempotency-key").filter(|k| k.len() <= 100) else {
+        return fail(problem(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key_required",
+            "Send an Idempotency-Key.",
+        ));
+    };
+    let point = match crate::device_keys::point_of(&state.db, caller.user_id, key_id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return fail(problem(
+                StatusCode::UNAUTHORIZED,
+                "unknown_device_key",
+                "This phone's key isn't registered.",
+            ));
+        }
+        Err(e) => return fail(server_error(&e)),
+    };
+    match crate::device_keys::take_nonce(&state.db, caller.user_id, nonce).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return fail(problem(
+                StatusCode::UNAUTHORIZED,
+                "nonce_expired",
+                "That took too long. Try again.",
+            ));
+        }
+        Err(e) => return fail(server_error(&e)),
+    }
+    let path = uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned());
+    let input = crate::device_keys::signing_input("POST", &path, body, nonce, key_id, &caller.jti);
+    let sig_ok = halite_oidc::jose::b64url_decode(signature)
+        .is_some_and(|sig| crate::device_keys::verifies(&point, &input, &sig));
+    if !sig_ok {
+        return fail(problem(
+            StatusCode::UNAUTHORIZED,
+            "bad_signature",
+            "The confirmation didn't check out.",
+        ));
+    }
+    let _ = crate::device_keys::used(&state.db, key_id).await;
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{path}\n").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice(),
+    );
+    Ok(Signed {
+        key_id: key_id.to_owned(),
+        idempotency_key: idempotency_key.to_owned(),
+        request_hash: halite_oidc::jose::b64url(digest.as_ref()),
+    })
+}
+
+/// Runs a signed action once per idempotency key: an earlier answer is sent again.
+async fn once<F, Fut>(state: &AppState, caller: &Caller, signed: &Signed, act: F) -> Response
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = (StatusCode, Value)>,
+{
+    match crate::device_keys::claim(&state.db, caller.user_id, &signed.idempotency_key, &signed.request_hash)
+        .await
+    {
+        Ok(crate::device_keys::Earlier::Answered { status, body }) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let mut resp = (status, body).into_response();
+            let content = if status.is_success() { "application/json" } else { "application/problem+json" };
+            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content));
+            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return resp;
+        }
+        Ok(crate::device_keys::Earlier::Conflict) => {
+            return problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "idempotency_key_reused",
+                "That Idempotency-Key was used for another request.",
+            );
+        }
+        Ok(crate::device_keys::Earlier::InProgress) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "in_progress",
+                "That request is still being done; check its result in a moment.",
+            );
+        }
+        Ok(crate::device_keys::Earlier::New) => {}
+        Err(e) => return server_error(&e),
+    }
+    let (status, value) = act().await;
+    // A server error gives the key back, so a retry runs; any other answer is kept.
+    let kept = if status.is_server_error() {
+        crate::device_keys::release(&state.db, caller.user_id, &signed.idempotency_key).await
+    } else {
+        let body = value.to_string();
+        crate::device_keys::remember(
+            &state.db,
+            caller.user_id,
+            &signed.idempotency_key,
+            status.as_u16(),
+            &body,
+        )
+        .await
+    };
+    if let Err(e) = kept {
+        tracing::error!("API: cannot keep the answer for an idempotency key: {e}");
+    }
+    if status.is_success() {
+        json_status(status, &value)
+    } else {
+        let mut resp = json_status(status, &value);
+        resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+        resp
+    }
+}
+
+fn problem_value(status: StatusCode, code: &str, detail: &str) -> (StatusCode, Value) {
+    (
+        status,
+        json!({ "type": "about:blank", "title": status.canonical_reason().unwrap_or("Error"), "status": status.as_u16(), "detail": detail, "code": code }),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct ActionBody {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    confirm_major: bool,
+}
+
+/// The signed caller and request for a project action, or the answer to send.
+async fn prepare(
+    state: &AppState,
+    headers: &HeaderMap,
+    origin: &Origin,
+    uri: &axum::http::Uri,
+    body: &[u8],
+    least: Role,
+) -> Result<(Caller, Signed), Box<Response>> {
+    let caller = caller(state, headers, origin).await?;
+    if caller.role < least {
+        let who = if least == Role::Admin { "admins" } else { "deployers and admins" };
+        return fail(problem(
+            StatusCode::FORBIDDEN,
+            "insufficient_role",
+            &format!("Only {who} can do this."),
+        ));
+    }
+    let signed = signed(state, &caller, headers, uri, body).await?;
+    Ok((caller, signed))
+}
+
+/// Starts a job and answers with it.
+async fn start_job(
+    state: &AppState,
+    caller: &Caller,
+    origin: &Origin,
+    signed: &Signed,
+    p: &ProjectRow,
+    action: &jobs::Action,
+) -> (StatusCode, Value) {
+    let (Some(hub), Ok(project), Ok(by)) = (
+        state.hub.as_ref(),
+        p.agent_project.parse::<halite_cicd_proto::ProjectName>(),
+        caller.login.parse::<halite_cicd_proto::Login>(),
+    ) else {
+        return problem_value(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not_available",
+            "This control plane has no agent connections.",
+        );
+    };
+    let what = match action {
+        jobs::Action::Deploy { version, .. } => format!("deploy {version} of {}", p.name),
+        jobs::Action::Rollback => format!("rollback of {}", p.name),
+    };
+    match jobs::start(&state.db, hub, p.agent_id, &project, action, &by).await {
+        Ok(id) => {
+            hub.job_changed(i64::try_from(id).ok());
+            let detail = format!("{what}, signed by device key {}", signed.key_id);
+            record_action(state, caller, origin, "job.start.app", &format!("job {id}"), Outcome::Ok, &detail)
+                .await;
+            match jobs::get(&state.db, i64::try_from(id).unwrap_or_default()).await {
+                Ok(Some(job)) => (StatusCode::ACCEPTED, job_json(&job, &p.name)),
+                _ => (StatusCode::ACCEPTED, json!({ "id": id })),
+            }
+        }
+        Err(
+            e @ (jobs::StartError::Offline(_)
+            | jobs::StartError::Busy(_)
+            | jobs::StartError::NotSent(_)
+            | jobs::StartError::UnknownProject { .. }),
+        ) => problem_value(StatusCode::CONFLICT, "conflict", &e.to_string()),
+        Err(e) => {
+            tracing::error!("API: cannot start a job: {e}");
+            problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "The job couldn't be recorded.")
+        }
+    }
+}
+
+async fn deploy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Deployer).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let Ok(req) = serde_json::from_slice::<ActionBody>(&body) else {
+            return problem_value(StatusCode::BAD_REQUEST, "validation", "Send {version, confirm_major}.");
+        };
+        let p = match projects::find(&state.db, &name).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project."),
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        };
+        let Ok(version) = req.version.parse::<halite_cicd_proto::Version>() else {
+            return field_problem_value("version", "That isn't a release version (vX.Y.Z).");
+        };
+        let images: Vec<String> = serde_json::from_str(&p.images).unwrap_or_default();
+        let known =
+            crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images, false)
+                .await;
+        if !known.versions.contains(&version) {
+            return field_problem_value("version", "There's no such version.");
+        }
+        let live_major = p
+            .live
+            .as_deref()
+            .and_then(|l| l.parse::<halite_cicd_proto::Version>().ok())
+            .map(halite_cicd_proto::Version::major);
+        if live_major.is_some_and(|m| version.major() != m) && !req.confirm_major {
+            return problem_value(
+                StatusCode::CONFLICT,
+                "major_confirmation_required",
+                "Confirm the major-version change.",
+            );
+        }
+        start_job(
+            &state,
+            &caller,
+            &origin,
+            &signed,
+            &p,
+            &jobs::Action::Deploy { version, major: req.confirm_major },
+        )
+        .await
+    })
+    .await
+}
+
+async fn rollback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Deployer).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let Ok(req) = serde_json::from_slice::<ActionBody>(&body) else {
+            return problem_value(StatusCode::BAD_REQUEST, "validation", "Send {version, confirm_major}.");
+        };
+        let p = match projects::find(&state.db, &name).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project."),
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        };
+        // A rollback returns to the version before the live one; the signed request names
+        // it, so it's done only if that's still the version it would return to.
+        let previous = rollback_target(&state, &p).await;
+        if previous.as_deref() != Some(req.version.as_str()) {
+            let detail = previous.map_or_else(
+                || "There's no earlier version to roll back to.".to_owned(),
+                |v| format!("A rollback now returns to {v}, not {}.", req.version),
+            );
+            return problem_value(StatusCode::CONFLICT, "rollback_target_changed", &detail);
+        }
+        let back_major =
+            req.version.parse::<halite_cicd_proto::Version>().ok().map(halite_cicd_proto::Version::major);
+        let live_major = p
+            .live
+            .as_deref()
+            .and_then(|l| l.parse::<halite_cicd_proto::Version>().ok())
+            .map(halite_cicd_proto::Version::major);
+        if back_major.is_some() && live_major.is_some() && back_major != live_major && !req.confirm_major {
+            return problem_value(
+                StatusCode::CONFLICT,
+                "major_confirmation_required",
+                "Confirm the major-version change.",
+            );
+        }
+        start_job(&state, &caller, &origin, &signed, &p, &jobs::Action::Rollback).await
+    })
+    .await
+}
+
+async fn abandon(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Admin).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let Ok(job_id) = id.parse::<i64>() else {
+            return problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such job.");
+        };
+        match jobs::abandon(&state.db, job_id, &caller.login).await {
+            Ok(true) => {
+                if let Some(hub) = &state.hub {
+                    hub.job_changed(Some(job_id));
+                }
+                let detail = format!("abandoned, signed by device key {}", signed.key_id);
+                record_action(
+                    &state,
+                    &caller,
+                    &origin,
+                    "job.abandon",
+                    &format!("job {job_id}"),
+                    Outcome::Ok,
+                    &detail,
+                )
+                .await;
+                match find_job(&state, &id).await {
+                    Ok((job, project)) => (StatusCode::OK, job_json(&job, &project)),
+                    Err(_) => (StatusCode::OK, json!({ "id": job_id })),
+                }
+            }
+            Ok(false) => match jobs::get(&state.db, job_id).await {
+                Ok(Some(_)) => problem_value(
+                    StatusCode::CONFLICT,
+                    "conflict",
+                    "Only a job whose agent lost contact can be abandoned.",
+                ),
+                _ => problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such job."),
+            },
+            Err(e) => {
+                tracing::error!("API: {e}");
+                problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
+            }
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

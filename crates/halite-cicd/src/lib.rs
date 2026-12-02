@@ -11,6 +11,7 @@ pub mod ca;
 pub mod config;
 pub mod db;
 pub mod deploys;
+pub mod device_keys;
 pub mod history;
 pub mod hub;
 pub mod jobs;

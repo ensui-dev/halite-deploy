@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/account/totp", get(totp_page).post(replace_totp))
         .route("/account/sessions/{id}/end", post(end_session))
         .route("/account/sessions/end-others", post(end_others))
+        .route("/account/device-keys/{key_id}/remove", post(remove_device_key))
         .route("/users", get(users).post(add_user))
         .route("/users/{login}/role", post(set_role))
         .route("/users/{login}/reset", post(reset_user))
@@ -73,6 +74,7 @@ async fn account_body(
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
     let sessions = accounts::user_sessions(&state.db, session.user.id, cookie).await.unwrap_or_default();
     let others = sessions.iter().filter(|s| !s.current).count();
+    let device_keys = crate::device_keys::list(&state.db, session.user.id).await.unwrap_or_default();
     html! {
         h1 { "Your account" }
         @if let Some((tone, text)) = message {
@@ -127,6 +129,75 @@ async fn account_body(
                 }
             }
         }))
+        (ui::card("Phones that can deploy", &html! {
+            @if device_keys.is_empty() {
+                p.muted { "No phone can deploy for you. The Halite app adds one when you sign in to it." }
+            } @else {
+                p { "Each of these phones confirms deploys, rollbacks and abandons with its own key and your fingerprint or PIN. Remove a phone you no longer use or have lost." }
+                (ui::table(&["Phone", "Added", "Last used", ""], &device_keys.iter().map(|k| vec![
+                    html! { (k.name) },
+                    ui::ago(Some(k.created_at), now),
+                    ui::ago(k.last_used_at, now),
+                    html! {
+                        form method="post" action=(format!("/account/device-keys/{}/remove", k.key_id)) {
+                            input type="hidden" name="_csrf" value=(session.csrf);
+                            button.link.danger type="submit" { "Remove" }
+                        }
+                    },
+                ]).collect::<Vec<_>>()))
+            }
+        }))
+    }
+}
+
+async fn remove_device_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(key_id): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = csrf_refused(&session, &form.csrf, &headers) {
+        return r;
+    }
+    match crate::device_keys::revoke(&state.db, session.user.id, &key_id).await {
+        Ok(true) => {
+            record(&state, &session.user.login, "device_key.remove", Some(&key_id), Outcome::Ok, &origin)
+                .await;
+            page_with(
+                &state,
+                &headers,
+                &session,
+                StatusCode::OK,
+                Some((Tone::Good, "The phone was removed; it can't deploy any more.")),
+            )
+            .await
+        }
+        Ok(false) => {
+            page_with(
+                &state,
+                &headers,
+                &session,
+                StatusCode::NOT_FOUND,
+                Some((Tone::Bad, "That phone isn't on your account.")),
+            )
+            .await
+        }
+        Err(e) => {
+            tracing::error!("cannot remove a device key: {e}");
+            page_with(
+                &state,
+                &headers,
+                &session,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some((Tone::Bad, "Something went wrong; try again.")),
+            )
+            .await
+        }
     }
 }
 

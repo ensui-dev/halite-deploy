@@ -30,7 +30,7 @@ toml = "1.2.3"
 rustix = { version = "1.1.6", default-features = false, features = ["process", "fs", "std"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "form", "json"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "form", "json", "original-uri"] }
 tower = { version = "0.5.3", features = ["util"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
 maud = "0.27.0"

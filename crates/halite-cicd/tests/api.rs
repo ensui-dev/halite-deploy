@@ -182,12 +182,30 @@ async fn the_app_reads_servers_projects_and_jobs() {
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
     assert_eq!(detail.body["history"].as_array().unwrap().len(), 2);
     assert!(detail.body["versions"].as_array().unwrap().is_empty(), "no images set");
+    assert_eq!(detail.body["rollback_target"], Value::Null, "the live job recorded no previous version");
+    assert_eq!(detail.body["rollback_unavailable"], "no_previous_version");
     let missing = call(&s, "/api/v1/projects/nothing", Some(&token), None).await;
     assert_eq!((missing.status, &missing.body["code"]), (StatusCode::NOT_FOUND, &json!("not_found")));
     assert_eq!(missing.headers[header::CONTENT_TYPE], "application/problem+json");
 
     let one = call(&s, &format!("/api/v1/jobs/{running}"), Some(&token), None).await;
     assert_eq!(one.body["state"], "running");
+    assert_eq!(one.body["abandoned_by"], Value::Null);
+    sqlx::query("UPDATE jobs SET state = 'broken', abandoned_by = 'ensui' WHERE id = $1")
+        .bind(done)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let gone = call(&s, &format!("/api/v1/jobs/{done}"), Some(&token), None).await;
+    assert_eq!(
+        (gone.body["abandoned_by"].as_str(), gone.body["abandoned_at"].as_i64()),
+        (Some("ensui"), Some(105))
+    );
+    sqlx::query("UPDATE jobs SET state = 'succeeded', abandoned_by = NULL WHERE id = $1")
+        .bind(done)
+        .execute(&s.pool)
+        .await
+        .unwrap();
     let log = call(&s, &format!("/api/v1/jobs/{running}/log"), Some(&token), None).await;
     assert_eq!(log.body["text"], "pulling images\nstarting héllo\n");
     assert_eq!(log.body["done"], false, "still running");
