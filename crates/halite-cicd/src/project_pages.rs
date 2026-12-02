@@ -85,7 +85,7 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> 
     ui::card(
         "Deployment chains",
         &html! {
-            p.muted { "A chain lists projects in order, such as QA then production, so a version is tried on one before the next." }
+            p.muted { "A chain lists projects in order, such as QA then production, so a version is tried on one before the next. New versions the registry webhook reports deploy automatically to the first stage, except new major versions." }
             @if all.is_empty() {
                 (ui::empty("No chains yet."))
             } @else {
@@ -530,7 +530,12 @@ async fn detail(
         }))
         @if admin {
             (ui::card("Registry webhook", &html! {
-                p { "Point a registry or forge webhook at this address so new versions appear at once. It only refreshes the list; it never deploys." }
+                p { "Point a registry or forge webhook at this address so new versions appear at once." }
+                @if chain.as_ref().is_some_and(|c| c.stages.first() == Some(&p.name)) {
+                    p { strong { "This project is the first stage of chain " (chain.as_ref().map_or("", |c| c.name.as_str())) ": " } "a new version the webhook reports is deployed here automatically, unless it's another major version." }
+                } @else {
+                    p { "It only refreshes the list; it never deploys." }
+                }
                 pre.command { code { (state.public_url) "/hooks/registry/" (p.name) } }
                 p.muted { "Signed with a secret: GitHub's X-Hub-Signature-256 or Forgejo's X-Forgejo-Signature (HMAC-SHA256)." }
                 form method="post" action=(format!("/projects/{}/webhook", p.name))
@@ -643,7 +648,8 @@ async fn new_webhook(
 }
 
 /// A registry or forge webhook: if signed with the project's secret, re-reads its
-/// versions (in the background). Never deploys.
+/// versions (in the background). For the first stage of a deployment chain, a new
+/// version is also deployed (see the `auto_deploy` module); otherwise it never deploys.
 async fn webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -672,9 +678,8 @@ async fn webhook(
         return (StatusCode::UNAUTHORIZED, "bad or missing signature").into_response();
     }
     tokio::spawn(async move {
-        let _ =
-            crate::versions::get(&state.db, &state.registry, Some(&keys), p.id, &images_of(&p), true, false)
-                .await;
+        let images = images_of(&p);
+        crate::auto_deploy::after_webhook(&state, &p, &images).await;
     });
     (StatusCode::ACCEPTED, "refreshing").into_response()
 }

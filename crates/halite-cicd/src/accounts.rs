@@ -103,12 +103,19 @@ pub struct Session {
     pub csrf: String,
 }
 
+/// Logins no account may have: they name the control plane's own actions in the job
+/// history and the audit log (`auto-deploy`: a chain's first stage getting a new version).
+pub const RESERVED_LOGINS: &[&str] = &["auto-deploy"];
+
 /// An account operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum AccountError {
     /// The login is taken.
     #[error("a user named {0} already exists")]
     Exists(String),
+    /// The login names one of the control plane's own actions.
+    #[error("{0} is reserved for the control plane's own actions; choose another login")]
+    Reserved(String),
     /// No such user.
     #[error("no user named {0}")]
     NotFound(String),
@@ -158,6 +165,9 @@ macro_rules! select_users {
 /// # Errors
 /// [`AccountError::Exists`].
 pub async fn add(pool: &PgPool, login: &str, role: Role) -> Result<String, AccountError> {
+    if RESERVED_LOGINS.contains(&login) {
+        return Err(AccountError::Reserved(login.to_owned()));
+    }
     // The first admin becomes the owner.
     let inserted = sqlx::query(
         "INSERT INTO users (login, role, created_at, is_owner) \
@@ -478,6 +488,7 @@ pub enum SsoAccount {
 /// CI/CD's login rule (a-z 0-9 -, 1–39 characters).
 fn usable_login(login: &str) -> bool {
     (1..=39).contains(&login.len())
+        && !RESERVED_LOGINS.contains(&login)
         && login.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 

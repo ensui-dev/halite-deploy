@@ -123,11 +123,30 @@ pub async fn get(
     force: bool,
     candidates: bool,
 ) -> Versions {
-    let mut found = read(pool, client, keys, project_id, images, force).await;
+    let mut found = read(pool, client, keys, project_id, images, force, false).await;
     if !candidates {
         found.versions.retain(|v| !v.is_candidate());
     }
     found
+}
+
+/// The versions last read for a project, candidates included, without asking the
+/// registry; `None` if it was never read.
+pub async fn known(pool: &PgPool, project_id: i64) -> Option<Vec<Version>> {
+    cached(pool, project_id).await.map(|c| c.versions)
+}
+
+/// Reads the registry now, even within [`MIN_REFRESH`] of the last read: for the signed
+/// registry webhook, which reports that something was just published. Every version,
+/// candidates included.
+pub async fn read_now(
+    pool: &PgPool,
+    client: &RegistryClient,
+    keys: Option<&Sealer>,
+    project_id: i64,
+    images: &[String],
+) -> Versions {
+    read(pool, client, keys, project_id, images, true, true).await
 }
 
 /// [`get`] with every version, candidates included.
@@ -138,11 +157,12 @@ async fn read(
     project_id: i64,
     images: &[String],
     force: bool,
+    now_even_if_recent: bool,
 ) -> Versions {
     let previous = cached(pool, project_id).await;
     if let Some(c) = &previous {
         let age = now() - c.fetched_at.unwrap_or(0);
-        if (!force && age < secs(FRESH_FOR)) || age < secs(MIN_REFRESH) {
+        if !now_even_if_recent && ((!force && age < secs(FRESH_FOR)) || age < secs(MIN_REFRESH)) {
             return c.clone();
         }
     }
