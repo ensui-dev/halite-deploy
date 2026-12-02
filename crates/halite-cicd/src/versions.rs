@@ -1,5 +1,5 @@
-//! A project's deployable versions: the `vX.Y.Z` tags every one of its image repositories
-//! has, read from the registry, cached for [`FRESH_FOR`], refreshed on demand (at most
+//! A project's deployable versions: the `vX.Y.Z` tags (and `vX.Y.Z-rc.N` candidates)
+//! every one of its image repositories has, read from the registry, cached for [`FRESH_FOR`], refreshed on demand (at most
 //! every [`MIN_REFRESH`]) or by a signed registry webhook. If a refresh fails, the last
 //! good list is kept and the error shown with it.
 
@@ -112,8 +112,26 @@ async fn cached(pool: &PgPool, project_id: i64) -> Option<Versions> {
 }
 
 /// The project's versions: from the cache while fresh, else (or with `force`) read from
-/// the registry and cached.
+/// the registry and cached. Candidate versions are left out unless `candidates` (see
+/// `chains::accepts_candidates`).
 pub async fn get(
+    pool: &PgPool,
+    client: &RegistryClient,
+    keys: Option<&Sealer>,
+    project_id: i64,
+    images: &[String],
+    force: bool,
+    candidates: bool,
+) -> Versions {
+    let mut found = read(pool, client, keys, project_id, images, force).await;
+    if !candidates {
+        found.versions.retain(|v| !v.is_candidate());
+    }
+    found
+}
+
+/// [`get`] with every version, candidates included.
+async fn read(
     pool: &PgPool,
     client: &RegistryClient,
     keys: Option<&Sealer>,

@@ -136,6 +136,12 @@ impl Agent {
         self.config.projects.iter().map(|p| p.name.clone()).collect()
     }
 
+    /// The projects that accept candidate versions (`release_candidates = true`).
+    #[must_use]
+    pub fn candidates(&self) -> Vec<ProjectName> {
+        self.config.projects.iter().filter(|p| p.release_candidates).map(|p| p.name.clone()).collect()
+    }
+
     /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is
     /// dropped); then waits for running jobs to finish, so stopping or upgrading the
     /// agent never cuts a deploy short.
@@ -235,6 +241,7 @@ impl Agent {
             agent_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
             protocol: PROTOCOL_VERSION,
             projects: self.projects(),
+            candidates: self.candidates(),
         };
         if let Err(e) = send(&mut wr, &hello).await {
             return End::Lost(format!("cannot send hello: {e}"));

@@ -112,6 +112,11 @@ pub enum AgentMessage {
         protocol: u16,
         /// The projects in its local config.
         projects: Vec<ProjectName>,
+        /// Those of them that accept candidate versions (`vX.Y.Z-rc.N`), declared with
+        /// `release_candidates = true`. Left out when empty, so agents without any
+        /// still speak protocol 1 to older control planes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        candidates: Vec<ProjectName>,
     },
     /// First message of an enrolment connection (no client certificate yet): a one-time
     /// token and a certificate request for a key the agent generated itself.

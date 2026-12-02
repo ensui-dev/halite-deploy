@@ -26,3 +26,4 @@ key = "/var/lib/halite-agent/agent.key"
 # env = { HOME = "/home/deploy" }      # the only variables the script gets (plus PATH)
 # major_flag = "--major"               # if the script guards major versions
 # timeout = "20m"                      # default 30m
+# release_candidates = true           # QA servers only: accept vX.Y.Z-rc.N (never on production)

@@ -308,6 +308,42 @@ pub async fn connected(
     Ok(())
 }
 
+/// Records which of an agent's projects accept candidate versions (from its hello;
+/// names it doesn't also list as projects are dropped).
+///
+/// # Errors
+/// [`AgentError::Db`].
+pub async fn set_candidates(
+    pool: &PgPool,
+    id: i64,
+    projects: &[ProjectName],
+    candidates: &[ProjectName],
+) -> Result<(), AgentError> {
+    let names: Vec<&str> =
+        candidates.iter().filter(|c| projects.contains(c)).map(ProjectName::as_str).collect();
+    sqlx::query("UPDATE agents SET candidates = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether this agent declared that this project accepts candidate versions.
+///
+/// # Errors
+/// The database error.
+pub async fn accepts_candidates(pool: &PgPool, id: i64, project: &str) -> Result<bool, sqlx::Error> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT candidates FROM agents WHERE id = $1 AND revoked_at IS NULL")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row
+        .and_then(|(json,)| serde_json::from_str::<Vec<String>>(&json).ok())
+        .is_some_and(|names| names.iter().any(|n| n == project)))
+}
+
 /// Records that an agent is still connected.
 ///
 /// # Errors

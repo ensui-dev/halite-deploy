@@ -81,6 +81,10 @@ pub struct ProjectConfig {
     /// Flag that passes the user's login. Default `--by`.
     #[serde(default = "default_by_flag")]
     pub by_flag: String,
+    /// Whether the script accepts candidate versions (`vX.Y.Z-rc.N`), deployed only to
+    /// QA stages of a deployment chain. Default false; leave it off on production.
+    #[serde(default)]
+    pub release_candidates: bool,
     /// Limit for one deploy or rollback, e.g. `20m`, `90s`, `1h`. Default 30 minutes.
     #[serde(default, rename = "timeout")]
     timeout_text: Option<String>,

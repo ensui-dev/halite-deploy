@@ -157,6 +157,7 @@ impl Peer {
             agent_version: "0.1.0".parse().unwrap(),
             protocol: PROTOCOL_VERSION,
             projects: vec!["vclubroom".parse().unwrap()],
+            candidates: vec![],
         })
         .await;
     }

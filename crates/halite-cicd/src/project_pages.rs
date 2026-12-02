@@ -430,7 +430,7 @@ fn versions_markup(
                 let tag = ver.to_string();
                 let live = p.live.as_deref() == Some(tag.as_str());
                 vec![
-                    html! { code { (tag) } },
+                    html! { @if ver.is_candidate() { "Candidate · " } code { (tag) } },
                     html! {
                         @if live { (ui::badge(Tone::Good, "live")) }
                         @if let Some(c) = ctx { (crate::deploys::deploy_cell(&p.name, *ver, live, c)) }
@@ -443,9 +443,16 @@ fn versions_markup(
 }
 
 async fn versions_for(state: &AppState, p: &ProjectRow, session: &Session, force: bool) -> Markup {
-    let v =
-        crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images_of(p), force)
-            .await;
+    let v = crate::versions::get(
+        &state.db,
+        &state.registry,
+        state.keys.as_deref(),
+        p.id,
+        &images_of(p),
+        force,
+        chains::accepts_candidates(&state.db, p).await.unwrap_or(false),
+    )
+    .await;
     let ctx = crate::deploys::DeployCtx::for_session(state, session, p).await;
     versions_markup(p, &v, ctx.as_ref())
 }
@@ -579,6 +586,7 @@ async fn refresh(
             p.id,
             &images_of(&p),
             true,
+            false,
         )
         .await;
     }
@@ -665,7 +673,8 @@ async fn webhook(
     }
     tokio::spawn(async move {
         let _ =
-            crate::versions::get(&state.db, &state.registry, Some(&keys), p.id, &images_of(&p), true).await;
+            crate::versions::get(&state.db, &state.registry, Some(&keys), p.id, &images_of(&p), true, false)
+                .await;
     });
     (StatusCode::ACCEPTED, "refreshing").into_response()
 }

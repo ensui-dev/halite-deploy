@@ -7,6 +7,9 @@ use sqlx::PgPool;
 
 use crate::ca::unix_now;
 
+/// Why a candidate version can't be deployed to a project.
+pub const CANDIDATES_ONLY_ON_QA: &str = "Candidate versions deploy only to a chain's QA stages, never its last stage, and only when that server's agent sets release_candidates for the project.";
+
 /// Fewest stages in a chain.
 pub const MIN_STAGES: usize = 2;
 /// Most stages in a chain.
@@ -137,6 +140,23 @@ pub async fn list(pool: &PgPool) -> Result<Vec<Chain>, sqlx::Error> {
         }
     }
     Ok(out)
+}
+
+/// Whether this project may get candidate versions (`vX.Y.Z-rc.N`): it's a stage of a
+/// chain other than the last (a QA stage, never production), and its server's agent
+/// declared `release_candidates = true` for it.
+///
+/// # Errors
+/// The database error.
+pub async fn accepts_candidates(
+    pool: &PgPool,
+    project: &crate::projects::ProjectRow,
+) -> Result<bool, sqlx::Error> {
+    let qa = of_project(pool, &project.name)
+        .await?
+        .and_then(|c| c.place(&project.name).map(|(_, _, after)| after.is_some()))
+        .unwrap_or(false);
+    Ok(qa && crate::agents::accepts_candidates(pool, project.agent_id, &project.agent_project).await?)
 }
 
 /// The chain this project is in, if any.

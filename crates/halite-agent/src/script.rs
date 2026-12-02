@@ -312,6 +312,22 @@ pub async fn execute(
     on_line: impl FnMut(Stream, String),
 ) -> Finished {
     let started = Instant::now();
+    if let Action::Deploy { version, .. } = action
+        && version.is_candidate()
+        && !project.release_candidates
+    {
+        return Finished {
+            outcome: Outcome::Rejected,
+            live: None,
+            previous: None,
+            duration_ms: 0,
+            message: Some(LogLine::truncate(&format!(
+                "{} doesn't accept candidate versions such as {version}: release_candidates isn't set for it in the agent's configuration",
+                project.name
+            ))),
+            finished_at: now(),
+        };
+    }
     let limit = project.timeout();
     let ran = run(project, &arguments(project, action), limit, false, on_line).await;
     let exit = ran.exit.unwrap_or(Exit::NotStarted("no exit status".into()));
@@ -438,6 +454,27 @@ mod tests {
         let mut child = spawn(&mut cmd).await.expect("started after the writer closed");
         assert!(child.wait().await.unwrap().success());
         closer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn candidate_versions_need_the_projects_declaration() {
+        let rc: Version = "v1.5.0-rc.2".parse().unwrap();
+        let by: Login = "mario-f".parse().unwrap();
+        let deploy = Action::Deploy { version: rc, by, major: false };
+        let undeclared = project("");
+        assert!(!undeclared.release_candidates);
+        let finished = execute(&undeclared, &deploy, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Rejected);
+        let message = finished.message.unwrap().to_string();
+        assert!(message.starts_with("p doesn't accept candidate versions such as v1.5.0-rc.2"), "{message}");
+        let declared = project("release_candidates = true");
+        assert!(declared.release_candidates);
+        assert_eq!(arguments(&declared, &deploy), vec!["v1.5.0-rc.2", "--by", "mario-f"]);
+        let finished = execute(&declared, &deploy, |_, _| {}).await;
+        assert!(
+            finished.message.unwrap().to_string().starts_with("cannot start the script"),
+            "a declared project gets as far as running its script"
+        );
     }
 
     #[test]

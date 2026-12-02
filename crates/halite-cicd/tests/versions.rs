@@ -133,6 +133,7 @@ async fn tags(
     let all: Vec<&str> = match repo.as_str() {
         "team/backend" => vec!["latest", "v1.0.0", "v1.1.0", "v1.2.0", "main-abc"],
         "team/proxy" => vec!["v1.1.0", "v1.2.0"],
+        "team/candidates" => vec!["v1.2.0", "v1.3.0-rc.1", "v1.3.0-rc.2", "v1.3.0-rc1"],
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     // Two per page, Link to the next.
@@ -305,4 +306,52 @@ async fn signed_webhooks_refresh_the_versions() {
     let audited = halite_cicd::audit::recent(&s.pool, 20).await.unwrap();
     assert!(audited.iter().any(|e| e.action == "webhook.registry" && e.outcome == "denied"));
     assert!(audited.iter().any(|e| e.action == "project.webhook_secret" && e.actor == "admin-one"));
+}
+
+#[tokio::test]
+async fn candidate_versions_are_offered_only_to_a_qa_stage_whose_agent_accepts_them() {
+    let s = site().await;
+    let fake = fake_registry(None).await;
+    project(&s, &fake, &["team/candidates"]).await;
+    let prod = halite_cicd::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_cicd::agents::add(&s.pool, &"qa".parse().unwrap()).await.unwrap();
+    let qa = halite_cicd::agents::find(&s.pool, &"qa".parse().unwrap()).await.unwrap().id;
+    let app: Vec<halite_cicd_proto::ProjectName> = vec!["app".parse().unwrap()];
+    halite_cicd::agents::connected(&s.pool, qa, "203.0.113.6:4000", "0.1.0", &app).await.unwrap();
+    let image = vec![format!("{}/team/candidates", fake.base)];
+    halite_cicd::projects::add(&s.pool, "app-qa", qa, "app", &image).await.unwrap();
+    let (cookie, csrf) = user(&s, "deployer-one", Role::Deployer).await;
+    let candidate = "Candidate · <code>v1.3.0-rc.2</code>";
+
+    let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
+    assert!(page.contains("<code>v1.2.0</code>") && !page.contains("-rc."), "outside a chain: {page}");
+
+    halite_cicd::chains::add(&s.pool, "app", &["app-qa".into(), "app".into()]).await.unwrap();
+    let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
+    assert!(!page.contains("-rc."), "the QA agent hasn't declared release_candidates");
+    let (status, body) =
+        post(&s, &cookie, "/projects/app-qa/deploy", &format!("_csrf={csrf}&version=v1.3.0-rc.2")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Candidate versions deploy only to a chain"), "{body}");
+
+    halite_cicd::agents::set_candidates(&s.pool, qa, &app, &app).await.unwrap();
+    halite_cicd::agents::set_candidates(&s.pool, prod, &app, &app).await.unwrap();
+    let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
+    assert!(page.contains(candidate) && page.contains("Candidate · <code>v1.3.0-rc.1</code>"), "{page}");
+    assert!(!page.contains("v1.3.0-rc1"), "a tag that isn't -rc.N is ignored");
+    let at = |v: &str| page.find(&format!("<code>{v}</code>"));
+    assert!(at("v1.3.0-rc.2") < at("v1.3.0-rc.1") && at("v1.3.0-rc.1") < at("v1.2.0"), "newest first");
+    let (_, page) = get(&s, &cookie, "/projects/app").await;
+    assert!(
+        page.contains("<code>v1.2.0</code>") && !page.contains("-rc."),
+        "the last stage is production: never candidates, whatever its agent declares"
+    );
+    let (status, body) =
+        post(&s, &cookie, "/projects/app/deploy", &format!("_csrf={csrf}&version=v1.3.0-rc.2")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Candidate versions deploy only to a chain"));
+
+    halite_cicd::agents::set_candidates(&s.pool, qa, &app, &[]).await.unwrap();
+    let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
+    assert!(!page.contains("-rc."), "an agent that stops declaring it stops getting them");
 }

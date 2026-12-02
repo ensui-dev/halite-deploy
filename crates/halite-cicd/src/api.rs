@@ -423,8 +423,17 @@ async fn project(
         Err(e) => return server_error(&e),
     };
     let images: Vec<String> = serde_json::from_str(&p.images).unwrap_or_default();
-    let versions =
-        crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images, false).await;
+    let candidates = crate::chains::accepts_candidates(&state.db, &p).await.unwrap_or(false);
+    let versions = crate::versions::get(
+        &state.db,
+        &state.registry,
+        state.keys.as_deref(),
+        p.id,
+        &images,
+        false,
+        candidates,
+    )
+    .await;
     let live_major = p
         .live
         .as_deref()
@@ -436,6 +445,7 @@ async fn project(
         .map(|v| {
             json!({
                 "version": v.to_string(),
+                "candidate": v.is_candidate(),
                 "published_at": Value::Null,
                 "major_from_current": live_major.is_some_and(|m| m != v.major()),
             })
@@ -925,10 +935,21 @@ async fn deploy(
         let Ok(version) = req.version.parse::<halite_cicd_proto::Version>() else {
             return field_problem_value("version", "That isn't a release version (vX.Y.Z).");
         };
+        let candidates = crate::chains::accepts_candidates(&state.db, &p).await.unwrap_or(false);
+        if version.is_candidate() && !candidates {
+            return field_problem_value("version", crate::chains::CANDIDATES_ONLY_ON_QA);
+        }
         let images: Vec<String> = serde_json::from_str(&p.images).unwrap_or_default();
-        let known =
-            crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images, false)
-                .await;
+        let known = crate::versions::get(
+            &state.db,
+            &state.registry,
+            state.keys.as_deref(),
+            p.id,
+            &images,
+            false,
+            candidates,
+        )
+        .await;
         if !known.versions.contains(&version) {
             return field_problem_value("version", "There's no such version.");
         }

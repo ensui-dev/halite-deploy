@@ -313,8 +313,9 @@ impl RegistryClient {
     }
 }
 
-/// The releases (`vX.Y.Z` tags) present in every one of the tag lists, newest first: a
-/// version is only deployable if all of a project's images have it.
+/// The releases (`vX.Y.Z` tags, and `vX.Y.Z-rc.N` candidates) present in every one of the
+/// tag lists, newest first: a version is only deployable if all of a project's images
+/// have it. Callers drop candidates for projects that don't accept them.
 #[must_use]
 pub fn deployable(lists: &[Vec<String>]) -> Vec<Version> {
     let Some((first, rest)) = lists.split_first() else { return Vec::new() };
