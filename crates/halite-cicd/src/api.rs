@@ -25,7 +25,8 @@
 //!
 //! **Signed actions** (story CICD-B, D40): deploying, rolling back and abandoning need a
 //! signature by a device key the app registered (`POST /device-keys` within 5 minutes of
-//! signing in), over the request and a one-time nonce (`POST /nonce`); see
+//! signing in; `GET /device-keys` lists the caller's own and `GET /device-keys/{key_id}`
+//! checks one, 404 for a removed key or someone else's), over the request and a one-time nonce (`POST /nonce`); see
 //! [`crate::device_keys`]. They carry `Halite-Device-Key`, `Halite-Nonce`,
 //! `Halite-Signature` (base64url DER) and `Idempotency-Key`; a retry with the same
 //! idempotency key (and a fresh signature) gets the first answer again. Codes:
@@ -44,7 +45,7 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -100,8 +101,8 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs", get(job_list))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/log", get(log))
-        .route("/device-keys", post(add_key))
-        .route("/device-keys/{key_id}", delete(remove_key))
+        .route("/device-keys", get(key_list).post(add_key))
+        .route("/device-keys/{key_id}", get(key).delete(remove_key))
         .route("/nonce", post(nonce))
         .route("/projects/{name}/deploy", post(deploy))
         .route("/projects/{name}/rollback", post(rollback))
@@ -633,6 +634,43 @@ async fn add_key(
         Err(crate::device_keys::KeyError::Db(e)) => server_error(&e),
         Err(crate::device_keys::KeyError::Invalid { field, message }) => field_problem(field, message),
         Err(e) => problem(StatusCode::BAD_REQUEST, "validation", &e.to_string()),
+    }
+}
+
+fn key_json(k: &crate::device_keys::DeviceKey) -> Value {
+    json!({ "key_id": k.key_id, "name": k.name, "created_at": k.created_at, "last_used_at": k.last_used_at })
+}
+
+/// The caller's own active device keys, newest first.
+async fn key_list(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match crate::device_keys::list(&state.db, caller.user_id).await {
+        Ok(keys) => json_answer(&headers, &Value::Array(keys.iter().map(key_json).collect())),
+        Err(e) => server_error(&e),
+    }
+}
+
+/// One of the caller's active device keys: a phone checks its stored key still works
+/// before asking for a fingerprint. A removed key and someone else's both answer 404.
+async fn key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(key_id): Path<String>,
+) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match crate::device_keys::list(&state.db, caller.user_id).await {
+        Ok(keys) => match keys.iter().find(|k| k.key_id == key_id) {
+            Some(k) => json_answer(&headers, &key_json(k)),
+            None => problem(StatusCode::NOT_FOUND, "not_found", "There's no such key."),
+        },
+        Err(e) => server_error(&e),
     }
 }
 

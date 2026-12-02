@@ -171,6 +171,10 @@ fn post(path: &str, token: &str, body: &str) -> axum::http::request::Builder {
         .header(header::CONTENT_TYPE, "application/json")
 }
 
+fn get_with(path: &str, token: &str) -> Request<Body> {
+    Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap()
+}
+
 async fn register(s: &Site, token: &str, phone: &Phone) -> (StatusCode, Value) {
     let body =
         json!({ "name": "Halite app", "public_key": b64url(&phone.spki()), "attestation": null }).to_string();
@@ -226,6 +230,21 @@ async fn a_registered_phone_deploys_once_per_idempotency_key() {
     let (status, key) = register(&s, &token, &phone).await;
     assert_eq!(status, StatusCode::CREATED, "{key}");
     let key_id = key["key_id"].as_str().unwrap().to_owned();
+    // The phone and the web page can read the caller's keys; someone else gets 404.
+    let (status, list) = send(&s, get_with("/api/v1/device-keys", &token)).await;
+    assert_eq!((status, list.as_array().map(Vec::len)), (StatusCode::OK, Some(1)), "{list}");
+    assert_eq!((&list[0]["key_id"], &list[0]["name"]), (&json!(key_id), &json!("Halite app")));
+    let (status, one) = send(&s, get_with(&format!("/api/v1/device-keys/{key_id}"), &token)).await;
+    assert_eq!(
+        (status, &one["key_id"], &one["last_used_at"]),
+        (StatusCode::OK, &json!(key_id), &Value::Null)
+    );
+    let someone = p.access("43", "lena-v", &["deployer"], now() - 10);
+    assert_eq!(
+        send(&s, get_with(&format!("/api/v1/device-keys/{key_id}"), &someone)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(send(&s, get_with("/api/v1/device-keys", &someone)).await.1, json!([]));
     let deploy = "/api/v1/projects/vclubroom/deploy";
     let body = r#"{"version":"v1.3.0","confirm_major":false}"#;
 
@@ -283,6 +302,10 @@ async fn a_registered_phone_deploys_once_per_idempotency_key() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&s, req).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&s, get_with(&format!("/api/v1/device-keys/{key_id}"), &token)).await.0,
+        StatusCode::NOT_FOUND
+    );
     let (_, v) = signed(&s, &token, &jti, &phone, &key_id, (deploy, deploy), body, "k-2").await;
     assert_eq!(v["code"], "unknown_device_key");
 }
