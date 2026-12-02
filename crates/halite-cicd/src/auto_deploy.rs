@@ -8,6 +8,9 @@
 //! "before" to compare with), nor when the server is offline or busy; each skip is in
 //! the audit log.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
 use halite_cicd_proto::{Login, ProjectName, Version};
 
 use crate::audit::{self, Event, Outcome};
@@ -16,6 +19,84 @@ use crate::web::AppState;
 
 /// The actor recorded for automatic deploys (reserved: no account can have this login).
 pub const ACTOR: &str = "auto-deploy";
+
+/// Signed webhooks' registry reads, coalesced per project: at most one read runs and one
+/// more waits, whatever the number of calls. Signed reads skip the usual 10-second floor,
+/// and webhooks have no replay window, so a replayed request must not mean unlimited
+/// registry reads.
+#[derive(Debug, Default)]
+pub struct Reads {
+    /// Projects with a read running, and whether another one is waiting.
+    running: Mutex<HashMap<i64, bool>>,
+}
+
+/// What a signed webhook call leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begun {
+    /// No read was running: start one.
+    Start,
+    /// A read is running: one more will follow it.
+    Queued,
+    /// A read is running and another already waits: nothing more to do.
+    Coalesced,
+}
+
+impl Reads {
+    /// Records a signed call for a project.
+    pub fn begin(&self, project_id: i64) -> Begun {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        match running.get_mut(&project_id) {
+            None => {
+                running.insert(project_id, false);
+                Begun::Start
+            }
+            Some(waiting @ false) => {
+                *waiting = true;
+                Begun::Queued
+            }
+            Some(true) => Begun::Coalesced,
+        }
+    }
+
+    /// A read finished: true if another one waits (and should run now).
+    pub fn finish(&self, project_id: i64) -> bool {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(waiting @ true) = running.get_mut(&project_id) {
+            *waiting = false;
+            return true;
+        }
+        running.remove(&project_id);
+        false
+    }
+
+    /// Forgets a project's reads, e.g. when the task running them stopped early.
+    fn forget(&self, project_id: i64) {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project_id);
+    }
+}
+
+/// Runs the reads a [`Begun::Start`] stands for: [`after_webhook`], again while another
+/// call waits. If the task stops early (a panic), the project is forgotten, so later
+/// webhooks start reads again.
+pub async fn run_reads(state: AppState, p: ProjectRow, images: Vec<String>) {
+    struct Forget<'a>(&'a Reads, i64, bool);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            if !self.2 {
+                self.0.forget(self.1);
+            }
+        }
+    }
+    let reads = state.webhook_reads.clone();
+    let mut guard = Forget(&reads, p.id, false);
+    loop {
+        after_webhook(&state, &p, &images).await;
+        if !reads.finish(p.id) {
+            break;
+        }
+    }
+    guard.2 = true;
+}
 
 /// What to do after the versions were read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +194,21 @@ mod tests {
 
     fn v(list: &[&str]) -> Vec<Version> {
         list.iter().map(|s| s.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn signed_reads_coalesce_to_one_running_and_one_waiting() {
+        let r = Reads::default();
+        assert_eq!(r.begin(1), Begun::Start);
+        assert_eq!(r.begin(1), Begun::Queued);
+        assert_eq!(r.begin(1), Begun::Coalesced);
+        assert_eq!(r.begin(1), Begun::Coalesced);
+        assert_eq!(r.begin(2), Begun::Start, "per project");
+        assert!(r.finish(1), "the waiting read runs");
+        assert_eq!(r.begin(1), Begun::Queued);
+        assert!(r.finish(1));
+        assert!(!r.finish(1), "nothing waits any more");
+        assert_eq!(r.begin(1), Begun::Start, "idle again");
     }
 
     #[test]

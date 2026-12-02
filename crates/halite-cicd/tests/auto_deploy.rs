@@ -21,12 +21,19 @@ type Tags = Arc<Mutex<Vec<String>>>;
 
 /// A registry without authentication whose every repository has the tags in `tags`.
 async fn registry(tags: Tags) -> String {
+    slow_registry(tags, Arc::default(), Duration::ZERO).await
+}
+
+/// [`registry`], counting tag reads in `reads` and taking `delay` over each.
+async fn slow_registry(tags: Tags, reads: Arc<std::sync::atomic::AtomicUsize>, delay: Duration) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = axum::Router::new()
         .route(
             "/v2/{*repo}",
-            route_get(|State(t): State<Tags>| async move {
+            route_get(move |State(t): State<Tags>| async move {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(delay).await;
                 let tags = t.lock().unwrap().clone();
                 axum::Json(serde_json::json!({ "name": "team/app", "tags": tags }))
             }),
@@ -183,4 +190,41 @@ async fn a_new_version_deploys_itself_to_the_first_stage_only() {
 #[test]
 fn the_auto_deploy_login_is_reserved() {
     assert!(halite_cicd::accounts::RESERVED_LOGINS.contains(&halite_cicd::auto_deploy::ACTOR));
+}
+
+#[tokio::test]
+async fn a_burst_of_signed_webhooks_makes_at_most_two_registry_reads() {
+    let plane = plane(fast()).await;
+    let pool = plane.pool.clone();
+    halite_cicd::agents::add(&pool, &"prod".parse().unwrap()).await.unwrap();
+    let prod = halite_cicd::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_cicd::agents::connected(&pool, prod, "203.0.113.5:4000", "0.1.0", &["app".parse().unwrap()])
+        .await
+        .unwrap();
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tags: Tags = Arc::new(Mutex::new(vec!["v1.0.0".into()]));
+    let image =
+        vec![format!("{}/team/app", slow_registry(tags, reads.clone(), Duration::from_millis(300)).await)];
+    let project = halite_cicd::projects::add(&pool, "app", prod, "app", &image).await.unwrap();
+    let keys = Arc::new(halite_cicd::secrets::Sealer::load_or_create(&plane.data).unwrap());
+    let app = router(
+        AppState::new(pool.clone(), About::new("halite-cicd", "0.1.0"), "http://localhost:8080", None)
+            .with_keys(keys.clone()),
+    );
+    let secret = halite_cicd::versions::new_webhook_secret(&pool, &keys, project).await.unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..10 {
+        let resp = app.clone().oneshot(signed_hook("app", &secret)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+        answers.push(String::from_utf8(body.to_vec()).unwrap());
+    }
+    assert_eq!(answers[0], "refreshing");
+    assert_eq!(answers[1], "refreshing after the current read");
+    assert!(answers[2..].iter().all(|a| a == "a refresh is already waiting"), "{answers:?}");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2, "one read, then the one that waited");
+    let resp = app.clone().oneshot(signed_hook("app", &secret)).await.unwrap();
+    let body = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"refreshing", "idle again afterwards");
 }

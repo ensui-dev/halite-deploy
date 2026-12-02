@@ -677,9 +677,17 @@ async fn webhook(
     if !signed {
         return (StatusCode::UNAUTHORIZED, "bad or missing signature").into_response();
     }
-    tokio::spawn(async move {
-        let images = images_of(&p);
-        crate::auto_deploy::after_webhook(&state, &p, &images).await;
-    });
-    (StatusCode::ACCEPTED, "refreshing").into_response()
+    match state.webhook_reads.begin(p.id) {
+        crate::auto_deploy::Begun::Start => {
+            let images = images_of(&p);
+            tokio::spawn(crate::auto_deploy::run_reads(state, p, images));
+            (StatusCode::ACCEPTED, "refreshing").into_response()
+        }
+        crate::auto_deploy::Begun::Queued => {
+            (StatusCode::ACCEPTED, "refreshing after the current read").into_response()
+        }
+        crate::auto_deploy::Begun::Coalesced => {
+            (StatusCode::ACCEPTED, "a refresh is already waiting").into_response()
+        }
+    }
 }
