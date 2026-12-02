@@ -159,3 +159,69 @@ async fn removing_a_project_keeps_its_history_and_needs_an_admin() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(halite_cicd::projects::list(&s.pool).await.unwrap(), vec![]);
 }
+
+#[tokio::test]
+async fn admins_link_projects_into_a_chain_and_remove_it() {
+    let s = site().await;
+    let qa = agent(&s, "qa-server", &["vclubroom"]).await;
+    let prod = agent(&s, "prod-server", &["vclubroom", "other"]).await;
+    halite_cicd::projects::add(&s.pool, "vclubroom-qa", qa, "vclubroom", &[]).await.unwrap();
+    halite_cicd::projects::add(&s.pool, "vclubroom-prod", prod, "vclubroom", &[]).await.unwrap();
+    halite_cicd::projects::add(&s.pool, "other", prod, "other", &[]).await.unwrap();
+
+    let (viewer, vcsrf) = user(&s, "viewer-one", Role::Viewer).await;
+    let form =
+        |csrf: &str| format!("_csrf={csrf}&name=vclubroom&stage1=vclubroom-qa&stage2=vclubroom-prod&stage3=");
+    let (status, _) = post(&s, &viewer, "/chains", &form(&vcsrf)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (admin, csrf) = user(&s, "admin-one", Role::Admin).await;
+    let (_, page) = get(&s, &admin, "/projects").await;
+    assert!(page.contains("No chains yet.") && page.contains(r#"name="stage3""#));
+    let (status, _) = post(&s, &admin, "/chains", &form(&csrf)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, page) = get(&s, &admin, "/projects").await;
+    assert!(page.contains("<strong>vclubroom</strong>"), "{page}");
+    assert!(page.contains(r#"<a href="/projects/vclubroom-qa">vclubroom-qa</a> → <a href="/projects/vclubroom-prod">vclubroom-prod</a>"#));
+    assert!(page.contains("you need two projects"), "only one project is left outside a chain");
+    let (_, detail) = get(&s, &admin, "/projects/vclubroom-prod").await;
+    assert!(detail.contains("Stage 2 of 2 in chain <strong>vclubroom</strong>, after <a href=\"/projects/vclubroom-qa\">vclubroom-qa</a>."), "{detail}");
+    let audited = halite_cicd::audit::recent(&s.pool, 5).await.unwrap();
+    assert!(audited.iter().any(|e| e.actor == "admin-one"
+        && e.action == "chain.add"
+        && e.detail.as_deref() == Some("vclubroom-qa → vclubroom-prod")));
+    let (_, viewer_page) = get(&s, &viewer, "/projects").await;
+    assert!(viewer_page.contains("<strong>vclubroom</strong>") && !viewer_page.contains("Add chain"));
+
+    for (form, expect) in [
+        (format!("_csrf={csrf}&name=second&stage1=other&stage2=vclubroom-prod"), "already in a chain"),
+        (format!("_csrf={csrf}&name=second&stage1=other&stage2=other"), "appears twice"),
+        (format!("_csrf={csrf}&name=second&stage1=other"), "2 to 5 projects"),
+        (format!("_csrf={csrf}&name=second&stage1=other&stage2=missing"), "no project named missing"),
+        (format!("_csrf={csrf}&name=Bad+Name&stage1=other&stage2=vclubroom-qa"), "lowercase letters"),
+    ] {
+        let (status, body) = post(&s, &admin, "/chains", &form).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{form}");
+        assert!(body.contains(expect), "{expect} in response to {form}");
+    }
+    assert_eq!(
+        halite_cicd::chains::list(&s.pool).await.unwrap().len(),
+        1,
+        "a refused chain leaves nothing behind"
+    );
+
+    let (status, body) = post(&s, &admin, "/projects/vclubroom-qa/remove", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("vclubroom-qa is in chain vclubroom: remove the chain first."));
+
+    let (status, _) = post(&s, &viewer, "/chains/vclubroom/remove", &format!("_csrf={vcsrf}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = post(&s, &admin, "/chains/vclubroom/remove", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(halite_cicd::chains::list(&s.pool).await.unwrap(), vec![]);
+    assert_eq!(halite_cicd::projects::list(&s.pool).await.unwrap().len(), 3, "the projects stay");
+    let audited = halite_cicd::audit::recent(&s.pool, 5).await.unwrap();
+    assert!(audited.iter().any(|e| e.action == "chain.remove" && e.target.as_deref() == Some("vclubroom")));
+    let (status, _) = post(&s, &admin, "/projects/vclubroom-qa/remove", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "out of the chain, the project can be removed");
+}

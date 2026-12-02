@@ -8,6 +8,7 @@ pub mod assets;
 pub mod audit;
 pub mod backup;
 pub mod ca;
+pub mod chains;
 pub mod config;
 pub mod db;
 pub mod deploys;
