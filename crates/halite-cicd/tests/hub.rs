@@ -603,3 +603,94 @@ async fn jobs_starting_and_finishing_are_audited() {
         ]
     );
 }
+
+#[tokio::test]
+async fn status_requests_are_shared_answered_and_time_out() {
+    use halite_cicd::hub::StatusFailure;
+    let p = plane(fast()).await;
+    let project: halite_cicd_proto::ProjectName = "vclubroom".parse().unwrap();
+    let offline = agents::add(&p.pool, &"offline".parse().unwrap()).await.unwrap();
+    drop(offline);
+    let offline_id = agents::find(&p.pool, &"offline".parse().unwrap()).await.unwrap().id;
+    assert_eq!(p.hub.status(offline_id, &project).await, Err(StatusFailure::Offline));
+
+    let (mut peer, agent_id, _) = connected_peer(&p, "prod").await;
+    let (a, b) = (p.hub.clone(), p.hub.clone());
+    let (pa, pb) = (project.clone(), project.clone());
+    let first = tokio::spawn(async move { a.status(agent_id, &pa).await });
+    let second = tokio::spawn(async move { b.status(agent_id, &pb).await });
+    assert!(
+        matches!(peer.recv().await, ServerMessage::Status { project } if project.as_str() == "vclubroom")
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    peer.send(&AgentMessage::StatusReport {
+        project: project.clone(),
+        live: Some("v1.2.3".parse().unwrap()),
+        previous: None,
+        healthy: true,
+        services: [("backend".parse().unwrap(), "healthy".parse().unwrap())].into(),
+    })
+    .await;
+    for answer in [first.await.unwrap(), second.await.unwrap()] {
+        let report = answer.unwrap();
+        assert!(report.healthy);
+        assert_eq!(report.live.map(|v| v.to_string()).as_deref(), Some("v1.2.3"));
+    }
+    assert!(
+        timeout(Duration::from_millis(300), peer.recv()).await.is_err(),
+        "both callers shared one request"
+    );
+
+    let h = p.hub.clone();
+    let pr = project.clone();
+    let failing = tokio::spawn(async move { h.status(agent_id, &pr).await });
+    let _ = peer.recv().await;
+    peer.send(&AgentMessage::StatusError {
+        project: project.clone(),
+        message: halite_cicd_proto::LogLine::truncate("exit 1"),
+    })
+    .await;
+    assert_eq!(failing.await.unwrap(), Err(StatusFailure::Script("exit 1".into())));
+
+    assert_eq!(p.hub.status(agent_id, &project).await, Err(StatusFailure::Timeout(2)));
+    let _ = peer.recv().await;
+
+    let h = p.hub.clone();
+    let pr = project.clone();
+    let cut = tokio::spawn(async move { h.status(agent_id, &pr).await });
+    let _ = peer.recv().await;
+    drop(peer);
+    assert_eq!(cut.await.unwrap(), Err(StatusFailure::Disconnected));
+}
+
+#[tokio::test]
+async fn a_status_check_is_stored_and_reused_briefly() {
+    let p = plane(fast()).await;
+    let (mut peer, agent_id, _) = connected_peer(&p, "prod").await;
+    halite_cicd::projects::add(&p.pool, "vclubroom", agent_id, "vclubroom", &[]).await.unwrap();
+    let row = halite_cicd::projects::find(&p.pool, "vclubroom").await.unwrap().unwrap();
+    assert_eq!(halite_cicd::status::last(&p.pool, row.id).await.unwrap(), None);
+
+    let (pool, hub, r) = (p.pool.clone(), p.hub.clone(), row.clone());
+    let check = tokio::spawn(async move { halite_cicd::status::check(&pool, Some(&hub), &r).await });
+    let _ = peer.recv().await;
+    peer.send(&AgentMessage::StatusReport {
+        project: "vclubroom".parse().unwrap(),
+        live: Some("v1.2.3".parse().unwrap()),
+        previous: Some("v1.2.2".parse().unwrap()),
+        healthy: false,
+        services: [("backend".parse().unwrap(), "starting".parse().unwrap())].into(),
+    })
+    .await;
+    let checked = check.await.unwrap().unwrap();
+    let stored = halite_cicd::status::last(&p.pool, row.id).await.unwrap().unwrap();
+    assert_eq!(stored, checked);
+    let snap = stored.result.unwrap();
+    assert!(!snap.healthy);
+    assert_eq!((snap.live.as_deref(), snap.previous.as_deref()), (Some("v1.2.3"), Some("v1.2.2")));
+    assert_eq!(snap.services.get("backend").map(String::as_str), Some("starting"));
+
+    let again = halite_cicd::status::check(&p.pool, Some(&p.hub), &row).await.unwrap();
+    assert_eq!(again.at, checked.at, "a check within 10 s reuses the last answer");
+    assert!(timeout(Duration::from_millis(300), peer.recv()).await.is_err());
+}

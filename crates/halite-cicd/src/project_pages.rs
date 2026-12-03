@@ -406,6 +406,7 @@ pub fn detail_routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{name}", get(detail))
         .route("/projects/{name}/refresh", post(refresh))
+        .route("/projects/{name}/status", post(check_status))
         .route("/projects/{name}/webhook", post(new_webhook))
         .route("/hooks/registry/{name}", post(webhook))
 }
@@ -491,6 +492,7 @@ async fn detail(
     )
     .await
     .unwrap_or_default();
+    let last_status = crate::status::last(&state.db, p.id).await.ok().flatten();
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.name) }
@@ -515,6 +517,7 @@ async fn detail(
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
         }))
+        (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
         (ui::card("Versions", &html! {
             (ui::hole(&hole_id, &ui::skeleton(4), hx.boosted))
             @if can_deploy {
@@ -559,6 +562,64 @@ async fn detail(
             )],
         )
     }
+}
+
+/// The health card: the last status the script reported, and a button to check now.
+fn status_markup(last: Option<&crate::status::Checked>, check: Option<(&str, &str)>) -> Markup {
+    let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
+    html! {
+        @match last.map(|c| (&c.result, c.at)) {
+            None => { (ui::empty("Not checked yet. A check runs the script's status command on the server.")) }
+            Some((Err(e), at)) => {
+                p.error role="alert" { "Couldn't check: " (e) }
+                p.muted { "Checked " (ui::ago(Some(at), now)) "." }
+            }
+            Some((Ok(s), at)) => {
+                p {
+                    @if s.healthy { (ui::badge(Tone::Good, "healthy")) } @else { (ui::badge(Tone::Bad, "unhealthy")) }
+                    " Live: " code { (s.live.as_deref().unwrap_or("nothing")) }
+                    @if let Some(prev) = &s.previous { ", before it " code { (prev) } }
+                }
+                @if !s.services.is_empty() {
+                    (ui::table(&["Service", "State"], &s.services.iter().map(|(k, v)| vec![html! { (k) }, html! { (v) }]).collect::<Vec<_>>()))
+                }
+                p.muted { "Checked " (ui::ago(Some(at), now)) "." }
+            }
+        }
+        @if let Some((name, csrf)) = check {
+            form method="post" action=(format!("/projects/{name}/status")) {
+                input type="hidden" name="_csrf" value=(csrf);
+                button.link type="submit" { "Check now" }
+            }
+        }
+    }
+}
+
+/// Runs the script's status command on the server (deployers and admins) and shows the
+/// project again; waits for the agent's answer, up to 75 s.
+async fn check_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !signin::csrf_ok(&session, &form.csrf) || session.user.role() < Role::Deployer {
+        return (
+            StatusCode::FORBIDDEN,
+            "Forbidden: deployers and admins can check a project's health, with the form's security token.",
+        )
+            .into_response();
+    }
+    if let Ok(Some(p)) = projects::find(&state.db, &name).await
+        && let Err(e) = crate::status::check(&state.db, state.hub.as_deref(), &p).await
+    {
+        tracing::warn!("cannot store the status of {name}: {e}");
+    }
+    Redirect::to(&format!("/projects/{name}")).into_response()
 }
 
 async fn refresh(
