@@ -7,6 +7,9 @@
 //! - someone with at least the chain's approver role approved it for the next stage.
 //!
 //! Approving and promoting are separate steps, each audited; the same person may do both.
+//! An approval counts only if it was given after the job that put the version live on the
+//! stage before succeeded: once that stage changes (a rollback, then the version again),
+//! the version needs approving again.
 //! On a later stage, admins may still deploy directly: that's recorded as a bypass.
 
 use halite_deploy_proto::Version;
@@ -199,7 +202,7 @@ pub async fn report(pool: &PgPool, step: &Step) -> Result<Report, sqlx::Error> {
         succeeded_at: succeeded,
         health,
         ready_at: succeeded.map(|at| at.saturating_add(i64::from(step.chain.min_hours) * 3600)),
-        approval: approval(pool, &step.to, v).await?,
+        approval: approval(pool, &step.to, v).await?.filter(|a| succeeded.is_some_and(|at| a.at >= at)),
         already_there: step.to.live.as_deref() == Some(v.to_string().as_str()),
         candidate_refused,
     })
@@ -229,11 +232,13 @@ pub enum GateError {
 }
 
 /// Approves the stage's live `version` for the next stage, as `by` with `role`.
-/// `Ok(false)` if it was already approved (the first approval stays).
+/// `Ok(false)` if it was already approved since it went live there (that approval stays);
+/// an older approval is replaced.
 ///
 /// # Errors
 /// [`GateError::Refused`] when the role is too low, the version isn't the one live on the
-/// stage before, or it's already on the next stage; database errors.
+/// stage before, the job that put it live there didn't succeed, or it's already on the next
+/// stage; database errors.
 pub async fn approve(
     pool: &PgPool,
     step: &Step,
@@ -254,14 +259,22 @@ pub async fn approve(
     if r.already_there {
         return Err(GateError::Refused(format!("{version} is already live on {}.", step.to.name)));
     }
+    let Some(since) = r.succeeded_at else {
+        return Err(GateError::Refused(format!(
+            "The job that put {version} live on {} didn't succeed: approve it once a deploy there does.",
+            step.from.name
+        )));
+    };
     let done = sqlx::query(
         "INSERT INTO approvals (project_id, version, approved_by, approved_at) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (project_id, version) DO NOTHING",
+         ON CONFLICT (project_id, version) DO UPDATE SET approved_by = $3, approved_at = $4 \
+         WHERE approvals.approved_at < $5",
     )
     .bind(step.to.id)
     .bind(version.to_string())
     .bind(by)
     .bind(now())
+    .bind(since)
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)

@@ -205,6 +205,39 @@ async fn a_version_is_approved_then_promoted_once_the_gates_pass() {
 }
 
 #[tokio::test]
+async fn an_approval_counts_only_after_the_version_last_went_live() {
+    let (w, _qa, _prod) = web().await;
+    let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
+    let form = format!("_csrf={csrf}&version=v1.3.0");
+    let (status, _, _) = post(&w, &admin, "/projects/app-prod/approve", &form).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(get(&w, &admin, "/projects/app-qa").await.contains("Approved by"));
+
+    // QA goes back to v1.2.0 and then to v1.3.0 again, later: the old approval no longer counts.
+    let qa: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-qa'")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    let later =
+        i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .unwrap()
+            + 3600;
+    for (live, at) in [("v1.2.0", later - 1), ("v1.3.0", later)] {
+        sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
+            .bind(qa).bind(live).bind(at).execute(&w.pool).await.unwrap();
+    }
+    let page = get(&w, &admin, "/projects/app-qa").await;
+    assert!(page.contains("Approval by an admin") && page.contains("/projects/app-prod/approve"), "{page}");
+
+    // A failed deploy on QA can't be approved.
+    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'failed', 'v1.3.0', $2, $2)")
+        .bind(qa).bind(later + 1).execute(&w.pool).await.unwrap();
+    let (status, body, _) = post(&w, &admin, "/projects/app-prod/approve", &form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("didn't succeed"), "{body}");
+}
+
+#[tokio::test]
 async fn later_stages_take_promotions_and_admins_may_bypass() {
     let (w, _qa, mut prod) = web().await;
     let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
