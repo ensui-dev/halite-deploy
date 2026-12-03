@@ -1,0 +1,173 @@
+//! The servers page: listing, admin actions (add with enrolment command, new command,
+//! revoke), role and CSRF checks, audit, and live updates over server-sent events.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use halite_auth::totp;
+use halite_core::About;
+use halite_deploy::accounts::{self, Origin, Role};
+use halite_deploy::ca::Ca;
+use halite_deploy::hub::{Hub, HubTiming};
+use halite_deploy::web::Enrolment;
+use halite_deploy::{AppState, db, router};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "http://localhost:8080";
+
+struct Site {
+    app: axum::Router,
+    pool: sqlx::PgPool,
+    hub: Arc<Hub>,
+    ca_fingerprint: String,
+    _dir: tempfile::TempDir,
+}
+
+async fn site() -> Site {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let pool = db::open(&data, &halite_db::testing::database_url().await).await.unwrap();
+    let ca = Arc::new(Ca::load_or_create(&data, "halite.test").unwrap());
+    let ca_fingerprint = ca.fingerprint.clone();
+    let hub = Hub::new(pool.clone(), ca, HubTiming::default());
+    let state = AppState::new(pool.clone(), About::new("halite-deploy", "0.1.0"), ORIGIN, None)
+        .with_hub(hub.clone())
+        .with_enrolment(Enrolment {
+            address: "halite.test:7443".into(),
+            ca_fingerprint: ca_fingerprint.clone(),
+        });
+    Site { app: router(state), pool, hub, ca_fingerprint, _dir: dir }
+}
+
+/// A signed-in user with this role; returns (cookie, csrf).
+async fn user(site: &Site, login: &str, role: Role) -> (String, String) {
+    let link = accounts::add(&site.pool, login, role).await.unwrap();
+    let secret = totp::base32_encode(&totp::new_secret());
+    let base =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = |s: u64| format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), s));
+    accounts::complete_setup(&site.pool, &link, "a long enough passphrase".into(), &secret, &code(base - 1))
+        .await
+        .unwrap();
+    let pending =
+        accounts::sign_in_password(&site.pool, login, "a long enough passphrase".into(), &Origin::default())
+            .await
+            .unwrap();
+    let full = accounts::sign_in_code(&site.pool, &pending, &code(base), &Origin::default()).await.unwrap();
+    let csrf = accounts::session(&site.pool, &full).await.unwrap().unwrap().csrf;
+    (format!("halite={full}"), csrf)
+}
+
+async fn get(site: &Site, cookie: &str, uri: &str) -> (StatusCode, String) {
+    let resp = site
+        .app
+        .clone()
+        .oneshot(Request::get(uri).header(header::COOKIE, cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+}
+
+async fn post(site: &Site, cookie: &str, uri: &str, form: &str) -> (StatusCode, String) {
+    let req = Request::post(uri)
+        .header(header::COOKIE, cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_owned()))
+        .unwrap();
+    let resp = site.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    (status, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn admins_add_servers_and_get_the_enrolment_command() {
+    let s = site().await;
+    let (cookie, csrf) = user(&s, "admin-one", Role::Admin).await;
+    let (status, page) = get(&s, &cookie, "/servers").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Add a server") && page.contains("No servers yet."));
+    assert!(page.contains(r#"sse-connect="/events""#));
+
+    let (status, enrol) = post(&s, &cookie, "/servers", &format!("_csrf={csrf}&name=vclubroom-prod")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(enrol.contains("halite-agent enrol --server halite.test:7443 --token hl1_"), "{enrol}");
+    assert!(enrol.contains(&format!("--ca-sha256 {}", s.ca_fingerprint)));
+
+    let (_, page) = get(&s, &cookie, "/servers").await;
+    assert!(
+        page.contains("vclubroom-prod")
+            && page.contains("not enrolled")
+            && page.contains("New enrolment command")
+    );
+    let (status, again) = post(&s, &cookie, "/servers/vclubroom-prod/token", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(again.contains("--token hl1_"));
+    let (status, dup) = post(&s, &cookie, "/servers", &format!("_csrf={csrf}&name=vclubroom-prod")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(dup.contains("already exists"));
+}
+
+#[tokio::test]
+async fn viewers_see_servers_but_cannot_change_them() {
+    let s = site().await;
+    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let (cookie, csrf) = user(&s, "viewer-one", Role::Viewer).await;
+    let (_, page) = get(&s, &cookie, "/servers").await;
+    assert!(page.contains("prod") && !page.contains("Add a server") && !page.contains("Revoke"));
+    for (uri, form) in
+        [("/servers", format!("_csrf={csrf}&name=x")), ("/servers/prod/revoke", format!("_csrf={csrf}"))]
+    {
+        let (status, body) = post(&s, &cookie, uri, &form).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(body.contains("Only admins can"));
+    }
+    assert!(
+        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
+    );
+}
+
+#[tokio::test]
+async fn revoking_needs_the_csrf_token_and_is_audited() {
+    let s = site().await;
+    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let (cookie, csrf) = user(&s, "admin-one", Role::Admin).await;
+    let (status, _) = post(&s, &cookie, "/servers/prod/revoke", "_csrf=wrong").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_some()
+    );
+    let audited = halite_deploy::audit::recent(&s.pool, 5).await.unwrap();
+    assert!(audited.iter().any(|e| e.actor == "admin-one"
+        && e.action == "agent.revoke"
+        && e.target.as_deref() == Some("prod")));
+}
+
+#[tokio::test]
+async fn the_servers_table_refreshes_live_over_server_sent_events() {
+    let s = site().await;
+    let (cookie, _) = user(&s, "viewer-one", Role::Viewer).await;
+    let resp = s
+        .app
+        .clone()
+        .oneshot(Request::get("/events").header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut body = resp.into_body();
+    halite_deploy::agents::add(&s.pool, &"fresh".parse().unwrap()).await.unwrap();
+    s.hub.notify();
+    let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await.unwrap().unwrap().unwrap();
+    let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+    assert!(text.starts_with("event: agents\n") && text.contains("fresh"), "{text}");
+
+    let (status, _) = get(&s, "halite=nope", "/events").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

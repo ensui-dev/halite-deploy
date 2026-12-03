@@ -2,7 +2,7 @@
 //! exactly the same text (one spelling per version).
 #![no_main]
 
-use halite_cicd_proto::Version;
+use halite_deploy_proto::Version;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

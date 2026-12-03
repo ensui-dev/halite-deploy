@@ -1,4 +1,4 @@
-//! halite-agent: runs on each application server, connects out to the Halite CI/CD
+//! halite-agent: runs on each application server, connects out to the Halite Deploy
 //! control plane over mutual TLS, and carries out a fixed set of actions for the
 //! projects in its local configuration.
 

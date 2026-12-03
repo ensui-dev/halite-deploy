@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 halite-core.workspace = true
-halite-cicd-proto.workspace = true
+halite-deploy-proto.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustix.workspace = true

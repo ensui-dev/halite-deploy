@@ -9,11 +9,11 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use halite_cicd_proto::{
+use halite_core::About;
+use halite_deploy_proto::{
     AgentMessage, FrameDecoder, JobId, Label, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage,
     decode, encode, is_compatible,
 };
-use halite_core::About;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, watch};
@@ -379,7 +379,7 @@ impl Agent {
     }
 
     /// Saves a renewed certificate with the pending key (or keeps them in memory if that fails).
-    fn renewed(&self, certificate: &halite_cicd_proto::Pem) -> Result<Option<AgentMessage>, String> {
+    fn renewed(&self, certificate: &halite_deploy_proto::Pem) -> Result<Option<AgentMessage>, String> {
         let Some(key) = self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner).take() else {
             return Err("unexpected renewed: no renewal was asked for".into());
         };

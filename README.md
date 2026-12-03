@@ -1,28 +1,28 @@
-# Halite CI/CD
+# Halite Deploy
 
 Part of the Halite suite. Starts as a self-hosted deployment manager for Docker Compose projects on VPSes (deploy a chosen version, roll back, see what's live everywhere, keep a record of who did what), with pipelines and runners to follow.
 
 - **halite-agent** runs on each application server. It connects *out* to the control plane over mutual TLS and accepts only a fixed set of commands (deploy a version, roll back, status) for the projects in its local config.
-- **halite-cicd** is the control plane: one Rust binary with the web dashboard (axum + Maud + htmx), the agent listener, an internal CA for agent certificates, and a SQLite database.
+- **halite-deploy** is the control plane: one Rust binary with the web dashboard (axum + Maud + htmx), the agent listener, an internal CA for agent certificates, and a SQLite database.
 
 Status: early development.
 
-**Documentation:** [docs-halite → cicd](https://github.com/ensui-dev/docs-halite/blob/main/cicd/README.md) (requirements, design, security model, stories, decisions, script-driver contract, benchmark) · [suite vision](https://github.com/ensui-dev/docs-halite/blob/main/suite/vision.md).
+**Documentation:** [docs-halite → deploy](https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md) (requirements, design, security model, stories, decisions, script-driver contract, benchmark) · [suite vision](https://github.com/ensui-dev/docs-halite/blob/main/suite/vision.md).
 
-`prototypes/` holds the C/Rust/Go agent prototypes and benchmark harness behind the choice of Rust; the results are written up in docs-halite (`cicd/benchmark/language-comparison.md`).
+`prototypes/` holds the C/Rust/Go agent prototypes and benchmark harness behind the choice of Rust; the results are written up in docs-halite (`deploy/benchmark/language-comparison.md`).
 
 ## Installing the control plane
 
-On the control plane's server (e.g. a small VPS), from the release's `halite-cicd-vX.Y.Z-linux-<arch>.tar.gz`:
+On the control plane's server (e.g. a small VPS), from the release's `halite-deploy-vX.Y.Z-linux-<arch>.tar.gz`:
 
 ```sh
-tar -xzf halite-cicd-vX.Y.Z-linux-x86_64.tar.gz && cd halite-cicd-vX.Y.Z-linux-x86_64
-sudo ./install-cicd.sh --no-start           # installs, writes /etc/halite-cicd/config.toml from the example
-sudoedit /etc/halite-cicd/config.toml       # set public_url and agents.address
-sudo ./install-cicd.sh --admin <your-login> # starts the service, prints your one-time setup link
+tar -xzf halite-deploy-vX.Y.Z-linux-x86_64.tar.gz && cd halite-deploy-vX.Y.Z-linux-x86_64
+sudo ./install-deploy.sh --no-start           # installs, writes /etc/halite-deploy/config.toml from the example
+sudoedit /etc/halite-deploy/config.toml       # set public_url and agents.address
+sudo ./install-deploy.sh --admin <your-login> # starts the service, prints your one-time setup link
 ```
 
-Admin commands run as the service user: `sudo -u halite-cicd halite-cicd agent add <server> --config /etc/halite-cicd/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the agent port in the firewall only to your agents' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
+Admin commands run as the service user: `sudo -u halite-deploy halite-deploy agent add <server> --config /etc/halite-deploy/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the agent port in the firewall only to your agents' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
 
 ## Installing the agent on a server
 
@@ -32,7 +32,7 @@ Each release (tag `vX.Y.Z`) has static Linux builds for x86-64 and arm64. On the
 tar -xzf halite-agent-vX.Y.Z-linux-x86_64.tar.gz && cd halite-agent-vX.Y.Z-linux-x86_64
 sha256sum -c ../SHA256SUMS --ignore-missing
 sudo ./install.sh --user deploy        # the account that owns the projects' checkouts and scripts
-sudo halite-agent enrol --server … --token … --ca-sha256 …   # the command `halite-cicd agent add` printed
+sudo halite-agent enrol --server … --token … --ca-sha256 …   # the command `halite-deploy agent add` printed
 sudoedit /etc/halite-agent/config.toml # add projects; then: halite-agent check, systemctl restart halite-agent
 ```
 

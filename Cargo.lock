@@ -615,8 +615,8 @@ dependencies = [
 name = "halite-agent"
 version = "0.4.0"
 dependencies = [
- "halite-cicd-proto",
  "halite-core",
+ "halite-deploy-proto",
  "rcgen",
  "ring",
  "rustix",
@@ -653,16 +653,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "halite-cicd"
+name = "halite-core"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "halite-db"
+version = "0.5.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+dependencies = [
+ "ring",
+ "rustix",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "halite-deploy"
 version = "0.4.0"
 dependencies = [
  "axum",
  "halite-agent",
  "halite-audit",
  "halite-auth",
- "halite-cicd-proto",
  "halite-core",
  "halite-db",
+ "halite-deploy-proto",
  "halite-oidc",
  "halite-ui",
  "http-body-util",
@@ -689,34 +710,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "halite-cicd-proto"
+name = "halite-deploy-proto"
 version = "0.4.0"
 dependencies = [
  "proptest",
  "serde",
  "serde_json",
  "thiserror",
-]
-
-[[package]]
-name = "halite-core"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "halite-db"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
-dependencies = [
- "ring",
- "rustix",
- "sqlx",
- "thiserror",
- "tokio",
- "tracing",
 ]
 
 [[package]]
