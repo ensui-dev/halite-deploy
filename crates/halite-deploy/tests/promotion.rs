@@ -23,6 +23,7 @@ struct Web {
     _plane: Plane,
     app: axum::Router,
     pool: sqlx::PgPool,
+    state: AppState,
 }
 
 /// Agents `qa` and `prod`, both reporting `vclubroom`; projects `app-qa` (v1.3.0 live,
@@ -55,7 +56,7 @@ async fn web() -> (Web, Peer, Peer) {
         .with_hub(plane.hub.clone());
     let prod = peers.pop().unwrap();
     let qa = peers.pop().unwrap();
-    (Web { app: router(state), pool, _plane: plane }, qa, prod)
+    (Web { app: router(state.clone()), pool, _plane: plane, state }, qa, prod)
 }
 
 /// A signed-in user with this role; returns (cookie, csrf).
@@ -328,4 +329,78 @@ async fn skipping_the_gates_needs_a_recent_second_factor() {
     assert_eq!(audited(&w.pool, "chain.bypass").await.len(), 1);
     let page = get(&w, &admin, "/projects/app-prod").await;
     assert!(!page.contains(r#"name="code""#), "confirmed for a few minutes now");
+}
+
+#[tokio::test]
+async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() {
+    let (w, mut qa, mut prod) = web().await;
+    let (admin, csrf, secret) = user_with_secret(&w, "admin-one", Role::Admin).await;
+
+    // Turning it on needs a recent second factor.
+    sqlx::query("UPDATE sessions SET confirmed_at = confirmed_at - 3600").execute(&w.pool).await.unwrap();
+    let page = get(&w, &admin, "/projects").await;
+    assert!(page.contains("Turn on auto-promote") && page.contains(r#"name="code""#), "{page}");
+    let (status, _, _) = post(&w, &admin, "/chains/app/auto-promote", &format!("_csrf={csrf}&on=1")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0, "still off");
+    let step =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
+    let (status, _, _) =
+        post(&w, &admin, "/chains/app/auto-promote", &format!("_csrf={csrf}&on=1&code={code}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let page = get(&w, &admin, "/projects").await;
+    assert!(page.contains("promotes automatically") && page.contains("Turn off auto-promote"), "{page}");
+    let card = get(&w, &admin, "/projects/app-qa").await;
+    assert!(card.contains("No approval needed: this chain promotes automatically"), "{card}");
+
+    // No approval: the next look promotes v1.3.0, as auto-promote, after a fresh health check.
+    let (started, ()) =
+        tokio::join!(halite_deploy::auto_promote::tick(&w.state), answer_status(&mut qa, true, "v1.3.0"));
+    assert_eq!(started, 1);
+    match prod.recv().await {
+        ServerMessage::Deploy { version, by, major, .. } => {
+            assert_eq!((version.to_string(), by.as_str(), major), ("v1.3.0".into(), "auto-promote", false));
+        }
+        other => panic!("{other:?}"),
+    }
+    let promoted = audited(&w.pool, "chain.promote").await;
+    assert_eq!(promoted[0].0, "auto-promote");
+    assert!(promoted[0].2.ends_with("(automatic)"), "{promoted:?}");
+    // One attempt per arrival: it isn't started again, even once the job has ended.
+    sqlx::query(
+        "UPDATE jobs SET state = 'failed', live = 'v1.2.0', finished_at = created_at WHERE requested_by = 'auto-promote'",
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
+
+    // Another major version waits for a person, and that's recorded once.
+    let qa_agent: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-qa'")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    let now =
+        i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .unwrap();
+    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v2.0.0', 'earlier', 'succeeded', 'v2.0.0', $2, $2)")
+        .bind(qa_agent).bind(now - 1).execute(&w.pool).await.unwrap();
+    assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
+    assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
+    let majors: Vec<_> = audited(&w.pool, "chain.promote")
+        .await
+        .into_iter()
+        .filter(|(_, _, d)| d.contains("a person promotes it"))
+        .collect();
+    assert_eq!(majors.len(), 1, "{majors:?}");
+
+    let (status, _, _) = post(&w, &admin, "/chains/app/auto-promote", &format!("_csrf={csrf}&on=0")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let toggles: Vec<String> = audited(&w.pool, "chain.auto_promote")
+        .await
+        .into_iter()
+        .map(|(_, o, d)| format!("{o} {d}"))
+        .collect();
+    assert_eq!(toggles, ["ok off", "ok on", "denied on: no recent second factor"]);
 }

@@ -33,6 +33,9 @@ pub struct Chain {
     pub approver: Role,
     /// Hours a version must have been live on a stage before it may be promoted.
     pub min_hours: u16,
+    /// Versions move on by themselves once the gates other than approval pass (never a
+    /// major version).
+    pub auto_promote: bool,
 }
 
 impl Chain {
@@ -153,13 +156,32 @@ pub async fn set_gates(
     Ok(done.rows_affected() == 1)
 }
 
+/// Turns a chain's auto-promote on or off; `Ok(false)` for an unknown chain. The caller
+/// checks the second factor before turning it on.
+///
+/// # Errors
+/// The database error.
+pub async fn set_auto_promote(pool: &PgPool, name: &str, on: bool) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query("UPDATE chains SET auto_promote = $2 WHERE name = $1")
+        .bind(name)
+        .bind(on)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// How a chain's gates read, e.g. "approval by an admin, 24 h on each stage first".
 #[must_use]
 pub fn describe_gates(c: &Chain) -> String {
     let who = if c.approver == Role::Admin { "an admin" } else { "a deployer or admin" };
-    match c.min_hours {
+    let gates = match c.min_hours {
         0 => format!("approval by {who}, no minimum time"),
         h => format!("approval by {who}, {h} h on each stage first"),
+    };
+    if c.auto_promote {
+        format!("{gates}; promotes automatically (no approval, never a major version)")
+    } else {
+        gates
     }
 }
 
@@ -168,15 +190,15 @@ pub fn describe_gates(c: &Chain) -> String {
 /// # Errors
 /// The database error.
 pub async fn list(pool: &PgPool) -> Result<Vec<Chain>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, i32, Option<String>)> = sqlx::query_as(
-        "SELECT c.id, c.name, c.approver_role, c.min_hours, p.name FROM chains c \
+    let rows: Vec<(i64, String, String, i32, bool, Option<String>)> = sqlx::query_as(
+        "SELECT c.id, c.name, c.approver_role, c.min_hours, c.auto_promote, p.name FROM chains c \
          LEFT JOIN chain_stages s ON s.chain_id = c.id LEFT JOIN projects p ON p.id = s.project_id \
          ORDER BY c.name, s.position",
     )
     .fetch_all(pool)
     .await?;
     let mut out: Vec<Chain> = Vec::new();
-    for (id, name, approver, min_hours, stage) in rows {
+    for (id, name, approver, min_hours, auto_promote, stage) in rows {
         if out.last().is_none_or(|c| c.id != id) {
             out.push(Chain {
                 id,
@@ -184,6 +206,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<Chain>, sqlx::Error> {
                 stages: Vec::new(),
                 approver: approver.parse().unwrap_or(Role::Admin),
                 min_hours: u16::try_from(min_hours).unwrap_or(MAX_MIN_HOURS),
+                auto_promote,
             });
         }
         if let (Some(stage), Some(chain)) = (stage, out.last_mut()) {
@@ -230,6 +253,7 @@ mod tests {
             stages: vec!["qa".into(), "staging".into(), "prod".into()],
             approver: Role::Admin,
             min_hours: 0,
+            auto_promote: false,
         };
         assert_eq!(c.place("qa"), Some((0, None, Some("staging"))));
         assert_eq!(c.place("staging"), Some((1, Some("qa"), Some("prod"))));
@@ -238,5 +262,9 @@ mod tests {
         assert_eq!(describe_gates(&c), "approval by an admin, no minimum time");
         let c = Chain { approver: Role::Deployer, min_hours: 24, ..c };
         assert_eq!(describe_gates(&c), "approval by a deployer or admin, 24 h on each stage first");
+        let c = Chain { auto_promote: true, ..c };
+        assert!(
+            describe_gates(&c).ends_with("; promotes automatically (no approval, never a major version)")
+        );
     }
 }

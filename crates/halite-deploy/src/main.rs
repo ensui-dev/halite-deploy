@@ -49,6 +49,8 @@
 //! - `halite-deploy chain remove <name> [--config PATH]`: the projects stay
 //! - `halite-deploy chain gates <name> --approver admin|deployer --min-hours N [--config PATH]`:
 //!   who approves promotions, and the hours (0–720) a version must be live on a stage first
+//! - `halite-deploy chain auto-promote <name> on|off [--config PATH]`: versions move on by
+//!   themselves once live, healthy and past the minimum time (no approval; never a major)
 //!
 //! Private container registries (to list versions):
 //! - `halite-deploy registry login <host> --username <user> [--config PATH]`: reads the
@@ -125,6 +127,7 @@ enum ChainAction {
     List,
     Remove(ProjectName),
     Gates(ProjectName, accounts::Role, u16),
+    AutoPromote(ProjectName, bool),
 }
 
 /// `chain add|list|remove …`, with the trailing `--config PATH`.
@@ -133,6 +136,14 @@ fn parse_chain(sub: &str, rest: &[String]) -> Command {
         [words @ .., flag, path] if flag == "--config" => (words, PathBuf::from(path)),
         words => (words, PathBuf::from(config::DEFAULT_PATH)),
     };
+    if sub == "auto-promote" {
+        return match words {
+            [name, on] if on == "on" || on == "off" => name.parse().map_or(Command::Usage, |name| {
+                Command::Chain { config, action: ChainAction::AutoPromote(name, on == "on") }
+            }),
+            _ => Command::Usage,
+        };
+    }
     if sub == "gates" {
         return match words {
             [name, a, approver, h, hours] if a == "--approver" && h == "--min-hours" => {
@@ -505,6 +516,7 @@ fn usage() -> String {
          {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
          {0} chain list|remove [<name>] [--config PATH]\n       \
          {0} chain gates <name> --approver admin|deployer --min-hours N [--config PATH]   (N: 0-720)\n       \
+         {0} chain auto-promote <name> on|off [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
          {0} user role <login> admin|deployer|viewer [--config PATH]\n       {0} user owner <login> [--config PATH]\n       \
@@ -623,6 +635,7 @@ async fn serve(config: Config) -> Result<(), String> {
     if let Some(s) = sso {
         state = state.with_sso(s);
     }
+    tokio::spawn(halite_deploy::auto_promote::run(state.clone()));
     let app = router(state);
     let prune_pool = pool.clone();
     tokio::spawn(async move {
@@ -759,6 +772,20 @@ async fn chain_command(config: &Config, action: ChainAction) -> Result<(), Strin
             }
             audit_cli(&pool, "chain.remove", name.as_str(), None).await;
             println!("Chain {name} removed; its projects stay.");
+        }
+        ChainAction::AutoPromote(name, on) => {
+            if !halite_deploy::chains::set_auto_promote(&pool, name.as_str(), on)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!("there's no chain named {name}"));
+            }
+            audit_cli(&pool, "chain.auto_promote", name.as_str(), Some(if on { "on" } else { "off" })).await;
+            if on {
+                println!("Chain {name} now promotes automatically: no approval, never a major version.");
+            } else {
+                println!("Chain {name} no longer promotes automatically.");
+            }
         }
         ChainAction::Gates(name, approver, hours) => {
             if !halite_deploy::chains::set_gates(&pool, name.as_str(), approver, hours)
@@ -1143,8 +1170,16 @@ mod tests {
                 action: ChainAction::Gates("app".parse().unwrap(), accounts::Role::Deployer, 24)
             }
         );
+        assert_eq!(
+            parse(&args(&["chain", "auto-promote", "app", "on"])),
+            Command::Chain {
+                config: PathBuf::from(config::DEFAULT_PATH),
+                action: ChainAction::AutoPromote("app".parse().unwrap(), true)
+            }
+        );
         for bad in [
-            &["chain", "gates", "app", "--approver", "viewer", "--min-hours", "0"][..],
+            &["chain", "auto-promote", "app", "yes"][..],
+            &["chain", "gates", "app", "--approver", "viewer", "--min-hours", "0"],
             &["chain", "gates", "app", "--approver", "admin", "--min-hours", "721"],
             &["chain", "gates", "app", "--approver", "admin"],
         ] {

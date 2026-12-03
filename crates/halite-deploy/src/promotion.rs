@@ -82,10 +82,15 @@ pub fn card(step: &Step, r: &Report, session: &Session, target: Option<&DeployCt
             li {
                 @if let Some(a) = &r.approval {
                     (tick(true)) " Approved by " strong { (a.by) } " " (ui::ago(Some(a.at), now)) "."
+                } @else if step.chain.auto_promote && !major {
+                    (tick(true)) " No approval needed: this chain promotes automatically."
                 } @else {
                     (tick(false)) " Approval by " (approver) "."
                 }
             }
+        }
+        @if step.chain.auto_promote {
+            p { (ui::badge(Tone::Warn, "auto-promote")) " Chain " strong { (step.chain.name) } " promotes automatically once the other gates pass, within a minute; another major version still needs a person." }
         }
         @for why in others.iter().filter(|w| !w.starts_with("The minimum time")) { p.error role="alert" { (why) } }
         @if r.approval.is_none() && can_approve && session.user.role() >= Role::Deployer {
@@ -268,7 +273,7 @@ async fn promote(
         ))
         .await;
     }
-    match gates::check_promotion(&state.db, state.hub.as_deref(), &step, version).await {
+    match gates::check_promotion(&state.db, state.hub.as_deref(), &step, version, true).await {
         Ok(()) => {}
         Err(GateError::Refused(why)) => return deny(why).await,
         Err(GateError::Db(e)) => {

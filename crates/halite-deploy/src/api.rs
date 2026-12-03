@@ -491,6 +491,7 @@ fn promotion_json(step: &crate::gates::Step, r: &crate::gates::Report) -> Value 
         "chain": step.chain.name,
         "approver_role": step.chain.approver.as_str(),
         "min_hours": step.chain.min_hours,
+        "auto_promote": step.chain.auto_promote,
         "version": r.version.map(|v| v.to_string()),
         "already_there": r.already_there,
         "succeeded_at": r.succeeded_at,
@@ -1295,7 +1296,7 @@ async fn promote(
                 return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
             }
         }
-        match crate::gates::check_promotion(&state.db, state.hub.as_deref(), &step, version).await {
+        match crate::gates::check_promotion(&state.db, state.hub.as_deref(), &step, version, true).await {
             Ok(()) => {}
             Err(crate::gates::GateError::Refused(why)) => return denied("gate_not_passed", why).await,
             Err(crate::gates::GateError::Db(e)) => {

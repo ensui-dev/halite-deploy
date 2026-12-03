@@ -281,7 +281,8 @@ pub async fn approve(
 }
 
 /// Checks everything a promotion of `version` needs, with a fresh health check of the stage
-/// before (the hub asks its agent; up to 75 s). `Ok(())` when it may go ahead.
+/// before (the hub asks its agent; up to 75 s). `Ok(())` when it may go ahead. An automatic
+/// promotion (`approval_needed` false) skips the approval.
 ///
 /// # Errors
 /// [`GateError::Refused`] with the first reason it can't; database errors.
@@ -290,6 +291,7 @@ pub async fn check_promotion(
     hub: Option<&crate::hub::Hub>,
     step: &Step,
     version: Version,
+    approval_needed: bool,
 ) -> Result<(), GateError> {
     let r = report(pool, step).await?;
     if r.version != Some(version) {
@@ -301,7 +303,7 @@ pub async fn check_promotion(
     if let Some(why) = r.blockers(now()).into_iter().next() {
         return Err(GateError::Refused(why));
     }
-    if r.approval.is_none() {
+    if approval_needed && r.approval.is_none() {
         return Err(GateError::Refused(format!("{version} isn't approved for {} yet.", step.to.name)));
     }
     let fresh = crate::status::check(pool, hub, &step.from).await?;
