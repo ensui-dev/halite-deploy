@@ -95,6 +95,7 @@ mod tests {
             },
             stage: "full".into(),
             csrf: "abc123".into(),
+            confirmed_at: None,
         }
     }
 

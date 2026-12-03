@@ -101,6 +101,21 @@ pub struct Session {
     pub stage: String,
     /// The CSRF token forms must send back.
     pub csrf: String,
+    /// When it last passed a second-factor check (Unix seconds), if known.
+    pub confirmed_at: Option<i64>,
+}
+
+/// How long a second-factor check counts for actions that need a recent one, such as
+/// skipping a chain's gates (seconds).
+pub const CONFIRM_FOR: i64 = 300;
+
+impl Session {
+    /// Whether it passed a second-factor check within [`CONFIRM_FOR`].
+    #[must_use]
+    pub fn recently_confirmed(&self) -> bool {
+        let now = now();
+        self.confirmed_at.is_some_and(|at| at <= now + 60 && now - at <= CONFIRM_FOR)
+    }
 }
 
 /// Logins no account may have: they name the control plane's own actions in the job
@@ -363,8 +378,8 @@ async fn new_session(
     let secret = token::new_token("hc1_");
     let lifetime = if stage == "full" { ABSOLUTE_LIFETIME } else { PASSWORD_STAGE_LIFETIME };
     sqlx::query(
-        "INSERT INTO sessions (token_hash, user_id, stage, csrf, created_at, last_seen_at, expires_at, address, user_agent) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO sessions (token_hash, user_id, stage, csrf, created_at, last_seen_at, expires_at, address, user_agent, confirmed_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(token::hash(&secret))
     .bind(user_id)
@@ -375,9 +390,60 @@ async fn new_session(
     .bind(now() + secs(lifetime))
     .bind(&origin.address)
     .bind(origin.user_agent.as_deref().map(|u| u.chars().take(200).collect::<String>()))
+    .bind(if stage == "full" { now() } else { 0 })
     .execute(pool)
     .await?;
     Ok(secret)
+}
+
+/// Records a second-factor check for a session, by its cookie value, at `at` (Unix seconds).
+///
+/// # Errors
+/// The database error.
+pub async fn set_confirmed(pool: &PgPool, secret: &str, at: i64) -> Result<(), sqlx::Error> {
+    set_confirmed_by_hash(pool, &token::hash(secret), at).await
+}
+
+/// [`set_confirmed`] by the session's token hash.
+///
+/// # Errors
+/// The database error.
+pub async fn set_confirmed_by_hash(pool: &PgPool, hash: &str, at: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE sessions SET confirmed_at = $1 WHERE token_hash = $2 AND stage = 'full'")
+        .bind(at)
+        .bind(hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Checks a fresh authenticator code for a local account (marking it used) and records the
+/// check for its session.
+///
+/// # Errors
+/// [`AccountError::SignIn`] for a wrong, reused or missing code; database errors.
+pub async fn confirm_with_code(
+    pool: &PgPool,
+    secret: &str,
+    user_id: i64,
+    code: &str,
+) -> Result<(), AccountError> {
+    use_code(pool, user_id, code).await?;
+    set_confirmed(pool, secret, now()).await?;
+    Ok(())
+}
+
+/// The account tied to a Halite ID subject, if any.
+///
+/// # Errors
+/// The database error.
+pub async fn by_subject(pool: &PgPool, subject: &str) -> Result<Option<i64>, sqlx::Error> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM users WHERE oidc_subject = $1 AND disabled_at IS NULL")
+            .bind(subject)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(id,)| id))
 }
 
 /// The password step. Returns a `password`-stage session token on success.
@@ -599,8 +665,8 @@ pub async fn uses_halite_id(pool: &PgPool, user_id: i64) -> Result<bool, sqlx::E
 /// The database error.
 pub async fn session(pool: &PgPool, secret: &str) -> Result<Option<Session>, sqlx::Error> {
     let hash = token::hash(secret);
-    let row: Option<(i64, String, String, i64)> = sqlx::query_as(
-        "SELECT s.user_id, s.stage, s.csrf, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id \
+    let row: Option<(i64, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT s.user_id, s.stage, s.csrf, s.last_seen_at, s.confirmed_at FROM sessions s JOIN users u ON u.id = s.user_id \
          WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.last_seen_at > $3 AND u.disabled_at IS NULL",
     )
     .bind(&hash)
@@ -608,7 +674,7 @@ pub async fn session(pool: &PgPool, secret: &str) -> Result<Option<Session>, sql
     .bind(now() - secs(IDLE_LIFETIME))
     .fetch_optional(pool)
     .await?;
-    let Some((user_id, stage, csrf, last_seen)) = row else { return Ok(None) };
+    let Some((user_id, stage, csrf, last_seen, confirmed_at)) = row else { return Ok(None) };
     if now() - last_seen >= TOUCH_EVERY {
         sqlx::query("UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2")
             .bind(now())
@@ -618,7 +684,7 @@ pub async fn session(pool: &PgPool, secret: &str) -> Result<Option<Session>, sql
     }
     let user =
         sqlx::query_as::<_, UserRow>(select_users!("WHERE id = $1")).bind(user_id).fetch_one(pool).await?;
-    Ok(Some(Session { user, stage, csrf }))
+    Ok(Some(Session { user, stage, csrf, confirmed_at: (confirmed_at > 0).then_some(confirmed_at) }))
 }
 
 /// Ends a session.
@@ -680,17 +746,28 @@ pub async fn active_admins(pool: &PgPool) -> Result<i64, sqlx::Error> {
 /// Checks a user's current password and a fresh code (marking the code used), for
 /// changes to the account itself.
 async fn reauthenticate(pool: &PgPool, user_id: i64, given: String, code: &str) -> Result<(), AccountError> {
-    let row: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT password_hash, totp_secret, totp_last_step FROM users WHERE id = $1 AND disabled_at IS NULL",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((Some(hash), Some(secret), last)) = row else { return Err(AccountError::SignIn) };
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 AND disabled_at IS NULL")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((Some(hash),)) = row else { return Err(AccountError::SignIn) };
     let ok = tokio::task::spawn_blocking(move || password::verify(&given, &hash)).await.unwrap_or(false);
     if !ok {
         return Err(AccountError::SignIn);
     }
+    use_code(pool, user_id, code).await
+}
+
+/// Checks a fresh authenticator code for an account and marks it used, so it can't pass
+/// twice.
+async fn use_code(pool: &PgPool, user_id: i64, code: &str) -> Result<(), AccountError> {
+    let row: Option<(Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT totp_secret, totp_last_step FROM users WHERE id = $1 AND disabled_at IS NULL")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((Some(secret), last)) = row else { return Err(AccountError::SignIn) };
     let secret = totp::base32_decode(&secret).ok_or(AccountError::SignIn)?;
     let step = totp::verify(&secret, code, unix_now(), last.and_then(|l| u64::try_from(l).ok()))
         .ok_or(AccountError::SignIn)?;

@@ -60,6 +60,12 @@ async fn web() -> (Web, Peer, Peer) {
 
 /// A signed-in user with this role; returns (cookie, csrf).
 async fn user(site: &Web, login: &str, role: Role) -> (String, String) {
+    let (cookie, csrf, _) = user_with_secret(site, login, role).await;
+    (cookie, csrf)
+}
+
+/// [`user`], also returning the authenticator secret.
+async fn user_with_secret(site: &Web, login: &str, role: Role) -> (String, String, String) {
     let link = accounts::add(&site.pool, login, role).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
     let base =
@@ -74,7 +80,7 @@ async fn user(site: &Web, login: &str, role: Role) -> (String, String) {
             .unwrap();
     let full = accounts::sign_in_code(&site.pool, &pending, &code(base), &Origin::default()).await.unwrap();
     let csrf = accounts::session(&site.pool, &full).await.unwrap().unwrap().csrf;
-    (format!("halite={full}"), csrf)
+    (format!("halite={full}"), csrf, secret)
 }
 
 async fn get(site: &Web, cookie: &str, uri: &str) -> String {
@@ -295,4 +301,31 @@ async fn admins_set_a_chains_gates() {
         post(&w, &deployer, "/chains/app/gates", &format!("_csrf={dcsrf}&approver=deployer&min_hours=0"))
             .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn skipping_the_gates_needs_a_recent_second_factor() {
+    let (w, _qa, mut prod) = web().await;
+    let (admin, csrf, secret) = user_with_secret(&w, "admin-one", Role::Admin).await;
+    sqlx::query("UPDATE sessions SET confirmed_at = confirmed_at - 3600").execute(&w.pool).await.unwrap();
+    let page = get(&w, &admin, "/projects/app-prod").await;
+    assert!(page.contains(r#"name="code""#), "an old confirmation asks for a code: {page}");
+
+    let form = format!("_csrf={csrf}&version=v1.3.0&bypass=1");
+    let (status, body, _) = post(&w, &admin, "/projects/app-prod/deploy", &form).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("second factor again"), "{body}");
+    let (status, _, _) = post(&w, &admin, "/projects/app-prod/deploy", &format!("{form}&code=000000")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a wrong code");
+    assert_eq!(audited(&w.pool, "chain.bypass").await, Vec::new());
+
+    let step =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
+    let (status, _, _) = post(&w, &admin, "/projects/app-prod/deploy", &format!("{form}&code={code}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(matches!(prod.recv().await, ServerMessage::Deploy { .. }));
+    assert_eq!(audited(&w.pool, "chain.bypass").await.len(), 1);
+    let page = get(&w, &admin, "/projects/app-prod").await;
+    assert!(!page.contains(r#"name="code""#), "confirmed for a few minutes now");
 }

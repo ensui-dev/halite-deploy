@@ -260,3 +260,91 @@ async fn only_the_local_admin_signs_in_with_a_password() {
     assert_eq!(a.status, StatusCode::OK, "{}", a.body);
     assert_eq!(accounts::find(&s.pool, "ensui").await.unwrap().role, "admin");
 }
+
+fn session_cookie(a: &Answer) -> String {
+    a.cookies.iter().find(|c| c.starts_with("halite=")).unwrap().split(';').next().unwrap().to_owned()
+}
+
+async fn confirmed_at(s: &Site, login: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT s.confirmed_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.login = $1",
+    )
+    .bind(login)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn people_confirm_it_is_them_again_through_halite_id() {
+    let s = site().await;
+    let now =
+        i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .unwrap();
+    // Signed in here through an hour-old Halite ID session: not recently confirmed.
+    let (state, nonce, cookie) = start(&s).await;
+    let mut c = claims(&s.provider.issuer, &nonce, "mario-f", &["admin"], MFA);
+    c["auth_time"] = json!(now - 3600);
+    *s.provider.next.lock().unwrap() = c;
+    let a = get_page(&s, &format!("/auth/callback?code=hco_x&state={state}"), Some(&cookie)).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    let session = session_cookie(&a);
+    assert_eq!(confirmed_at(&s, "mario-f").await, now - 3600);
+
+    // Confirming again asks Halite ID for a fresh sign-in.
+    let again = |s: &Site, session: String| {
+        let s = s.app.clone();
+        async move {
+            let resp = tower::ServiceExt::oneshot(
+                s,
+                Request::get("/auth/again?next=/projects/app-prod")
+                    .header(header::COOKIE, session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let to = resp.headers()[header::LOCATION].to_str().unwrap().to_owned();
+            let sso = resp
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .map(|v| v.to_str().unwrap().to_owned())
+                .find(|c| c.starts_with("halite_sso="))
+                .unwrap();
+            (to, sso.split(';').next().unwrap().to_owned())
+        }
+    };
+    let (to, sso) = again(&s, session.clone()).await;
+    assert_eq!((query(&to, "prompt").as_str(), query(&to, "max_age").as_str()), ("login", "0"), "{to}");
+
+    // Someone else signing in at Halite ID doesn't confirm this session.
+    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "someone-else", &["admin"], MFA);
+    c["auth_time"] = json!(now + 1);
+    *s.provider.next.lock().unwrap() = c;
+    let a =
+        get_page(&s, &format!("/auth/callback?code=hco_x&state={}", query(&to, "state")), Some(&sso)).await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN, "{}", a.body);
+    assert_eq!(confirmed_at(&s, "mario-f").await, now - 3600);
+
+    // An old sign-in there (the provider ignored prompt=login) doesn't either.
+    let (to, sso) = again(&s, session.clone()).await;
+    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "mario-f", &["admin"], MFA);
+    c["auth_time"] = json!(now - 3600);
+    *s.provider.next.lock().unwrap() = c;
+    let a =
+        get_page(&s, &format!("/auth/callback?code=hco_x&state={}", query(&to, "state")), Some(&sso)).await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN, "{}", a.body);
+
+    // The same person, just now: confirmed, and back to the page.
+    let (to, sso) = again(&s, session).await;
+    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "mario-f", &["admin"], MFA);
+    c["auth_time"] = json!(now + 1);
+    *s.provider.next.lock().unwrap() = c;
+    let a =
+        get_page(&s, &format!("/auth/callback?code=hco_x&state={}", query(&to, "state")), Some(&sso)).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    assert!(a.body.contains("url=/projects/app-prod"), "{}", a.body);
+    assert_eq!(confirmed_at(&s, "mario-f").await, now + 1);
+}
