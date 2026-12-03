@@ -129,7 +129,8 @@ async fn account_body(
                 }
             }
         }))
-        (ui::card("Phones that can deploy", &html! {
+        // `#phones` is linked from Halite ID after a password or authenticator change.
+        div #phones { (ui::card("Phones that can deploy", &html! {
             @if device_keys.is_empty() {
                 p.muted { "No phone can deploy for you. The Halite app adds one when you sign in to it." }
             } @else {
@@ -146,7 +147,7 @@ async fn account_body(
                     },
                 ]).collect::<Vec<_>>()))
             }
-        }))
+        })) }
     }
 }
 
