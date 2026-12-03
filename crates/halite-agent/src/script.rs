@@ -409,7 +409,7 @@ fn read_export(last_stdout: Option<&str>, unscrubbed_allowed: bool) -> Result<Da
     };
     let reported: Reported = serde_json::from_str(last_stdout.unwrap_or("").trim()).map_err(|_| bad())?;
     let reference = reported.reference.parse::<DataRef>().map_err(|_| {
-        "the export's reference must be 1-1024 printable ASCII characters without spaces".to_owned()
+        "the export's reference must be 1-1024 printable ASCII characters without spaces, not starting with -".to_owned()
     })?;
     if !reported.scrubbed && !unscrubbed_allowed {
         return Err("the export reported a copy that isn't scrubbed of personal data, which this chain doesn't allow; it won't be imported".to_owned());
