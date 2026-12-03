@@ -37,6 +37,28 @@ async fn an_enrolled_agent_connects_is_tracked_and_pinged() {
 }
 
 #[tokio::test]
+async fn the_hello_records_which_projects_accept_candidate_versions() {
+    let p = plane(fast()).await;
+    let id = enrol(&p, "qa").await;
+    let mut peer = connect(&p, Some(&id)).await;
+    peer.send(&AgentMessage::Hello {
+        agent_version: "0.5.0".parse().unwrap(),
+        protocol: PROTOCOL_VERSION,
+        projects: vec!["app".parse().unwrap(), "other".parse().unwrap()],
+        candidates: vec!["app".parse().unwrap(), "not-listed".parse().unwrap()],
+    })
+    .await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    let agent = agents::find(&p.pool, &"qa".parse().unwrap()).await.unwrap().id;
+    assert!(agents::accepts_candidates(&p.pool, agent, "app").await.unwrap());
+    assert!(!agents::accepts_candidates(&p.pool, agent, "other").await.unwrap());
+    assert!(
+        !agents::accepts_candidates(&p.pool, agent, "not-listed").await.unwrap(),
+        "only projects the agent also lists count"
+    );
+}
+
+#[tokio::test]
 async fn bad_tokens_and_certificateless_hellos_are_refused() {
     let p = plane(fast()).await;
     let token = agents::add(&p.pool, &"prod".parse().unwrap()).await.unwrap();
@@ -113,6 +135,7 @@ async fn incompatible_and_silent_agents_are_dropped() {
         agent_version: "0.0.1".parse().unwrap(),
         protocol: 99,
         projects: vec![],
+        candidates: vec![],
     })
     .await;
     old.expect_refused("protocol 99 isn't supported").await;

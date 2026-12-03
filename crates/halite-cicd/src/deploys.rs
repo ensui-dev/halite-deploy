@@ -201,9 +201,26 @@ async fn deploy(
             "That isn't a release version (vX.Y.Z).",
         );
     };
+    let candidates = crate::chains::accepts_candidates(&state.db, &p).await.unwrap_or(false);
+    if version.is_candidate() && !candidates {
+        return refuse(
+            &session,
+            StatusCode::BAD_REQUEST,
+            Some(&p.name),
+            crate::chains::CANDIDATES_ONLY_ON_QA,
+        );
+    }
     let images: Vec<String> = serde_json::from_str(&p.images).unwrap_or_default();
-    let known =
-        crate::versions::get(&state.db, &state.registry, state.keys.as_deref(), p.id, &images, false).await;
+    let known = crate::versions::get(
+        &state.db,
+        &state.registry,
+        state.keys.as_deref(),
+        p.id,
+        &images,
+        false,
+        candidates,
+    )
+    .await;
     if !known.versions.contains(&version) {
         return refuse(
             &session,

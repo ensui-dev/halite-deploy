@@ -35,19 +35,48 @@ impl InvalidValue {
     }
 }
 
-/// A release version `vMAJOR.MINOR.PATCH`: each part 1–4 decimal digits, no leading zeros.
+/// A release version `vMAJOR.MINOR.PATCH`: each part 1–4 decimal digits, no leading zeros;
+/// or a candidate version `vMAJOR.MINOR.PATCH-rc.N` (N from 1, same digit rule), which
+/// only QA stages of a deployment chain accept (epic E7, decision D64).
 ///
-/// Ordering is semantic-version order (`v1.10.0` > `v1.9.0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Ordering is semantic-version order (`v1.10.0` > `v1.9.0`), with a version's
+/// candidates before it (`v1.5.0-rc.1` < `v1.5.0-rc.2` < `v1.5.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Version {
     major: u16,
     minor: u16,
     patch: u16,
+    rc: Option<u16>,
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |v: &Self| (v.major, v.minor, v.patch, v.rc.map_or(u32::MAX, u32::from));
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Version {
-    const RULE: &'static str = "expected vMAJOR.MINOR.PATCH, each part 1-4 digits without leading zeros";
+    const RULE: &'static str = "expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N, each number 1-4 digits without leading zeros";
+
+    /// Whether this is a candidate version (`-rc.N`).
+    #[must_use]
+    pub const fn is_candidate(self) -> bool {
+        self.rc.is_some()
+    }
+
+    /// The candidate number, for a candidate version.
+    #[must_use]
+    pub const fn candidate(self) -> Option<u16> {
+        self.rc
+    }
 
     /// The major part.
     #[must_use]
@@ -81,13 +110,20 @@ impl FromStr for Version {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let err = || InvalidValue::new("version", s, Self::RULE);
         let rest = s.strip_prefix('v').ok_or_else(err)?;
+        let (rest, rc) = match rest.split_once("-rc.") {
+            Some((release, n)) => match Self::part(n) {
+                Some(n) if n > 0 => (release, Some(n)),
+                _ => return Err(err()),
+            },
+            None => (rest, None),
+        };
         let mut parts = rest.split('.');
         let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(err());
         };
         match (Self::part(a), Self::part(b), Self::part(c)) {
-            (Some(major), Some(minor), Some(patch)) => Ok(Self { major, minor, patch }),
+            (Some(major), Some(minor), Some(patch)) => Ok(Self { major, minor, patch, rc }),
             _ => Err(err()),
         }
     }
@@ -95,7 +131,11 @@ impl FromStr for Version {
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "v{}.{}.{}", self.major, self.minor, self.patch)
+        write!(f, "v{}.{}.{}", self.major, self.minor, self.patch)?;
+        match self.rc {
+            Some(n) => write!(f, "-rc.{n}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -417,6 +457,33 @@ mod tests {
         assert!(v("v1.10.0") > v("v1.9.9"));
         assert!(v("v2.0.0") > v("v1.99.99"));
         assert!(v("v1.2.10") > v("v1.2.9"));
+        assert!(v("v1.5.0-rc.1") < v("v1.5.0-rc.2"));
+        assert!(v("v1.5.0-rc.2") < v("v1.5.0-rc.10"));
+        assert!(v("v1.5.0-rc.9") < v("v1.5.0"));
+        assert!(v("v1.4.9") < v("v1.5.0-rc.1"));
+    }
+
+    #[test]
+    fn candidate_versions_parse_and_print() {
+        let v: Version = "v1.5.0-rc.2".parse().unwrap();
+        assert!(v.is_candidate());
+        assert_eq!((v.major(), v.minor(), v.patch(), v.candidate()), (1, 5, 0, Some(2)));
+        assert_eq!(v.to_string(), "v1.5.0-rc.2");
+        assert!(!"v1.5.0".parse::<Version>().unwrap().is_candidate());
+        for bad in [
+            "v1.5.0-rc.0",
+            "v1.5.0-rc.01",
+            "v1.5.0-rc.",
+            "v1.5.0-rc",
+            "v1.5.0-rc.1.2",
+            "v1.5.0-rc.12345",
+            "v1.5.0-RC.1",
+            "v1.5.0-rc.-1",
+            "v1.5.0-rc.1-rc.2",
+            "v1.5-rc.1",
+        ] {
+            assert!(bad.parse::<Version>().is_err(), "{bad:?}");
+        }
     }
 
     /// Every bad version from the prototype test suite, plus leading zeros and oddities.

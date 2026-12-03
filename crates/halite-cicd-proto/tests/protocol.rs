@@ -83,9 +83,18 @@ fn server_message() -> impl Strategy<Value = ServerMessage> {
 
 fn agent_message() -> impl Strategy<Value = AgentMessage> {
     prop_oneof![
-        (label(), any::<u16>(), prop::collection::vec(project(), 0..8)).prop_map(
-            |(agent_version, protocol, projects)| AgentMessage::Hello { agent_version, protocol, projects }
-        ),
+        (
+            label(),
+            any::<u16>(),
+            prop::collection::vec(project(), 0..8),
+            prop::collection::vec(project(), 0..3)
+        )
+            .prop_map(|(agent_version, protocol, projects, candidates)| AgentMessage::Hello {
+                agent_version,
+                protocol,
+                projects,
+                candidates
+            }),
         (any::<u64>(), any::<u32>())
             .prop_map(|(uptime_s, load_milli)| AgentMessage::Heartbeat { uptime_s, load_milli }),
         Just(AgentMessage::Pong {}),
@@ -412,7 +421,12 @@ fn unconsumed_bytes_are_capped() {
 #[test]
 fn oversized_messages_are_not_encoded() {
     let lines: Vec<ProjectName> = (0..2000).map(|i| format!("project-{i:0>50}").parse().unwrap()).collect();
-    let hello = AgentMessage::Hello { agent_version: "0.1.0".parse().unwrap(), protocol: 1, projects: lines };
+    let hello = AgentMessage::Hello {
+        agent_version: "0.1.0".parse().unwrap(),
+        protocol: 1,
+        projects: lines,
+        candidates: vec![],
+    };
     assert!(encode(&hello).is_err());
 }
 
