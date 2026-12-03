@@ -277,3 +277,36 @@ async fn admins_abandon_lost_jobs_only() {
     assert!(audited.iter().any(|e| e.action == "job.abandon" && e.actor == "admin-one"));
     let _ = &w.plane;
 }
+
+#[tokio::test]
+async fn deployers_check_a_projects_health_from_its_page() {
+    let (w, mut peer, _) = web().await;
+    let (cookie, csrf) = user(&w, "deployer-one", Role::Deployer).await;
+    let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
+    assert!(page.contains("Not checked yet") && page.contains("/projects/vclubroom/status"), "{page}");
+
+    let (viewer, vcsrf) = user(&w, "viewer-one", Role::Viewer).await;
+    let (status, _) = post(&w, &viewer, "/projects/vclubroom/status", &format!("_csrf={vcsrf}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, page) = get(&w, &viewer, "/projects/vclubroom").await;
+    assert!(!page.contains("/projects/vclubroom/status"), "viewers see the card without the button");
+
+    let form = format!("_csrf={csrf}");
+    let agent = async {
+        let ServerMessage::Status { project } = peer.recv().await else {
+            panic!("expected a status request")
+        };
+        peer.send(&AgentMessage::StatusReport {
+            project,
+            live: Some("v1.2.0".parse().unwrap()),
+            previous: None,
+            healthy: true,
+            services: [("backend".parse().unwrap(), "healthy".parse().unwrap())].into(),
+        })
+        .await;
+    };
+    let (resp, ()) = tokio::join!(post_raw(&w, &cookie, "/projects/vclubroom/status", &form), agent);
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
+    assert!(page.contains(">healthy<") && page.contains("backend") && page.contains("Checked "), "{page}");
+}

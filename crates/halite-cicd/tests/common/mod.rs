@@ -40,6 +40,7 @@ pub fn fast() -> HubTiming {
         silence: Duration::from_secs(3),
         recheck: Duration::from_millis(100),
         seen_every: Duration::from_millis(100),
+        status: Duration::from_secs(2),
     }
 }
 

@@ -12,15 +12,15 @@
 //!   again elsewhere means disconnected). A newer connection from the same agent
 //!   replaces an older one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use halite_cicd_proto::{
-    AgentMessage, FrameDecoder, LogLine, PROTOCOL_VERSION, Pem, ProjectName, ServerMessage, decode, encode,
-    is_compatible,
+    AgentMessage, FrameDecoder, Label, LogLine, PROTOCOL_VERSION, Pem, ProjectName, ServerMessage,
+    VersionLabel, decode, encode, is_compatible,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -28,7 +28,7 @@ use rustls::server::WebPkiClientVerifier;
 use sqlx::PgPool;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
@@ -53,6 +53,8 @@ pub struct HubTiming {
     pub recheck: Duration,
     /// How often `last_seen_at` is written while connected.
     pub seen_every: Duration,
+    /// How long to wait for an agent's answer to a status request (the script gets 1 minute).
+    pub status: Duration,
 }
 
 impl Default for HubTiming {
@@ -64,6 +66,7 @@ impl Default for HubTiming {
             silence: Duration::from_mins(1),
             recheck: Duration::from_secs(10),
             seen_every: Duration::from_mins(1),
+            status: Duration::from_secs(75),
         }
     }
 }
@@ -87,6 +90,44 @@ pub struct Connected {
     pub projects: Vec<ProjectName>,
 }
 
+/// A project's state as its script's `status --json` reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusReport {
+    /// What's live, if anything.
+    pub live: Option<VersionLabel>,
+    /// The version before it, if any.
+    pub previous: Option<VersionLabel>,
+    /// The script's overall health verdict.
+    pub healthy: bool,
+    /// Each service's state, e.g. `backend` → `healthy`.
+    pub services: BTreeMap<Label, Label>,
+}
+
+/// Why a status request got no report.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StatusFailure {
+    /// The agent isn't connected.
+    #[error("the server's agent isn't connected")]
+    Offline,
+    /// The agent answered that the state couldn't be read.
+    #[error("the status couldn't be read: {0}")]
+    Script(String),
+    /// No answer in time.
+    #[error("the server's agent didn't answer within {0} s")]
+    Timeout(u64),
+    /// The agent disconnected before answering.
+    #[error("the server's agent disconnected before answering")]
+    Disconnected,
+}
+
+type StatusAnswer = Result<StatusReport, StatusFailure>;
+
+/// Callers waiting for one project's status; one request is in flight for all of them.
+struct PendingStatus {
+    sent: Instant,
+    waiters: Vec<oneshot::Sender<StatusAnswer>>,
+}
+
 struct Session {
     serial: u64,
     info: Connected,
@@ -104,6 +145,7 @@ pub struct Hub {
     slots: Arc<Semaphore>,
     changes: broadcast::Sender<()>,
     job_events: broadcast::Sender<Option<i64>>,
+    statuses: Mutex<HashMap<(i64, String), PendingStatus>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -139,6 +181,7 @@ impl Hub {
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             changes: broadcast::channel(16).0,
             job_events: broadcast::channel(1024).0,
+            statuses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -217,6 +260,53 @@ impl Hub {
         match tx {
             Some(tx) => tx.send(message).await.is_ok(),
             None => false,
+        }
+    }
+
+    /// Asks a connected agent for a project's status (its script's `status --json`) and
+    /// waits for the answer. Callers asking for the same project at the same time share
+    /// one request.
+    ///
+    /// # Errors
+    /// [`StatusFailure`] when the agent is offline, can't read the state, doesn't answer
+    /// within [`HubTiming::status`], or disconnects first.
+    pub async fn status(&self, agent_id: i64, project: &ProjectName) -> StatusAnswer {
+        let key = (agent_id, project.to_string());
+        let (tx, rx) = oneshot::channel();
+        let ask = {
+            let mut pending = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = pending
+                .entry(key.clone())
+                .or_insert_with(|| PendingStatus { sent: Instant::now(), waiters: Vec::new() });
+            entry.waiters.retain(|w| !w.is_closed());
+            // A request older than the time limit is presumed lost: ask again.
+            let ask = entry.waiters.is_empty() || entry.sent.elapsed() > self.timing.status;
+            if ask {
+                entry.sent = Instant::now();
+            }
+            entry.waiters.push(tx);
+            ask
+        };
+        if ask && !self.send(agent_id, ServerMessage::Status { project: project.clone() }).await {
+            self.answer_status(agent_id, project.as_str(), &Err(StatusFailure::Offline));
+        }
+        match timeout(self.timing.status, rx).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(StatusFailure::Disconnected),
+            Err(_) => Err(StatusFailure::Timeout(self.timing.status.as_secs())),
+        }
+    }
+
+    /// Hands an answer to everyone waiting for this project's status.
+    fn answer_status(&self, agent_id: i64, project: &str, answer: &StatusAnswer) {
+        let waiters = self
+            .statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(agent_id, project.to_string()))
+            .map_or_else(Vec::new, |p| p.waiters);
+        for w in waiters {
+            let _ = w.send(answer.clone());
         }
     }
 
@@ -571,9 +661,19 @@ impl Hub {
                 self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
-            // Status requests come from the dashboard (E4); until then replies are only logged.
-            m @ (AgentMessage::StatusReport { .. } | AgentMessage::StatusError { .. }) => {
-                debug!("agent {}: {m:?}", agent.name);
+            AgentMessage::StatusReport { project, live, previous, healthy, services } => {
+                debug!("agent {}: status of {project}: healthy {healthy}", agent.name);
+                let report = StatusReport { live, previous, healthy, services };
+                self.answer_status(agent.id, project.as_str(), &Ok(report));
+                Ok(None)
+            }
+            AgentMessage::StatusError { project, message } => {
+                debug!("agent {}: status of {project} failed: {message}", agent.name);
+                self.answer_status(
+                    agent.id,
+                    project.as_str(),
+                    &Err(StatusFailure::Script(message.to_string())),
+                );
                 Ok(None)
             }
             AgentMessage::Hello { .. } | AgentMessage::Enrol { .. } => {
@@ -611,6 +711,8 @@ impl Hub {
         if sessions.get(&agent_id).is_some_and(|s| s.serial == serial) {
             sessions.remove(&agent_id);
             drop(sessions);
+            // Waiters see their channel close: "disconnected before answering".
+            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).retain(|(a, _), _| *a != agent_id);
             self.notify();
             return true;
         }
