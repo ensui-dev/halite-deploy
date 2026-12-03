@@ -1,7 +1,7 @@
 //! Auto-promote (epic E7, story S4d, D64): in a chain with auto-promote on, a version moves
 //! to the next stage by itself once the gates other than approval pass: live there after a
 //! successful job, the minimum time over, and healthy in a fresh check. Never a major
-//! version (a person promotes those), and at most one attempt per version and stage each
+//! version, nor a first release to a stage with no release live (a person promotes those), and at most one attempt per version and stage each
 //! time it arrives on the stage before. Runs every minute, as `auto-promote`.
 
 use std::collections::HashSet;
@@ -80,10 +80,19 @@ async fn consider(state: &AppState, step: &Step) -> bool {
         return false;
     }
     let to = &step.to;
+    // Never a major version: and when no release is live on the next stage (nothing yet,
+    // or a build label), whether it's another major can't be told, so a person promotes it.
     let live_major = to.live.as_deref().and_then(|l| l.parse::<Version>().ok()).map(Version::major);
-    if live_major.is_some_and(|m| m != v.major()) {
-        let why =
-            format!("{v} is another major version than the one live on {}: a person promotes it", to.name);
+    if live_major != Some(v.major()) {
+        let why = match live_major {
+            Some(_) => {
+                format!("{v} is another major version than the one live on {}: a person promotes it", to.name)
+            }
+            None => format!(
+                "no release is live on {} to compare {v} with: a person promotes the first one",
+                to.name
+            ),
+        };
         if first_time(to.id, v, &why) {
             record(state, &to.name, Outcome::Denied, &why).await;
         }

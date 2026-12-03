@@ -395,6 +395,27 @@ async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() 
         .collect();
     assert_eq!(majors.len(), 1, "{majors:?}");
 
+    // With no release live on the next stage, a person promotes the first one too.
+    let prod_agent: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-prod'")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'main', 'earlier', 'succeeded', 'main@abc1234', $2, $2)")
+        .bind(prod_agent).bind(now - 1).execute(&w.pool).await.unwrap();
+    let (started, asked) = tokio::join!(
+        halite_deploy::auto_promote::tick(&w.state),
+        tokio::time::timeout(Duration::from_millis(500), qa.recv())
+    );
+    assert_eq!(started, 0);
+    assert!(!matches!(asked, Ok(ServerMessage::Status { .. })), "not even a health check: {asked:?}");
+    // (Its refusal folds into the earlier one: the audit log records a repeated denial for
+    // the same actor and target at most once a minute.)
+    let automatic: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE requested_by = 'auto-promote'")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    assert_eq!(automatic, 1, "only the v1.3.0 promotion");
+
     let (status, _, _) = post(&w, &admin, "/chains/app/auto-promote", &format!("_csrf={csrf}&on=0")).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let toggles: Vec<String> = audited(&w.pool, "chain.auto_promote")
