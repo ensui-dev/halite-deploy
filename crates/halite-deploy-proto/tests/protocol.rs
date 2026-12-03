@@ -41,7 +41,7 @@ fn pem() -> impl Strategy<Value = Pem> {
     })
 }
 fn data_ref() -> impl Strategy<Value = DataRef> {
-    "[!-~]{1,80}".prop_map(|s| s.parse().unwrap())
+    "[!-,.-~][!-~]{0,79}".prop_map(|s| s.parse().unwrap())
 }
 
 fn token() -> impl Strategy<Value = Token> {
@@ -456,7 +456,7 @@ fn data_references_are_printable_without_spaces() {
     for ok in ["s3://bucket/vclubroom/2026-12-03.dump", "x", &"a".repeat(1024)] {
         assert!(ok.parse::<DataRef>().is_ok(), "{ok}");
     }
-    for bad in ["", "has space", "tab\there", "ünïcode", &"a".repeat(1025)] {
+    for bad in ["", "has space", "tab\there", "ünïcode", "--unscrubbed", "-x", &"a".repeat(1025)] {
         assert!(bad.parse::<DataRef>().is_err(), "{bad:?}");
     }
 }

@@ -598,6 +598,12 @@ echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
             "refresh_data = true",
         );
         assert_eq!(execute(&spaced, &export, |_, _| {}).await.outcome, Outcome::Failed);
+        let dashed = scripted(
+            dir.path(),
+            r#"echo '{"reference": "--unscrubbed", "scrubbed": true}'"#,
+            "refresh_data = true",
+        );
+        assert_eq!(execute(&dashed, &export, |_, _| {}).await.outcome, Outcome::Failed);
     }
 
     #[tokio::test]
