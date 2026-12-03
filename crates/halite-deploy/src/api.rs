@@ -36,7 +36,15 @@
 //! (422), `in_progress` (409, the same request is still being done), `validation` (400), `major_confirmation_required`, `rollback_target_changed`,
 //! `promotion_required` (a later chain stage takes versions by promotion only),
 //! `bypass_confirmation_required` (an admin deploying there must send `bypass_gates`),
-//! `conflict` (409).
+//! `not_a_later_stage`, `not_approved`, `gate_not_passed` (409, promotion), `conflict` (409).
+//!
+//! **Promotion** (epic E7, story S4c, D68): a project's `promotion` says, for a stage with
+//! a next one, whether its live version passes the gates to the next stage; a later
+//! stage's `promoted_from` names the stage before. `POST /projects/{next}/approve`
+//! `{version}` approves the version live on the stage before for `{next}` (the chain's
+//! approver role); `POST /projects/{next}/promote` `{version, confirm_major}` promotes it
+//! once the gates pass, checking the stage before's health afresh (deployers and admins).
+//! Both are signed actions like deploys.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -108,6 +116,8 @@ pub fn routes() -> Router<AppState> {
         .route("/nonce", post(nonce))
         .route("/projects/{name}/deploy", post(deploy))
         .route("/projects/{name}/rollback", post(rollback))
+        .route("/projects/{name}/approve", post(approve))
+        .route("/projects/{name}/promote", post(promote))
         .route("/jobs/{id}/abandon", post(abandon))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "not_found", "There's nothing here.") });
     Router::new().nest("/api/v1", v1)
@@ -459,7 +469,38 @@ async fn project(
     value["rollback_unavailable"] = if target.is_some() { Value::Null } else { json!("no_previous_version") };
     value["rollback_target"] = json!(target);
     value["history"] = history.iter().map(|j| job_json(j, &p.name)).collect();
+    value["promoted_from"] =
+        json!(crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name));
+    value["promotion"] = match crate::gates::step_from(&state.db, &p).await {
+        Ok(Some(step)) => match crate::gates::report(&state.db, &step).await {
+            Ok(r) => promotion_json(&step, &r),
+            Err(e) => return server_error(&e),
+        },
+        Ok(None) => Value::Null,
+        Err(e) => return server_error(&e),
+    };
     json_answer(&headers, &value)
+}
+
+/// The gates for promoting a stage's live version to the next stage.
+fn promotion_json(step: &crate::gates::Step, r: &crate::gates::Report) -> Value {
+    let now = i64::try_from(crate::ca::unix_now()).unwrap_or(i64::MAX);
+    let health = r.health.as_ref();
+    json!({
+        "to": step.to.name,
+        "chain": step.chain.name,
+        "approver_role": step.chain.approver.as_str(),
+        "min_hours": step.chain.min_hours,
+        "version": r.version.map(|v| v.to_string()),
+        "already_there": r.already_there,
+        "succeeded_at": r.succeeded_at,
+        "ready_at": r.ready_at,
+        "healthy": r.version.map(|v| crate::gates::healthy_with(health, v)),
+        "health_checked_at": health.map(|c| c.at),
+        "approved_by": r.approval.as_ref().map(|a| a.by.clone()),
+        "approved_at": r.approval.as_ref().map(|a| a.at),
+        "blockers": r.blockers(now),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1103,6 +1144,181 @@ async fn rollback(
             );
         }
         start_job(&state, &caller, &origin, &signed, &p, &jobs::Action::Rollback).await
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+struct GateBody {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    confirm_major: bool,
+}
+
+/// The step to the project `name` and the version a promotion request names.
+async fn gate_request(
+    state: &AppState,
+    name: &str,
+    body: &[u8],
+) -> Result<(crate::gates::Step, halite_deploy_proto::Version, bool), (StatusCode, Value)> {
+    let Ok(req) = serde_json::from_slice::<GateBody>(body) else {
+        return Err(problem_value(StatusCode::BAD_REQUEST, "validation", "Send {version, confirm_major}."));
+    };
+    let to = match projects::find(&state.db, name).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return Err(problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project."));
+        }
+        Err(e) => {
+            tracing::error!("API: {e}");
+            return Err(problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again."));
+        }
+    };
+    let step = match crate::gates::step_to(&state.db, &to).await {
+        Ok(Some(step)) => step,
+        Ok(None) => {
+            return Err(problem_value(
+                StatusCode::CONFLICT,
+                "not_a_later_stage",
+                &format!("{name} isn't a later stage of a chain: nothing is promoted to it."),
+            ));
+        }
+        Err(e) => {
+            tracing::error!("API: {e}");
+            return Err(problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again."));
+        }
+    };
+    let Ok(version) = req.version.parse::<halite_deploy_proto::Version>() else {
+        return Err(field_problem_value("version", "That isn't a release version (vX.Y.Z)."));
+    };
+    Ok((step, version, req.confirm_major))
+}
+
+async fn approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Deployer).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let (step, version, _) = match gate_request(&state, &name, &body).await {
+            Ok(ok) => ok,
+            Err(answer) => return answer,
+        };
+        if let Some(why) = crate::gates::may_approve(&step.chain, caller.role) {
+            return problem_value(StatusCode::FORBIDDEN, "insufficient_role", &why);
+        }
+        match crate::gates::approve(&state.db, &step, version, &caller.login, caller.role).await {
+            Ok(new) => {
+                if new {
+                    let detail = format!("{version} from {}, signed by device key {}", step.from.name, signed.key_id);
+                    record_action(&state, &caller, &origin, "chain.approve", &step.to.name, Outcome::Ok, &detail)
+                        .await;
+                }
+                match crate::gates::approval(&state.db, &step.to, version).await {
+                    Ok(Some(a)) => (
+                        StatusCode::OK,
+                        json!({ "project": step.to.name, "version": version.to_string(), "approved_by": a.by, "approved_at": a.at, "new": new }),
+                    ),
+                    _ => problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again."),
+                }
+            }
+            Err(crate::gates::GateError::Refused(why)) => {
+                let detail = format!("{version}: {why}");
+                record_action(&state, &caller, &origin, "chain.approve", &step.to.name, Outcome::Denied, &detail)
+                    .await;
+                problem_value(StatusCode::CONFLICT, "gate_not_passed", &why)
+            }
+            Err(crate::gates::GateError::Db(e)) => {
+                tracing::error!("API: cannot approve: {e}");
+                problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
+            }
+        }
+    })
+    .await
+}
+
+async fn promote(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Deployer).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let (step, version, confirm_major) = match gate_request(&state, &name, &body).await {
+            Ok(ok) => ok,
+            Err(answer) => return answer,
+        };
+        let denied = |code: &'static str, why: String| {
+            let (state, caller, origin, to) = (&state, &caller, &origin, step.to.name.clone());
+            async move {
+                let detail = format!("{version}: {why}");
+                record_action(state, caller, origin, "chain.promote", &to, Outcome::Denied, &detail).await;
+                problem_value(StatusCode::CONFLICT, code, &why)
+            }
+        };
+        let live_major = step
+            .to
+            .live
+            .as_deref()
+            .and_then(|l| l.parse::<halite_deploy_proto::Version>().ok())
+            .map(halite_deploy_proto::Version::major);
+        if live_major.is_some_and(|m| m != version.major()) && !confirm_major {
+            return problem_value(
+                StatusCode::CONFLICT,
+                "major_confirmation_required",
+                "Confirm the major-version change.",
+            );
+        }
+        // The approval must be newer than the version's last arrival on the stage before.
+        match crate::gates::report(&state.db, &step).await {
+            Ok(r) if r.approval.is_some() => {}
+            Ok(_) => {
+                return denied("not_approved", format!("{version} isn't approved for {} yet.", step.to.name))
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        }
+        match crate::gates::check_promotion(&state.db, state.hub.as_deref(), &step, version).await {
+            Ok(()) => {}
+            Err(crate::gates::GateError::Refused(why)) => return denied("gate_not_passed", why).await,
+            Err(crate::gates::GateError::Db(e)) => {
+                tracing::error!("API: cannot check a promotion: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        }
+        let answer = start_job(
+            &state,
+            &caller,
+            &origin,
+            &signed,
+            &step.to,
+            &jobs::Action::Deploy { version, major: confirm_major },
+        )
+        .await;
+        if answer.0 == StatusCode::ACCEPTED {
+            let job = answer.1["id"].to_string();
+            let detail = format!("{version} from {}: job {job}", step.from.name);
+            record_action(&state, &caller, &origin, "chain.promote", &step.to.name, Outcome::Ok, &detail)
+                .await;
+        }
+        answer
     })
     .await
 }
