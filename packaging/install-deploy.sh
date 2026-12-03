@@ -94,7 +94,11 @@ SQL
   if [ -d "/var/lib/$old" ]; then mv "/var/lib/$old" /var/lib/halite-deploy; fi
   cp -p "$config" "$config.before-rename"
   sed -i -e "s#/var/lib/$old#/var/lib/halite-deploy#g" -e "s#/etc/$old#/etc/halite-deploy#g" \
-    -e 's#postgres:///halite_cicd?#postgres:///halite_deploy?#' "$config"
+    -e 's#postgres:///halite_cicd?#postgres:///halite_deploy?#' -e "/^ *#/s#$old#halite-deploy#g" -e "/^ *#/s#Halite CI/CD#Halite Deploy#g" -e "/^ *#/s#cicd-#deploy-#g" "$config"
+  if grep -q '^\[halite_id\]' "$config" && ! grep -q '^ *client_id *=' "$config"; then
+    say "note: Halite ID's client_id now defaults to halite-deploy: register that client at Halite ID"
+    say "      (see the [halite_id] comments in $config), or set client_id = \"$old\" to keep the old one"
+  fi
   for unit in "$old.service" "$old-backup.service" "$old-backup.timer"; do
     rm -f "/etc/systemd/system/$unit"
   done
