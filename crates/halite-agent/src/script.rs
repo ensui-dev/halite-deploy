@@ -16,8 +16,10 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::time::Duration;
 
-use halite_cicd_proto::types::MAX_LOG_LINE;
-use halite_cicd_proto::{AgentMessage, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel};
+use halite_deploy_proto::types::MAX_LOG_LINE;
+use halite_deploy_proto::{
+    AgentMessage, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel,
+};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};

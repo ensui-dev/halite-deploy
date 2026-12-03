@@ -1,9 +1,9 @@
-# halite-agent: connects out to the Halite CI/CD control plane and runs deploys for the
+# halite-agent: connects out to the Halite Deploy control plane and runs deploys for the
 # projects in /etc/halite-agent/config.toml. Installed by packaging/install.sh, which
 # sets User= to the account that owns the projects' deploy scripts and checkouts.
 [Unit]
-Description=Halite CI/CD agent
-Documentation=https://github.com/ensui-dev/docs-halite/blob/main/cicd/README.md
+Description=Halite Deploy agent
+Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md
 Wants=network-online.target
 After=network-online.target docker.service
 

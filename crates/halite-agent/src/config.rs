@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use halite_cicd_proto::ProjectName;
+use halite_deploy_proto::ProjectName;
 use serde::Deserialize;
 
 /// Default location of the configuration file.

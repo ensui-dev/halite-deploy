@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use halite_agent::config::{Config, ProjectConfig};
 use halite_agent::script::{self, Action};
-use halite_cicd_proto::{AgentMessage, Outcome, Stream, VersionLabel};
+use halite_deploy_proto::{AgentMessage, Outcome, Stream, VersionLabel};
 use tokio::sync::mpsc;
 
 /// A script that follows Halite's script-driver contract (like Virtual Clubroom's).

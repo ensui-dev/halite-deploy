@@ -1,5 +1,5 @@
 [package]
-name = "halite-cicd-proto-fuzz"
+name = "halite-deploy-proto-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-halite-cicd-proto = { path = "../crates/halite-cicd-proto" }
+halite-deploy-proto = { path = "../crates/halite-deploy-proto" }
 
 # Kept out of the main workspace: fuzzing needs a nightly compiler.
 [workspace]

@@ -1,5 +1,5 @@
 //! `halite-agent enrol`: joins this server to a control plane with the one-time command
-//! printed by `halite-cicd agent add`.
+//! printed by `halite-deploy agent add`.
 //!
 //! 1. Generates a key here (it never leaves the server) and a certificate request.
 //! 2. Connects without a client certificate, trusting the control plane only if its
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halite_cicd_proto::{AgentMessage, FrameDecoder, ServerMessage, Token, decode, encode};
+use halite_deploy_proto::{AgentMessage, FrameDecoder, ServerMessage, Token, decode, encode};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
@@ -202,7 +202,7 @@ pub fn updated_config(
 async fn exchange(
     request: &Request,
     host: &str,
-    csr: halite_cicd_proto::Pem,
+    csr: halite_deploy_proto::Pem,
 ) -> Result<(String, String, String), EnrolError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -262,7 +262,7 @@ pub async fn enrol(request: &Request) -> Result<Report, EnrolError> {
     let fingerprint = request.ca_sha256.to_lowercase();
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(EnrolError::Arguments(
-            "--ca-sha256 must be 64 hex digits (copy it from `halite-cicd agent add`)".into(),
+            "--ca-sha256 must be 64 hex digits (copy it from `halite-deploy agent add`)".into(),
         ));
     }
     let request = Request { ca_sha256: fingerprint, ..request.clone() };

@@ -2,8 +2,8 @@
 //! returns a frame outside the limits, and never buffers more than its cap.
 #![no_main]
 
-use halite_cicd_proto::frame::MAX_BUFFERED;
-use halite_cicd_proto::{AgentMessage, FrameDecoder, MAX_FRAME, decode};
+use halite_deploy_proto::frame::MAX_BUFFERED;
+use halite_deploy_proto::{AgentMessage, FrameDecoder, MAX_FRAME, decode};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

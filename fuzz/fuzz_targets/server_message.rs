@@ -2,7 +2,7 @@
 //! payload that decodes to the same message.
 #![no_main]
 
-use halite_cicd_proto::{ServerMessage, decode, encode};
+use halite_deploy_proto::{ServerMessage, decode, encode};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

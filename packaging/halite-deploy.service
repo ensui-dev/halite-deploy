@@ -1,0 +1,54 @@
+# halite-deploy: the Halite Deploy control plane (dashboard + agent listener). Installed by
+# packaging/install-deploy.sh. Its database is in the local PostgreSQL (database_url); the
+# agents' CA and secret.key live in /var/lib/halite-deploy.
+[Unit]
+Description=Halite Deploy control plane
+Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=halite-deploy
+Group=halite-deploy
+ExecStartPre=/usr/local/bin/halite-deploy check --config /etc/halite-deploy/config.toml
+ExecStart=/usr/local/bin/halite-deploy serve --config /etc/halite-deploy/config.toml
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30s
+StateDirectory=halite-deploy
+StateDirectoryMode=0700
+UMask=0077
+Environment=HALITE_LOG=info
+# Large allocations (Argon2's 19 MiB per password check) go back to the system when freed,
+# instead of staying in glibc's heap: ~8 MB instead of ~28 MB after sign-ins.
+Environment=MALLOC_MMAP_THRESHOLD_=1048576
+
+# Sandboxing: the control plane only writes its state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

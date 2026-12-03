@@ -15,7 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use halite_cicd_proto::Pem;
+use halite_deploy_proto::Pem;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use ring::digest::{SHA256, digest};
 
@@ -49,7 +49,7 @@ pub fn new_key_and_csr() -> Result<(KeyPair, Pem), IdentityError> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let csr = CertificateParams::default().serialize_request(&key)?.pem()?;
     let csr =
-        csr.parse().map_err(|e: halite_cicd_proto::InvalidValue| IdentityError::Parse(e.to_string()))?;
+        csr.parse().map_err(|e: halite_deploy_proto::InvalidValue| IdentityError::Parse(e.to_string()))?;
     Ok((key, csr))
 }
 

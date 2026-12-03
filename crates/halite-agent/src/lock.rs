@@ -10,7 +10,7 @@ use std::fs::{DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use halite_cicd_proto::ProjectName;
+use halite_deploy_proto::ProjectName;
 use rustix::fs::{FlockOperation, flock};
 
 /// A held project lock; released when dropped.

@@ -1,0 +1,42 @@
+# halite-deploy configuration: /etc/halite-deploy/config.toml (root-owned, readable by the
+# halite-deploy group). Check it with: halite-deploy check --config /etc/halite-deploy/config.toml
+
+# Holds the agents' CA and secret.key (which seals registry credentials and webhook secrets
+# stored in the database: the database is useless without it). With the systemd unit this
+# is managed by systemd (StateDirectory=halite-deploy). `halite-deploy backup` saves both
+# together with a dump of the database.
+data_dir = "/var/lib/halite-deploy"
+
+# The PostgreSQL database. The default reaches the local server over its Unix socket with
+# peer authentication: the halite-deploy system user is the database role, no password.
+# install-deploy.sh creates the role and the database for this default.
+# database_url = "postgres:///halite_deploy?host=/run/postgresql"
+
+[web]
+# The dashboard listens on loopback; publish it through the Cloudflare Tunnel.
+listen = "127.0.0.1:8080"
+# Its public address (https), used for links, the Origin check and HSTS.
+public_url = "https://halite.example.net"
+# Behind Cloudflare, the client's real address comes in this header.
+client_ip_header = "CF-Connecting-IP"
+
+[agents]
+# The agent port (mutual TLS), IPv4 and IPv6 ("[::]" accepts both on Linux). Open it in
+# the firewall only to your agents' addresses.
+listen = "[::]:7443"
+# The address agents connect to; its host name goes into the listener's certificate.
+address = "halite.example.net:7443"
+# Other names the certificate also carries, e.g. the old address while agents move to a
+# new one (agents keep their pinned CA; change each agent's server.address, then remove).
+# aliases = ["old-agents.example.net"]
+
+# Signing in through Halite ID (optional). Register this dashboard at Halite ID first:
+#   halite-id client add halite-deploy --name "Halite Deploy" --redirect <web.public_url>/auth/callback --first-party
+# then give it roles (admin, deployer, viewer) granted by Halite ID groups:
+#   halite-id app role set halite-deploy deployer --group deploy-deployers
+# Put the printed client secret in the file below (owned by the service's user, mode 0600).
+# With this on, only `local_admin` still signs in with its own password and authenticator.
+#[halite_id]
+#issuer = "https://halite-id.example.net"
+#client_secret_file = "/etc/halite-deploy/halite-id-secret"
+#local_admin = "admin"

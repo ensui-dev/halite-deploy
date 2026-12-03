@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use halite_agent::config::ServerConfig;
 use halite_agent::{Agent, Config, Timing};
-use halite_cicd_proto::{
+use halite_core::About;
+use halite_deploy_proto::{
     AgentMessage, FrameDecoder, LogLine, Outcome, PROTOCOL_VERSION, ServerMessage, decode, encode,
 };
-use halite_core::About;
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;

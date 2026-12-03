@@ -6,7 +6,7 @@
 //! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
 //!   until SIGTERM or Ctrl-C. Log level from `HALITE_LOG` (error, warn, info, debug).
 //!
-//! Joining a control plane (as root, with the command `halite-cicd agent add` printed):
+//! Joining a control plane (as root, with the command `halite-deploy agent add` printed):
 //! - `halite-agent enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
 //!
 //! Break glass, for when the control plane is unavailable (same driver, same project
@@ -26,8 +26,8 @@ use halite_agent::config::ProjectConfig;
 use halite_agent::lock::{LockError, ProjectLock};
 use halite_agent::script::{self, Action};
 use halite_agent::{Agent, Config, Timing, config, tls};
-use halite_cicd_proto::{Login, Outcome, ProjectName, Stream, Version};
 use halite_core::About;
+use halite_deploy_proto::{Login, Outcome, ProjectName, Stream, Version};
 use tokio::sync::watch;
 use tracing::{error, info};
 
@@ -42,7 +42,7 @@ enum Command {
     Deploy { config: PathBuf, project: ProjectName, version: Version, by: Option<Login>, major: bool },
     Rollback { config: PathBuf, project: ProjectName, by: Option<Login> },
     Status { config: PathBuf, project: Option<ProjectName>, json: bool },
-    Enrol { config: PathBuf, server: String, token: halite_cicd_proto::Token, ca_sha256: String },
+    Enrol { config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_sha256: String },
     Usage(String),
 }
 
@@ -111,8 +111,8 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
                 return Err("deploy needs a project and a version".into());
             };
             Ok(Command::Deploy {
-                project: project.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
-                version: version.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
+                project: project.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?,
+                version: version.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?,
                 by: login(&p.by)?,
                 major: p.major,
                 config: config(&p),
@@ -122,7 +122,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
             let p = split(rest, &["--config", "--by"])?;
             let [project] = p.positional.as_slice() else { return Err("rollback needs a project".into()) };
             Ok(Command::Rollback {
-                project: project.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?,
+                project: project.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?,
                 by: login(&p.by)?,
                 config: config(&p),
             })
@@ -131,7 +131,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
             let p = split(rest, &["--config", "--json"])?;
             let project = match p.positional.as_slice() {
                 [] => None,
-                [one] => Some(one.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?),
+                [one] => Some(one.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?),
                 _ => return Err("status takes at most one project".into()),
             };
             Ok(Command::Status { project, json: p.json, config: config(&p) })
@@ -145,10 +145,10 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
                 (p.server.clone(), p.token.as_deref(), p.ca_sha256.clone())
             else {
                 return Err(
-                    "enrol needs --server, --token and --ca-sha256 (from `halite-cicd agent add`)".into()
+                    "enrol needs --server, --token and --ca-sha256 (from `halite-deploy agent add`)".into()
                 );
             };
-            let token = token.parse().map_err(|e: halite_cicd_proto::InvalidValue| e.to_string())?;
+            let token = token.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?;
             Ok(Command::Enrol { config: config(&p), server, token, ca_sha256 })
         }
         _ => Err(String::new()),
@@ -417,7 +417,7 @@ fn status(path: &Path, project: Option<&ProjectName>, json: bool) -> ExitCode {
                 println!("{line}");
             }
             Ok(s) => {
-                let show = |v: Option<&halite_cicd_proto::VersionLabel>| {
+                let show = |v: Option<&halite_deploy_proto::VersionLabel>| {
                     v.map_or("none".to_owned(), ToString::to_string)
                 };
                 let services: Vec<String> = s.services.iter().map(|(k, v)| format!("{k} {v}")).collect();
@@ -440,7 +440,7 @@ fn status(path: &Path, project: Option<&ProjectName>, json: bool) -> ExitCode {
 }
 
 /// Enrols this server and updates the configuration.
-fn enrol(config: PathBuf, server: String, token: halite_cicd_proto::Token, ca_sha256: String) -> ExitCode {
+fn enrol(config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_sha256: String) -> ExitCode {
     let request = halite_agent::enrol::Request {
         server,
         token,
@@ -481,7 +481,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
         Command::Version => {
-            println!("{ABOUT} protocol {}", halite_cicd_proto::PROTOCOL_VERSION);
+            println!("{ABOUT} protocol {}", halite_deploy_proto::PROTOCOL_VERSION);
             ExitCode::SUCCESS
         }
         Command::Check { config } => check(&config),

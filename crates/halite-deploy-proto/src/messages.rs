@@ -1,0 +1,191 @@
+//! The messages exchanged over an agent connection.
+//!
+//! Encoded as JSON objects with a `type` field (decision D8). Unknown types and
+//! unknown fields are rejected, so a typo or a newer, incompatible peer fails
+//! loudly instead of being half-understood.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::types::{Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
+
+/// Identifies a job (one deploy or rollback); assigned by the control plane.
+pub type JobId = u64;
+
+/// Control plane → agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerMessage {
+    /// Reply to `Hello`: the agent is accepted.
+    Welcome {
+        /// The protocol version both sides speak.
+        protocol: u16,
+    },
+    /// Reply to `Hello`: the agent is refused; the connection closes after this.
+    Refused {
+        /// Why, for the agent's log.
+        reason: LogLine,
+    },
+    /// Deploy a release of a project.
+    Deploy {
+        /// Job this belongs to.
+        job_id: JobId,
+        /// Which project (must exist in the agent's local config).
+        project: ProjectName,
+        /// Which release.
+        version: Version,
+        /// Who asked, recorded in the project's deploy history.
+        by: Login,
+        /// The user confirmed that the review of this major version is done.
+        major: bool,
+    },
+    /// Put the project's previous version back.
+    Rollback {
+        /// Job this belongs to.
+        job_id: JobId,
+        /// Which project.
+        project: ProjectName,
+        /// Who asked.
+        by: Login,
+    },
+    /// Report the project's current state.
+    Status {
+        /// Which project.
+        project: ProjectName,
+    },
+    /// Reply to `Enrol`: this agent's certificate (and the CA to pin from now on). The
+    /// connection closes after this; the agent reconnects with the certificate.
+    Enrolled {
+        /// The agent's name on the control plane.
+        name: Label,
+        /// The agent's certificate (PEM).
+        certificate: Pem,
+        /// The control plane's CA certificate (PEM).
+        ca: Pem,
+    },
+    /// Reply to `Renew`: a fresh certificate for the same key.
+    Renewed {
+        /// The new certificate (PEM).
+        certificate: Pem,
+    },
+    /// Liveness check; the agent answers `Pong`. (An empty struct variant, not a unit
+    /// variant, so unknown fields are rejected here too.)
+    Ping {},
+}
+
+/// Whether a line came from the script's standard output or standard error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stream {
+    /// Standard output: progress.
+    Stdout,
+    /// Standard error: the final error line.
+    Stderr,
+}
+
+/// How a job ended (from the script-driver contract's exit codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Exit 0: the requested version is live and healthy.
+    Succeeded,
+    /// Exit 1 (or an unexpected code): it failed, and a working version is live.
+    Failed,
+    /// Exit 2: refused before changing anything.
+    Rejected,
+    /// Exit 3: another deploy of this project was already running.
+    Busy,
+    /// Exit 4: it failed and the previous version couldn't be put back. Alert.
+    Broken,
+}
+
+/// Agent → control plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentMessage {
+    /// First message after connecting.
+    Hello {
+        /// The agent's own version.
+        agent_version: Label,
+        /// The protocol version it speaks.
+        protocol: u16,
+        /// The projects in its local config.
+        projects: Vec<ProjectName>,
+        /// Those of them that accept candidate versions (`vX.Y.Z-rc.N`), declared with
+        /// `release_candidates = true`. Left out when empty, so agents without any
+        /// still speak protocol 1 to older control planes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        candidates: Vec<ProjectName>,
+    },
+    /// First message of an enrolment connection (no client certificate yet): a one-time
+    /// token and a certificate request for a key the agent generated itself.
+    Enrol {
+        /// The one-time token from `halite-deploy agent add`.
+        token: Token,
+        /// Certificate signing request (PEM) for the agent's new key.
+        csr: Pem,
+        /// The agent's own version.
+        agent_version: Label,
+    },
+    /// Asks for a fresh certificate before the current one expires (for the same key).
+    Renew {
+        /// Certificate signing request (PEM).
+        csr: Pem,
+    },
+    /// Sent every 15 seconds.
+    Heartbeat {
+        /// Seconds since the agent started.
+        uptime_s: u64,
+        /// One-minute load average × 1000 (an integer, so JSON can't carry NaN).
+        load_milli: u32,
+    },
+    /// Reply to `Ping` (empty struct variant, like `Ping`).
+    Pong {},
+    /// One line of a job's output.
+    JobLog {
+        /// Which job.
+        job_id: JobId,
+        /// Line number within the job, from 0, so lost or reordered lines show.
+        seq: u32,
+        /// Which output stream.
+        stream: Stream,
+        /// The line.
+        line: LogLine,
+    },
+    /// The end of a job.
+    JobResult {
+        /// Which job.
+        job_id: JobId,
+        /// How it ended.
+        outcome: Outcome,
+        /// What's live now, if known.
+        live: Option<VersionLabel>,
+        /// The version before it, if known.
+        previous: Option<VersionLabel>,
+        /// How long it took.
+        duration_ms: u64,
+        /// The script's final error line, or the agent's explanation.
+        message: Option<LogLine>,
+    },
+    /// Reply to `Status`.
+    StatusReport {
+        /// Which project.
+        project: ProjectName,
+        /// What's live, if anything.
+        live: Option<VersionLabel>,
+        /// The version before it, if any.
+        previous: Option<VersionLabel>,
+        /// The script's overall health verdict.
+        healthy: bool,
+        /// Each service's state, e.g. `backend` → `healthy`.
+        services: BTreeMap<Label, Label>,
+    },
+    /// Reply to `Status` when the state couldn't be read.
+    StatusError {
+        /// Which project.
+        project: ProjectName,
+        /// What went wrong.
+        message: LogLine,
+    },
+}

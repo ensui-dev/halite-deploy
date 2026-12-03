@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use halite_cicd_proto::{AgentMessage, JobId, LogLine, Outcome, ProjectName, VersionLabel};
+use halite_deploy_proto::{AgentMessage, JobId, LogLine, Outcome, ProjectName, VersionLabel};
 use serde::{Deserialize, Serialize};
 
 /// How many jobs are remembered.

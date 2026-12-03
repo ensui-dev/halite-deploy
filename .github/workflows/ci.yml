@@ -45,12 +45,12 @@ jobs:
       - name: Packaging files are valid
         run: |
           sh -n packaging/install.sh
-          sh -n packaging/install-cicd.sh
+          sh -n packaging/install-deploy.sh
           sed 's/@USER@/daemon/' packaging/halite-agent.service > /tmp/halite-agent.service
           # The control plane's user doesn't exist on the runner; check its unit as "daemon".
-          sed 's/=halite-cicd$/=daemon/' packaging/halite-cicd.service > /tmp/halite-cicd.service
+          sed 's/=halite-deploy$/=daemon/' packaging/halite-deploy.service > /tmp/halite-deploy.service
           # Any finding other than the binaries not being installed on this runner fails the job.
-          for unit in /tmp/halite-agent.service /tmp/halite-cicd.service; do
+          for unit in /tmp/halite-agent.service /tmp/halite-deploy.service; do
             out=$(systemd-analyze verify --man=no "$unit" 2>&1 || true)
             rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-' | grep -v '^$' || true)
             [ -z "$rest" ] || { printf '%s: %s\n' "$unit" "$rest"; exit 1; }

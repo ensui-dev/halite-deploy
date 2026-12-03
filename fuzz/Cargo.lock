@@ -44,7 +44,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "halite-cicd-proto"
+name = "halite-deploy-proto"
 version = "0.4.0"
 dependencies = [
  "serde",
@@ -53,10 +53,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "halite-cicd-proto-fuzz"
+name = "halite-deploy-proto-fuzz"
 version = "0.0.0"
 dependencies = [
- "halite-cicd-proto",
+ "halite-deploy-proto",
  "libfuzzer-sys",
 ]
 
