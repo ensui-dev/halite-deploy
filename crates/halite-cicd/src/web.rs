@@ -45,6 +45,8 @@ pub struct AppState {
     pub sso: Option<Arc<crate::sso::Sso>>,
     /// The JSON API's rate limits.
     pub api_limits: Arc<crate::api::Limits>,
+    /// Registry reads asked for by signed webhooks, coalesced per project.
+    pub webhook_reads: Arc<crate::auto_deploy::Reads>,
 }
 
 /// What the dashboard needs to print enrolment commands.
@@ -79,6 +81,7 @@ impl AppState {
             public_url: public_url.trim_end_matches('/').to_owned(),
             sso: None,
             api_limits: Arc::default(),
+            webhook_reads: Arc::default(),
         }
     }
 
