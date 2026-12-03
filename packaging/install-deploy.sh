@@ -80,9 +80,11 @@ move_from_cicd() {
     if [ -d /run/systemd/system ]; then systemctl start postgresql; fi
     (cd / && runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres) <<'SQL'
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'halite_cicd';
+BEGIN;
 ALTER DATABASE halite_cicd RENAME TO halite_deploy;
 ALTER ROLE "halite-cicd" RENAME TO "halite-deploy";
 ALTER ROLE halite_cicd_owner RENAME TO halite_deploy_owner;
+COMMIT;
 SQL
     say "PostgreSQL: renamed the database halite_cicd and its roles to halite_deploy, halite-deploy and halite_deploy_owner"
   else
