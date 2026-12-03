@@ -1,5 +1,6 @@
 //! The projects page: each project with its server's status, what's live and the last
-//! job; admins add projects (choosing from what agents report) and remove them.
+//! job; admins add projects (choosing from what agents report) and remove them, and
+//! link projects into deployment chains (QA then production, see the chains module).
 
 use axum::Form;
 use axum::Router;
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use crate::accounts::{Role, Session};
 use crate::audit::{self, Event, Outcome};
 use crate::ca::unix_now;
+use crate::chains::{self, Chain, MAX_STAGES};
 use crate::projects::{self, ProjectRow};
 use crate::servers::require;
 use crate::signin::{self, Client};
@@ -24,6 +26,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects", get(page).post(add))
         .route("/projects/{name}/remove", post(remove))
+        .route("/chains", post(add_chain))
+        .route("/chains/{name}/remove", post(remove_chain))
         .merge(detail_routes())
 }
 
@@ -75,6 +79,66 @@ fn table(state: &AppState, rows: &[ProjectRow], admin_csrf: Option<&str>) -> Mar
     ui::table(&headers, &body)
 }
 
+fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> Markup {
+    let free: Vec<&ProjectRow> =
+        rows.iter().filter(|p| !all.iter().any(|c| c.stages.contains(&p.name))).collect();
+    ui::card(
+        "Deployment chains",
+        &html! {
+            p.muted { "A chain lists projects in order, such as QA then production, so a version is tried on one before the next." }
+            @if all.is_empty() {
+                (ui::empty("No chains yet."))
+            } @else {
+                (ui::table(
+                    if admin_csrf.is_some() { &["Chain", "Stages", ""][..] } else { &["Chain", "Stages"][..] },
+                    &all.iter().map(|c| {
+                        let mut row = vec![
+                            html! { strong { (c.name) } },
+                            html! {
+                                @for (i, stage) in c.stages.iter().enumerate() {
+                                    @if i > 0 { " → " }
+                                    a href=(format!("/projects/{stage}")) { (stage) }
+                                }
+                            },
+                        ];
+                        if let Some(csrf) = admin_csrf {
+                            row.push(html! {
+                                form method="post" action=(format!("/chains/{}/remove", c.name))
+                                    hx-confirm=(format!("Remove chain {}? Its projects stay.", c.name)) {
+                                    input type="hidden" name="_csrf" value=(csrf);
+                                    button.link.danger type="submit" { "Remove" }
+                                }
+                            });
+                        }
+                        row
+                    }).collect::<Vec<_>>(),
+                ))
+            }
+            @if let Some(csrf) = admin_csrf {
+                @if free.len() < 2 {
+                    p.muted { "To add a chain, you need two projects that aren't in a chain yet." }
+                } @else {
+                    form method="post" action="/chains" {
+                        input type="hidden" name="_csrf" value=(csrf);
+                        label for="chain-name" { "Chain name" }
+                        input #chain-name name="name" required pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="vclubroom";
+                        @for i in 1..=MAX_STAGES.min(free.len()) {
+                            label for=(format!("stage{i}")) {
+                                @match i { 1 => "First stage (e.g. QA)", 2 => "Next stage", _ => "Next stage (optional)" }
+                            }
+                            select id=(format!("stage{i}")) name=(format!("stage{i}")) required[i <= 2] {
+                                @if i > 2 { option value="" { "–" } }
+                                @for p in &free { option value=(p.name) { (p.name) } }
+                            }
+                        }
+                        button type="submit" { "Add chain" }
+                    }
+                }
+            }
+        },
+    )
+}
+
 async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Response {
     let admin = session.user.role() >= Role::Admin;
     let rows = match projects::list(&state.db).await {
@@ -85,6 +149,10 @@ async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Res
         }
     };
     let unclaimed = if admin { projects::unclaimed(&state.db).await.unwrap_or_default() } else { Vec::new() };
+    let all_chains = chains::list(&state.db).await.unwrap_or_else(|e| {
+        tracing::error!("cannot list chains: {e}");
+        Vec::new()
+    });
     let body = html! {
         h1 { "Projects" }
         @if let Some(e) = error { p.error role="alert" { (e) } }
@@ -111,6 +179,7 @@ async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Res
             }))
         }
         (table(state, &rows, admin.then_some(session.csrf.as_str())))
+        (chains_card(&rows, &all_chains, admin.then_some(session.csrf.as_str())))
     };
     let status = if error.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
     html_response(status, ui::app_page("Projects", session, Nav::Projects, &body))
@@ -219,12 +288,106 @@ async fn remove(
     if let Some(r) = check(&session, &form.csrf, &headers) {
         return r;
     }
+    if let Ok(Some(chain)) = chains::of_project(&state.db, &name).await {
+        let why = format!("{name} is in chain {}: remove the chain first.", chain.name);
+        return render(&state, &session, Some(&why)).await;
+    }
     if projects::remove(&state.db, &name).await.unwrap_or(false) {
         audit::record(
             &state.db,
             Event {
                 actor: &session.user.login,
                 action: "project.remove",
+                target: Some(&name),
+                outcome: Outcome::Ok,
+                address: origin.address.as_deref(),
+                detail: None,
+            },
+        )
+        .await;
+    }
+    Redirect::to("/projects").into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct ChainForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    stage1: String,
+    #[serde(default)]
+    stage2: String,
+    #[serde(default)]
+    stage3: String,
+    #[serde(default)]
+    stage4: String,
+    #[serde(default)]
+    stage5: String,
+}
+
+async fn add_chain(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Form(form): Form<ChainForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    let stages: Vec<String> = [&form.stage1, &form.stage2, &form.stage3, &form.stage4, &form.stage5]
+        .into_iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let name = form.name.trim();
+    match chains::add(&state.db, name, &stages).await {
+        Ok(_) => {
+            let order = stages.join(" → ");
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "chain.add",
+                    target: Some(name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: Some(&order),
+                },
+            )
+            .await;
+            Redirect::to("/projects").into_response()
+        }
+        Err(e) => render(&state, &session, Some(&e.to_string())).await,
+    }
+}
+
+async fn remove_chain(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    if chains::remove(&state.db, &name).await.unwrap_or(false) {
+        audit::record(
+            &state.db,
+            Event {
+                actor: &session.user.login,
+                action: "chain.remove",
                 target: Some(&name),
                 outcome: Outcome::Ok,
                 address: origin.address.as_deref(),
@@ -313,6 +476,7 @@ async fn detail(
     let can_deploy = session.user.role() >= Role::Deployer;
     let admin = session.user.role() >= Role::Admin;
     let ctx = crate::deploys::DeployCtx::for_session(&state, &session, &p).await;
+    let chain = chains::of_project(&state.db, &p.name).await.ok().flatten();
     let recent = crate::jobs::search(
         &state.db,
         &crate::jobs::Filter { project: Some(p.name.clone()), ..Default::default() },
@@ -326,6 +490,14 @@ async fn detail(
         (ui::card("Project", &html! {
             p { "Runs on " strong { (p.agent_name) } " as " code { (p.agent_project) } "." }
             p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
+            @if let Some((c, (i, before, after))) = chain.as_ref().and_then(|c| c.place(&p.name).map(|place| (c, place))) {
+                p {
+                    "Stage " (i + 1) " of " (c.stages.len()) " in chain " strong { (c.name) }
+                    @if let Some(b) = before { ", after " a href=(format!("/projects/{b}")) { (b) } }
+                    @if let Some(a) = after { ", before " a href=(format!("/projects/{a}")) { (a) } }
+                    "."
+                }
+            }
             @if let Some(c) = ctx.as_ref().filter(|c| c.ready() && p.live.is_some()) {
                 form method="post" action=(format!("/projects/{}/rollback", p.name))
                     hx-confirm=(format!("Roll {} back to the version before {}?", p.name, p.live.as_deref().unwrap_or("the live one"))) {

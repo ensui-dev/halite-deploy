@@ -42,6 +42,12 @@
 //!   installed (protected) database (control plane
 //!   stopped; replaced files are kept in `<data_dir>/pre-restore-<time>/`)
 //!
+//! Deployment chains (projects in order, e.g. QA then production; see the chains module):
+//! - `halite-cicd chain add <name> <project> <project>... [--config PATH]`: 2 to 5
+//!   existing projects, first stage first; a project is in at most one chain
+//! - `halite-cicd chain list [--config PATH]`
+//! - `halite-cicd chain remove <name> [--config PATH]`: the projects stay
+//!
 //! Private container registries (to list versions):
 //! - `halite-cicd registry login <host> --username <user> [--config PATH]`: reads the
 //!   password or token from standard input (never the command line) and stores it sealed
@@ -69,6 +75,7 @@ enum Command {
     Check { config: PathBuf },
     Serve { config: PathBuf },
     Agent { config: PathBuf, action: AgentAction },
+    Chain { config: PathBuf, action: ChainAction },
     User { config: PathBuf, action: UserAction },
     Audit { config: PathBuf, limit: i64 },
     Registry { config: PathBuf, action: RegistryAction },
@@ -108,6 +115,31 @@ enum AgentAction {
     Token(ProjectName),
     List,
     Revoke(ProjectName),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChainAction {
+    Add(ProjectName, Vec<ProjectName>),
+    List,
+    Remove(ProjectName),
+}
+
+/// `chain add|list|remove …`, with the trailing `--config PATH`.
+fn parse_chain(sub: &str, rest: &[String]) -> Command {
+    let (words, config) = match rest {
+        [words @ .., flag, path] if flag == "--config" => (words, PathBuf::from(path)),
+        words => (words, PathBuf::from(config::DEFAULT_PATH)),
+    };
+    let names: Option<Vec<ProjectName>> = words.iter().map(|w| w.parse().ok()).collect();
+    let action = match (sub, names.as_deref()) {
+        ("list", Some([])) => ChainAction::List,
+        ("remove", Some([name])) => ChainAction::Remove(name.clone()),
+        ("add", Some([name, stages @ ..])) if stages.len() >= 2 => {
+            ChainAction::Add(name.clone(), stages.to_vec())
+        }
+        _ => return Command::Usage,
+    };
+    Command::Chain { config, action }
 }
 
 /// `backup`'s `--to DIR` and `--keep N` (1–1000, default 14), and what follows them.
@@ -234,6 +266,7 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
+        [cmd, sub, rest @ ..] if cmd == "chain" => parse_chain(sub, rest),
         [cmd, rest @ ..] if cmd == "backup" => match backup_options(rest) {
             Some((to, keep, rest)) => {
                 config(rest).map_or(Command::Usage, |config| Command::Backup { config, to, keep })
@@ -448,6 +481,8 @@ fn usage() -> String {
     format!(
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
          {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
+         {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
+         {0} chain list|remove [<name>] [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
          {0} user role <login> admin|deployer|viewer [--config PATH]\n       {0} user owner <login> [--config PATH]\n       \
@@ -668,6 +703,39 @@ async fn agent_command(config: &Config, action: AgentAction) -> Result<(), Strin
     Ok(())
 }
 
+async fn chain_command(config: &Config, action: ChainAction) -> Result<(), String> {
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
+    match action {
+        ChainAction::Add(name, stages) => {
+            let stages: Vec<String> = stages.iter().map(|s| s.as_str().to_owned()).collect();
+            halite_cicd::chains::add(&pool, name.as_str(), &stages).await.map_err(|e| e.to_string())?;
+            let order = stages.join(" → ");
+            audit_cli(&pool, "chain.add", name.as_str(), Some(&order)).await;
+            println!("Chain {name} added: {order}.");
+        }
+        ChainAction::List => {
+            let all = halite_cicd::chains::list(&pool).await.map_err(|e| e.to_string())?;
+            if all.is_empty() {
+                println!(
+                    "No chains yet: add one with `halite-cicd chain add <name> <qa project> <production project>`."
+                );
+            }
+            for c in &all {
+                println!("{}: {}", c.name, c.stages.join(" → "));
+            }
+        }
+        ChainAction::Remove(name) => {
+            if !halite_cicd::chains::remove(&pool, name.as_str()).await.map_err(|e| e.to_string())? {
+                return Err(format!("there's no chain named {name}"));
+            }
+            audit_cli(&pool, "chain.remove", name.as_str(), None).await;
+            println!("Chain {name} removed; its projects stay.");
+        }
+    }
+    pool.close().await;
+    Ok(())
+}
+
 /// Records a command-line administration event.
 async fn audit_cli(pool: &sqlx::PgPool, action: &str, target: &str, detail: Option<&str>) {
     let actor = audit::cli_actor();
@@ -871,6 +939,9 @@ fn main() -> ExitCode {
         Command::Agent { config, action } => {
             admin(&config, |c| async move { agent_command(&c, action).await })
         }
+        Command::Chain { config, action } => {
+            admin(&config, |c| async move { chain_command(&c, action).await })
+        }
         Command::Backup { config, to, keep } => {
             admin(&config, |c| async move { backup_command(&c, to, keep).await })
         }
@@ -986,5 +1057,41 @@ mod tests {
             assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
         }
         assert!(usage().contains("serve [--config PATH]"));
+    }
+
+    #[test]
+    fn parses_the_chain_commands() {
+        let names = |l: &[&str]| l.iter().map(|n| n.parse().unwrap()).collect::<Vec<ProjectName>>();
+        assert_eq!(
+            parse(&args(&["chain", "add", "vclubroom", "vclubroom-qa", "vclubroom-prod", "--config", "/c"])),
+            Command::Chain {
+                config: PathBuf::from("/c"),
+                action: ChainAction::Add(
+                    "vclubroom".parse().unwrap(),
+                    names(&["vclubroom-qa", "vclubroom-prod"])
+                )
+            }
+        );
+        assert_eq!(
+            parse(&args(&["chain", "remove", "vclubroom"])),
+            Command::Chain {
+                config: PathBuf::from(config::DEFAULT_PATH),
+                action: ChainAction::Remove("vclubroom".parse().unwrap())
+            }
+        );
+        assert_eq!(
+            parse(&args(&["chain", "list", "--config", "/c"])),
+            Command::Chain { config: PathBuf::from("/c"), action: ChainAction::List }
+        );
+        for bad in [
+            &["chain", "add", "vclubroom", "only-one"][..],
+            &["chain", "add", "vclubroom", "qa", "Bad Name"],
+            &["chain", "list", "x"],
+            &["chain", "remove"],
+            &["chain", "drop", "x"],
+            &["chain", "add", "vclubroom", "qa", "prod", "--config"],
+        ] {
+            assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
+        }
     }
 }
