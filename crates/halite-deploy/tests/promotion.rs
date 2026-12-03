@@ -1,0 +1,265 @@
+//! Gates and promotion between a chain's stages (E7-S4b): approval by the chain's approver
+//! role, the minimum time, a fresh health check, then "Promote vX to <next stage>"; on a
+//! later stage, only admins deploy directly, and that's recorded as a bypass.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use halite_auth::totp;
+use halite_core::About;
+use halite_deploy::accounts::{self, Origin, Role};
+use halite_deploy::{AppState, router};
+use halite_deploy_proto::{AgentMessage, ServerMessage};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+mod common;
+use common::*;
+
+const ORIGIN: &str = "http://localhost:8080";
+
+struct Web {
+    _plane: Plane,
+    app: axum::Router,
+    pool: sqlx::PgPool,
+}
+
+/// Agents `qa` and `prod`, both reporting `vclubroom`; projects `app-qa` (v1.3.0 live,
+/// deployed successfully) and `app-prod` (v1.2.0 live) in chain `app`; cached versions
+/// v1.3.0 and v1.2.0 for both.
+async fn web() -> (Web, Peer, Peer) {
+    let plane = plane(halite_deploy::hub::HubTiming { silence: Duration::from_mins(2), ..fast() }).await;
+    let pool = plane.pool.clone();
+    let mut peers = Vec::new();
+    for name in ["qa", "prod"] {
+        let id = enrol(&plane, name).await;
+        let mut peer = connect(&plane, Some(&id)).await;
+        peer.hello().await;
+        assert!(matches!(peer.recv().await, ServerMessage::Welcome { .. }));
+        peers.push(peer);
+    }
+    let now =
+        i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .unwrap();
+    for (agent, project, live) in [("qa", "app-qa", "v1.3.0"), ("prod", "app-prod", "v1.2.0")] {
+        let agent_id = halite_deploy::agents::find(&pool, &agent.parse().unwrap()).await.unwrap().id;
+        let id = halite_deploy::projects::add(&pool, project, agent_id, "vclubroom", &[]).await.unwrap();
+        sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
+            .bind(agent_id).bind(live).bind(now - 60).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES ($1, '[\"v1.3.0\",\"v1.2.0\"]', $2)")
+            .bind(id).bind(now).execute(&pool).await.unwrap();
+    }
+    halite_deploy::chains::add(&pool, "app", &["app-qa".into(), "app-prod".into()]).await.unwrap();
+    let state = AppState::new(pool.clone(), About::new("halite-deploy", "0.1.0"), ORIGIN, None)
+        .with_hub(plane.hub.clone());
+    let prod = peers.pop().unwrap();
+    let qa = peers.pop().unwrap();
+    (Web { app: router(state), pool, _plane: plane }, qa, prod)
+}
+
+/// A signed-in user with this role; returns (cookie, csrf).
+async fn user(site: &Web, login: &str, role: Role) -> (String, String) {
+    let link = accounts::add(&site.pool, login, role).await.unwrap();
+    let secret = totp::base32_encode(&totp::new_secret());
+    let base =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = |s: u64| format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), s));
+    accounts::complete_setup(&site.pool, &link, "a long enough passphrase".into(), &secret, &code(base - 1))
+        .await
+        .unwrap();
+    let pending =
+        accounts::sign_in_password(&site.pool, login, "a long enough passphrase".into(), &Origin::default())
+            .await
+            .unwrap();
+    let full = accounts::sign_in_code(&site.pool, &pending, &code(base), &Origin::default()).await.unwrap();
+    let csrf = accounts::session(&site.pool, &full).await.unwrap().unwrap().csrf;
+    (format!("halite={full}"), csrf)
+}
+
+async fn get(site: &Web, cookie: &str, uri: &str) -> String {
+    let resp = site
+        .app
+        .clone()
+        .oneshot(Request::get(uri).header(header::COOKIE, cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+async fn post(site: &Web, cookie: &str, uri: &str, form: &str) -> (StatusCode, String, Option<String>) {
+    let req = Request::post(uri)
+        .header(header::COOKIE, cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_owned()))
+        .unwrap();
+    let resp = site.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let location = resp.headers().get(header::LOCATION).map(|l| l.to_str().unwrap().to_owned());
+    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    (status, body, location)
+}
+
+/// Answers the next status request with this health and live version.
+async fn answer_status(peer: &mut Peer, healthy: bool, live: &str) {
+    let ServerMessage::Status { project } = peer.recv().await else { panic!("expected a status request") };
+    peer.send(&AgentMessage::StatusReport {
+        project,
+        live: Some(live.parse().unwrap()),
+        previous: None,
+        healthy,
+        services: [("backend".parse().unwrap(), "healthy".parse().unwrap())].into(),
+    })
+    .await;
+}
+
+async fn audited(pool: &sqlx::PgPool, action: &str) -> Vec<(String, String, String)> {
+    halite_deploy::audit::recent(pool, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == action)
+        .map(|e| (e.actor, e.outcome, e.detail.unwrap_or_default()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_version_is_approved_then_promoted_once_the_gates_pass() {
+    let (w, mut qa, mut prod) = web().await;
+    let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
+    let (admin, acsrf) = user(&w, "admin-one", Role::Admin).await;
+
+    let page = get(&w, &deployer, "/projects/app-qa").await;
+    assert!(page.contains("Promotion to app-prod") && page.contains("Approval by an admin"), "{page}");
+    assert!(!page.contains("/projects/app-prod/approve") && !page.contains("/projects/app-prod/promote"));
+
+    // The chain asks for an admin's approval: a deployer's is refused, and audited.
+    let form = format!("_csrf={dcsrf}&version=v1.3.0");
+    let (status, body, _) = post(&w, &deployer, "/projects/app-prod/approve", &form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("approved by admins"), "{body}");
+    let (status, body, _) = post(&w, &deployer, "/projects/app-prod/promote", &form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("isn't approved"), "{body}");
+
+    // Only what's live on the stage before can be approved.
+    let (status, _, _) =
+        post(&w, &admin, "/projects/app-prod/approve", &format!("_csrf={acsrf}&version=v1.2.0")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, location) =
+        post(&w, &admin, "/projects/app-prod/approve", &format!("_csrf={acsrf}&version=v1.3.0")).await;
+    assert_eq!((status, location.as_deref()), (StatusCode::SEE_OTHER, Some("/projects/app-qa")));
+    assert_eq!(
+        audited(&w.pool, "chain.approve")
+            .await
+            .iter()
+            .map(|(a, o, _)| (a.as_str(), o.as_str()))
+            .collect::<Vec<_>>(),
+        [("admin-one", "ok"), ("admin-one", "denied"), ("deployer-one", "denied")]
+    );
+
+    // The minimum time holds it back.
+    halite_deploy::chains::set_gates(&w.pool, "app", Role::Admin, 24).await.unwrap();
+    let page = get(&w, &deployer, "/projects/app-qa").await;
+    assert!(page.contains("Approved by") && page.contains("ready in 23 h"), "{page}");
+    assert!(!page.contains("/projects/app-prod/promote"), "no Promote before the time is over");
+    let (status, body, _) = post(&w, &deployer, "/projects/app-prod/promote", &form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("minimum time"), "{body}");
+
+    // Without it, the promotion checks the health afresh: unhealthy is refused.
+    halite_deploy::chains::set_gates(&w.pool, "app", Role::Admin, 0).await.unwrap();
+    let page = get(&w, &deployer, "/projects/app-qa").await;
+    assert!(page.contains("Promote v1.3.0 to app-prod"), "{page}");
+    let ((status, body, _), ()) = tokio::join!(
+        post(&w, &deployer, "/projects/app-prod/promote", &form),
+        answer_status(&mut qa, false, "v1.3.0")
+    );
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("unhealthy"), "{body}");
+
+    // Healthy (the 10 s reuse window is skipped by clearing the stored check): promoted.
+    sqlx::query("DELETE FROM project_status").execute(&w.pool).await.unwrap();
+    let ((status, _, location), ()) = tokio::join!(
+        post(&w, &deployer, "/projects/app-prod/promote", &form),
+        answer_status(&mut qa, true, "v1.3.0")
+    );
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let job: i64 = location.unwrap().strip_prefix("/jobs/").unwrap().parse().unwrap();
+    match prod.recv().await {
+        ServerMessage::Deploy { job_id, version, by, .. } => {
+            assert_eq!(
+                (i64::try_from(job_id).unwrap(), version.to_string(), by.as_str()),
+                (job, "v1.3.0".into(), "deployer-one")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let promoted = audited(&w.pool, "chain.promote").await;
+    assert_eq!(promoted[0].0, "deployer-one");
+    assert_eq!(promoted[0].1, "ok");
+    assert_eq!(promoted[0].2, format!("v1.3.0 from app-qa: job {job}"));
+    assert!(promoted[1..].iter().all(|(_, o, _)| o == "denied"), "{promoted:?}");
+}
+
+#[tokio::test]
+async fn later_stages_take_promotions_and_admins_may_bypass() {
+    let (w, _qa, mut prod) = web().await;
+    let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
+    let (admin, acsrf) = user(&w, "admin-one", Role::Admin).await;
+
+    let page = get(&w, &deployer, "/projects/app-prod").await;
+    assert!(page.contains("Versions arrive here by promotion from"), "{page}");
+    assert!(!page.contains(r#"name="version" value="v1.3.0""#), "no direct deploy for deployers");
+    let (status, body, _) =
+        post(&w, &deployer, "/projects/app-prod/deploy", &format!("_csrf={dcsrf}&version=v1.3.0")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("arrive by promotion from app-qa"), "{body}");
+
+    let page = get(&w, &admin, "/projects/app-prod").await;
+    assert!(page.contains("Skip the chain") && page.contains(r#"name="bypass""#), "{page}");
+    let (status, _, _) =
+        post(&w, &admin, "/projects/app-prod/deploy", &format!("_csrf={acsrf}&version=v1.3.0")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the bypass must be ticked");
+    let (status, _, _) =
+        post(&w, &admin, "/projects/app-prod/deploy", &format!("_csrf={acsrf}&version=v1.3.0&bypass=1"))
+            .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(matches!(prod.recv().await, ServerMessage::Deploy { .. }));
+    assert_eq!(
+        audited(&w.pool, "chain.bypass").await,
+        [("admin-one".into(), "ok".into(), "v1.3.0, not promoted from app-qa (chain app)".into())]
+    );
+
+    // The first stage deploys as before.
+    let page = get(&w, &deployer, "/projects/app-qa").await;
+    assert!(page.contains(r#"name="version" value="v1.2.0""#), "{page}");
+}
+
+#[tokio::test]
+async fn admins_set_a_chains_gates() {
+    let (w, _qa, _prod) = web().await;
+    let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
+    let page = get(&w, &admin, "/projects").await;
+    assert!(page.contains("approval by an admin, no minimum time") && page.contains("Save gates"), "{page}");
+
+    let (status, _, _) =
+        post(&w, &admin, "/chains/app/gates", &format!("_csrf={csrf}&approver=deployer&min_hours=24")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let page = get(&w, &admin, "/projects").await;
+    assert!(page.contains("approval by a deployer or admin, 24 h on each stage first"), "{page}");
+    assert_eq!(audited(&w.pool, "chain.gates").await[0].2, "approver deployer, minimum 24 h");
+
+    for bad in ["approver=viewer&min_hours=0", "approver=admin&min_hours=721", "approver=admin&min_hours=x"] {
+        let (status, body, _) = post(&w, &admin, "/chains/app/gates", &format!("_csrf={csrf}&{bad}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: shown again with the error");
+        assert!(body.contains("role=\"alert\""), "{bad}: {body}");
+    }
+    let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
+    let (status, _, _) =
+        post(&w, &deployer, "/chains/app/gates", &format!("_csrf={dcsrf}&approver=deployer&min_hours=0"))
+            .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

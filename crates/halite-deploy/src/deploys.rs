@@ -53,6 +53,10 @@ pub struct DeployCtx {
     pub active: Option<i64>,
     /// The live version's major part, when the live version is a release.
     pub live_major: Option<u16>,
+    /// For a later stage of a chain: the stage versions are promoted from (E7-S4b).
+    pub promoted_from: Option<String>,
+    /// The session is an admin's (who may bypass a chain's gates, recorded).
+    pub admin: bool,
 }
 
 impl DeployCtx {
@@ -64,7 +68,9 @@ impl DeployCtx {
         let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.agent_id));
         let active = jobs::active(&state.db, p.agent_id, &p.agent_project).await.ok().flatten().map(|j| j.id);
         let live_major = p.live.as_deref().and_then(|l| l.parse::<Version>().ok()).map(Version::major);
-        Some(Self { csrf: session.csrf.clone(), online, active, live_major })
+        let promoted_from = crate::gates::step_to(&state.db, p).await.ok().flatten().map(|s| s.from.name);
+        let admin = session.user.role() >= Role::Admin;
+        Some(Self { csrf: session.csrf.clone(), online, active, live_major, promoted_from, admin })
     }
 
     /// Whether new jobs can start now.
@@ -89,7 +95,7 @@ impl DeployCtx {
 /// The deploy control for one version row.
 #[must_use]
 pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx) -> Markup {
-    if live || !ctx.ready() {
+    if live || !ctx.ready() || (ctx.promoted_from.is_some() && !ctx.admin) {
         return html! {};
     }
     let major = ctx.live_major.is_some_and(|m| version.major() != m);
@@ -101,6 +107,12 @@ pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx)
                 label.check {
                     input type="checkbox" name="major" value="1" required;
                     " Another major version than the live one: its review is done"
+                }
+            }
+            @if let Some(from) = &ctx.promoted_from {
+                label.check {
+                    input type="checkbox" name="bypass" value="1" required;
+                    " Skip the chain's gates (not promoted from " (from) "; recorded in the audit log)"
                 }
             }
             button type="submit" { "Deploy" }
@@ -116,9 +128,17 @@ struct DeployForm {
     version: String,
     #[serde(default)]
     major: Option<String>,
+    #[serde(default)]
+    bypass: Option<String>,
 }
 
-fn refuse(session: &Session, status: StatusCode, project: Option<&str>, message: &str) -> Response {
+/// A page saying a job wasn't started, and why.
+pub(crate) fn refuse(
+    session: &Session,
+    status: StatusCode,
+    project: Option<&str>,
+    message: &str,
+) -> Response {
     let body = html! {
         h1 { "Not started" }
         p.error role="alert" { (message) }
@@ -183,6 +203,7 @@ async fn start(state: &AppState, session: &Session, p: &ProjectRow, action: &Act
 async fn deploy(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Client(origin): Client,
     Path(name): Path<String>,
     Form(form): Form<DeployForm>,
 ) -> Response {
@@ -240,6 +261,40 @@ async fn deploy(
                 "{version} is another major version than the live one: tick the box to confirm its review is done."
             ),
         );
+    }
+    if let Some(step) = crate::gates::step_to(&state.db, &p).await.ok().flatten() {
+        if session.user.role() < Role::Admin {
+            return refuse(
+                &session,
+                StatusCode::CONFLICT,
+                Some(&p.name),
+                &format!(
+                    "{} is a later stage of chain {}: versions arrive by promotion from {}.",
+                    p.name, step.chain.name, step.from.name
+                ),
+            );
+        }
+        if form.bypass.as_deref() != Some("1") {
+            return refuse(
+                &session,
+                StatusCode::BAD_REQUEST,
+                Some(&p.name),
+                "Tick the box to skip the chain's gates; it's recorded in the audit log.",
+            );
+        }
+        let detail = format!("{version}, not promoted from {} (chain {})", step.from.name, step.chain.name);
+        audit::record(
+            &state.db,
+            AuditEvent {
+                actor: &session.user.login,
+                action: "chain.bypass",
+                target: Some(&p.name),
+                outcome: Outcome::Ok,
+                address: origin.address.as_deref(),
+                detail: Some(&detail),
+            },
+        )
+        .await;
     }
     start(&state, &session, &p, &Action::Deploy { version, major }).await
 }

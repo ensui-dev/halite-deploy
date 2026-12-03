@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::accounts::{Role, Session};
 use crate::audit::{self, Event, Outcome};
 use crate::ca::unix_now;
-use crate::chains::{self, Chain, MAX_STAGES};
+use crate::chains::{self, Chain, MAX_MIN_HOURS, MAX_STAGES};
 use crate::projects::{self, ProjectRow};
 use crate::servers::require;
 use crate::signin::{self, Client};
@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{name}/remove", post(remove))
         .route("/chains", post(add_chain))
         .route("/chains/{name}/remove", post(remove_chain))
+        .route("/chains/{name}/gates", post(set_gates))
         .merge(detail_routes())
 }
 
@@ -85,12 +86,12 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> 
     ui::card(
         "Deployment chains",
         &html! {
-            p.muted { "A chain lists projects in order, such as QA then production, so a version is tried on one before the next. New versions the registry webhook reports deploy automatically to the first stage, except new major versions." }
+            p.muted { "A chain lists projects in order, such as QA then production, so a version is tried on one before the next. New versions the registry webhook reports deploy automatically to the first stage, except new major versions. A version moves on to the next stage by promotion, through the chain's gates: live and healthy on the stage before, the minimum time over, and approved." }
             @if all.is_empty() {
                 (ui::empty("No chains yet."))
             } @else {
                 (ui::table(
-                    if admin_csrf.is_some() { &["Chain", "Stages", ""][..] } else { &["Chain", "Stages"][..] },
+                    if admin_csrf.is_some() { &["Chain", "Stages", "Gates", ""][..] } else { &["Chain", "Stages", "Gates"][..] },
                     &all.iter().map(|c| {
                         let mut row = vec![
                             html! { strong { (c.name) } },
@@ -98,6 +99,22 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> 
                                 @for (i, stage) in c.stages.iter().enumerate() {
                                     @if i > 0 { " → " }
                                     a href=(format!("/projects/{stage}")) { (stage) }
+                                }
+                            },
+                            html! {
+                                (chains::describe_gates(c))
+                                @if let Some(csrf) = admin_csrf {
+                                    form.inline method="post" action=(format!("/chains/{}/gates", c.name)) {
+                                        input type="hidden" name="_csrf" value=(csrf);
+                                        label for=(format!("approver-{}", c.name)) { "Approved by" }
+                                        select id=(format!("approver-{}", c.name)) name="approver" {
+                                            option value="admin" selected[c.approver == Role::Admin] { "admins" }
+                                            option value="deployer" selected[c.approver == Role::Deployer] { "deployers and admins" }
+                                        }
+                                        label for=(format!("hours-{}", c.name)) { "Hours on each stage first" }
+                                        input id=(format!("hours-{}", c.name)) name="min_hours" type="number" min="0" max=(MAX_MIN_HOURS) value=(c.min_hours) required;
+                                        button type="submit" { "Save gates" }
+                                    }
                                 }
                             },
                         ];
@@ -399,6 +416,61 @@ async fn remove_chain(
     Redirect::to("/projects").into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct GatesForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    approver: String,
+    #[serde(default)]
+    min_hours: String,
+}
+
+async fn set_gates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<GatesForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    let (Ok(approver), Ok(hours)) = (form.approver.parse::<Role>(), form.min_hours.trim().parse::<u16>())
+    else {
+        return render(
+            &state,
+            &session,
+            Some(&format!("The minimum time is a whole number of hours, 0 to {MAX_MIN_HOURS}.")),
+        )
+        .await;
+    };
+    match chains::set_gates(&state.db, &name, approver, hours).await {
+        Ok(true) => {
+            let detail = format!("approver {}, minimum {hours} h", approver.as_str());
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "chain.gates",
+                    target: Some(&name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: Some(&detail),
+                },
+            )
+            .await;
+            Redirect::to("/projects").into_response()
+        }
+        Ok(false) => render(&state, &session, Some(&format!("There's no chain named {name}."))).await,
+        Err(e) => render(&state, &session, Some(&e.to_string())).await,
+    }
+}
+
 // ---------- project detail: versions, refresh, webhook ----------
 
 /// The routes of the detail page (merged into [`routes`]).
@@ -493,6 +565,8 @@ async fn detail(
     .await
     .unwrap_or_default();
     let last_status = crate::status::last(&state.db, p.id).await.ok().flatten();
+    let promoted_from = crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name);
+    let promotion = promotion_card(&state, &session, &p).await;
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.name) }
@@ -507,6 +581,9 @@ async fn detail(
                     "."
                 }
             }
+            @if let Some(from) = &promoted_from {
+                p { "Versions arrive here by promotion from " a href=(format!("/projects/{from}")) { (from) } ", on its page." }
+            }
             @if let Some(c) = ctx.as_ref().filter(|c| c.ready() && p.live.is_some()) {
                 form method="post" action=(format!("/projects/{}/rollback", p.name))
                     hx-confirm=(format!("Roll {} back to the version before {}?", p.name, p.live.as_deref().unwrap_or("the live one"))) {
@@ -517,6 +594,7 @@ async fn detail(
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
         }))
+        @if let Some(card) = &promotion { (card) }
         (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
         (ui::card("Versions", &html! {
             (ui::hole(&hole_id, &ui::skeleton(4), hx.boosted))
@@ -562,6 +640,14 @@ async fn detail(
             )],
         )
     }
+}
+
+/// The "Promotion to <next stage>" card, for a stage that has a next one.
+async fn promotion_card(state: &AppState, session: &Session, p: &ProjectRow) -> Option<Markup> {
+    let step = crate::gates::step_from(&state.db, p).await.ok().flatten()?;
+    let report = crate::gates::report(&state.db, &step).await.ok()?;
+    let target = crate::deploys::DeployCtx::for_session(state, session, &step.to).await;
+    Some(crate::promotion::card(&step, &report, session, target.as_ref()))
 }
 
 /// The health card: the last status the script reported, and a button to check now.

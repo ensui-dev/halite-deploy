@@ -1,10 +1,13 @@
 //! Deployment chains (epic E7, decision D64): projects in order, e.g. `vclubroom-qa` then
 //! `vclubroom-prod`, usually on separate servers. A new version starts on the first
 //! stage and moves on through the chain's gates (later stories). A project is in at
-//! most one chain; a project in a chain can't be removed until the chain is.
+//! most one chain; a project in a chain can't be removed until the chain is. Each chain
+//! has gates (E7-S4b, D68): who may approve a promotion, and how long a version must have
+//! been live on a stage before it may move on (see the gates module).
 
 use sqlx::PgPool;
 
+use crate::accounts::Role;
 use crate::ca::unix_now;
 
 /// Why a candidate version can't be deployed to a project.
@@ -14,6 +17,8 @@ pub const CANDIDATES_ONLY_ON_QA: &str = "Candidate versions deploy only to a cha
 pub const MIN_STAGES: usize = 2;
 /// Most stages in a chain.
 pub const MAX_STAGES: usize = 5;
+/// Longest minimum time a chain can ask for (30 days).
+pub const MAX_MIN_HOURS: u16 = 720;
 
 /// One chain, with its projects' names in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +29,10 @@ pub struct Chain {
     pub name: String,
     /// The projects, first stage first.
     pub stages: Vec<String>,
+    /// The least role that may approve a promotion: admin, or deployer (never viewer).
+    pub approver: Role,
+    /// Hours a version must have been live on a stage before it may be promoted.
+    pub min_hours: u16,
 }
 
 impl Chain {
@@ -118,22 +127,64 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM chains WHERE name = $1").bind(name).execute(pool).await?.rows_affected() == 1)
 }
 
+/// Sets a chain's gates: the least role that approves promotions (admin or deployer) and
+/// the minimum hours on a stage (0 to [`MAX_MIN_HOURS`]). `Ok(false)` for an unknown chain.
+///
+/// # Errors
+/// [`ChainError::Invalid`] for a viewer approver or too many hours; database errors.
+pub async fn set_gates(
+    pool: &PgPool,
+    name: &str,
+    approver: Role,
+    min_hours: u16,
+) -> Result<bool, ChainError> {
+    if approver == Role::Viewer {
+        return Err(ChainError::Invalid("viewers never approve: choose admin or deployer".into()));
+    }
+    if min_hours > MAX_MIN_HOURS {
+        return Err(ChainError::Invalid(format!("the minimum time is 0 to {MAX_MIN_HOURS} hours")));
+    }
+    let done = sqlx::query("UPDATE chains SET approver_role = $2, min_hours = $3 WHERE name = $1")
+        .bind(name)
+        .bind(approver.as_str())
+        .bind(i32::from(min_hours))
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// How a chain's gates read, e.g. "approval by an admin, 24 h on each stage first".
+#[must_use]
+pub fn describe_gates(c: &Chain) -> String {
+    let who = if c.approver == Role::Admin { "an admin" } else { "a deployer or admin" };
+    match c.min_hours {
+        0 => format!("approval by {who}, no minimum time"),
+        h => format!("approval by {who}, {h} h on each stage first"),
+    }
+}
+
 /// Every chain, by name, with its stages in order.
 ///
 /// # Errors
 /// The database error.
 pub async fn list(pool: &PgPool) -> Result<Vec<Chain>, sqlx::Error> {
-    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT c.id, c.name, p.name FROM chains c \
+    let rows: Vec<(i64, String, String, i32, Option<String>)> = sqlx::query_as(
+        "SELECT c.id, c.name, c.approver_role, c.min_hours, p.name FROM chains c \
          LEFT JOIN chain_stages s ON s.chain_id = c.id LEFT JOIN projects p ON p.id = s.project_id \
          ORDER BY c.name, s.position",
     )
     .fetch_all(pool)
     .await?;
     let mut out: Vec<Chain> = Vec::new();
-    for (id, name, stage) in rows {
+    for (id, name, approver, min_hours, stage) in rows {
         if out.last().is_none_or(|c| c.id != id) {
-            out.push(Chain { id, name, stages: Vec::new() });
+            out.push(Chain {
+                id,
+                name,
+                stages: Vec::new(),
+                approver: approver.parse().unwrap_or(Role::Admin),
+                min_hours: u16::try_from(min_hours).unwrap_or(MAX_MIN_HOURS),
+            });
         }
         if let (Some(stage), Some(chain)) = (stage, out.last_mut()) {
             chain.stages.push(stage);
@@ -177,10 +228,15 @@ mod tests {
             id: 1,
             name: "vclubroom".into(),
             stages: vec!["qa".into(), "staging".into(), "prod".into()],
+            approver: Role::Admin,
+            min_hours: 0,
         };
         assert_eq!(c.place("qa"), Some((0, None, Some("staging"))));
         assert_eq!(c.place("staging"), Some((1, Some("qa"), Some("prod"))));
         assert_eq!(c.place("prod"), Some((2, Some("staging"), None)));
         assert_eq!(c.place("other"), None);
+        assert_eq!(describe_gates(&c), "approval by an admin, no minimum time");
+        let c = Chain { approver: Role::Deployer, min_hours: 24, ..c };
+        assert_eq!(describe_gates(&c), "approval by a deployer or admin, 24 h on each stage first");
     }
 }
