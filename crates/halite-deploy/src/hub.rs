@@ -479,8 +479,7 @@ impl Hub {
                 "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
             );
         };
-        // `refresh_data` is used from E7-S5b, with the data-refresh orchestration.
-        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data: _ } = first
+        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data } = first
         else {
             return End::Refused("expected hello".into());
         };
@@ -494,6 +493,9 @@ impl Hub {
             agents::connected(&self.pool, agent.id, &address.to_string(), &version, &projects).await
         {
             warn!("cannot record agent {}: {e}", agent.name);
+        }
+        if let Err(e) = agents::set_refresh_data(&self.pool, agent.id, &projects, &refresh_data).await {
+            tracing::warn!("cannot record agent {}'s data-refresh projects: {e}", agent.name);
         }
         if let Err(e) = agents::set_candidates(&self.pool, agent.id, &projects, &candidates).await {
             warn!("cannot record agent {}'s candidate projects: {e}", agent.name);
@@ -633,9 +635,9 @@ impl Hub {
                 self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
-            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export: _ } => {
+            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export } => {
                 info!("agent {}: job {job_id} ended: {outcome:?}", agent.name);
-                let result = jobs::JobResult { outcome, live, previous, duration_ms, message };
+                let result = jobs::JobResult { outcome, live, previous, duration_ms, message, export };
                 let actor = format!("agent:{}", agent.name);
                 let target = format!("job {job_id}");
                 let audit_outcome = match outcome {

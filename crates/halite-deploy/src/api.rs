@@ -968,6 +968,8 @@ async fn start_job(
     let what = match action {
         jobs::Action::Deploy { version, .. } => format!("deploy {version} of {}", p.name),
         jobs::Action::Rollback => format!("rollback of {}", p.name),
+        jobs::Action::Export { .. } => format!("data export of {}", p.name),
+        jobs::Action::Import { .. } => format!("data import into {}", p.name),
     };
     match jobs::start(&state.db, hub, p.agent_id, &project, action, &by).await {
         Ok(id) => {

@@ -7,7 +7,8 @@
 //! first, it becomes `lost` until the agent reconnects and reports the result.
 
 use halite_deploy_proto::{
-    JobId, LogLine, Login, Outcome, ProjectName, ServerMessage, Stream, Version, VersionLabel,
+    DataExport, DataRef, JobId, LogLine, Login, Outcome, ProjectName, ServerMessage, Stream, Version,
+    VersionLabel,
 };
 use sqlx::PgPool;
 
@@ -30,6 +31,16 @@ pub enum Action {
     },
     /// Put the previous version back.
     Rollback,
+    /// Export the project's data for another stage (E7-S5).
+    Export {
+        /// The chain allows a copy that isn't scrubbed of personal data.
+        unscrubbed: bool,
+    },
+    /// Import an export into the project (E7-S5).
+    Import {
+        /// What the export reported.
+        reference: DataRef,
+    },
 }
 
 /// One job.
@@ -146,6 +157,10 @@ pub async fn start(
             format!("deploy {version}{}", if *major { " (major confirmed)" } else { "" })
         }
         Action::Rollback => "rollback".to_owned(),
+        Action::Export { unscrubbed } => {
+            format!("data export{}", if *unscrubbed { " (unscrubbed allowed)" } else { "" })
+        }
+        Action::Import { .. } => "data import".to_owned(),
     };
     let result = start_inner(pool, hub, agent_id, project, action, by).await;
     let (outcome, target, detail) = match &result {
@@ -187,6 +202,8 @@ async fn start_inner(
     let (kind, version, major) = match action {
         Action::Deploy { version, major } => ("deploy", Some(version.to_string()), *major),
         Action::Rollback => ("rollback", None, false),
+        Action::Export { .. } => ("export", None, false),
+        Action::Import { .. } => ("import", None, false),
     };
     let inserted: Result<(i64,), _> = sqlx::query_as(
         "INSERT INTO jobs (agent_id, project, action, version, major, requested_by, state, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7) RETURNING id",
@@ -217,6 +234,18 @@ async fn start_inner(
             major: *major,
         },
         Action::Rollback => ServerMessage::Rollback { job_id, project: project.clone(), by: by.clone() },
+        Action::Export { unscrubbed } => ServerMessage::ExportData {
+            job_id,
+            project: project.clone(),
+            by: by.clone(),
+            unscrubbed: *unscrubbed,
+        },
+        Action::Import { reference } => ServerMessage::ImportData {
+            job_id,
+            project: project.clone(),
+            reference: reference.clone(),
+            by: by.clone(),
+        },
     };
     if !hub.send(agent_id, message).await {
         sqlx::query("UPDATE jobs SET state = 'rejected', message = $1, finished_at = $2 WHERE id = $3")
@@ -294,6 +323,8 @@ pub struct JobResult {
     pub duration_ms: u64,
     /// The final line or explanation.
     pub message: Option<LogLine>,
+    /// For a successful data export: where the copy is, and whether it's scrubbed.
+    pub export: Option<DataExport>,
 }
 
 /// Records a job's result from `agent_id`. Only an unfinished job of that agent is
@@ -309,7 +340,8 @@ pub async fn finish(
 ) -> Result<(), sqlx::Error> {
     let id = i64::try_from(job_id).unwrap_or(-1);
     sqlx::query(
-        "UPDATE jobs SET state = $1, message = $2, live = $3, previous = $4, duration_ms = $5, finished_at = $6 \
+        "UPDATE jobs SET state = $1, message = $2, live = $3, previous = $4, duration_ms = $5, finished_at = $6, \
+         export_reference = $9, export_scrubbed = $10 \
          WHERE id = $7 AND agent_id = $8 AND state IN ('sent', 'running', 'lost')",
     )
     .bind(outcome_state(result.outcome))
@@ -320,9 +352,26 @@ pub async fn finish(
     .bind(now())
     .bind(id)
     .bind(agent_id)
+    .bind(result.export.as_ref().map_or("", |e| e.reference.as_str()))
+    .bind(result.export.as_ref().is_some_and(|e| e.scrubbed))
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// What a finished data export reported: where the copy is and whether it's scrubbed;
+/// `None` for other jobs, or an export that didn't succeed.
+///
+/// # Errors
+/// The database error.
+pub async fn export_of(pool: &PgPool, job_id: i64) -> Result<Option<DataExport>, sqlx::Error> {
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT export_reference, export_scrubbed FROM jobs WHERE id = $1 AND action = 'export' AND state = 'succeeded'",
+    )
+    .bind(job_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(r, scrubbed)| r.parse().ok().map(|reference| DataExport { reference, scrubbed })))
 }
 
 /// Marks the agent's unfinished jobs `lost` (its connection ended).

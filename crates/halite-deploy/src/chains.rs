@@ -36,6 +36,10 @@ pub struct Chain {
     /// Versions move on by themselves once the gates other than approval pass (never a
     /// major version).
     pub auto_promote: bool,
+    /// Earlier stages may be refreshed with a copy of the last stage's data (E7-S5).
+    pub copy_data: bool,
+    /// Those copies may be unscrubbed (QA is then protected like production).
+    pub unscrubbed_data: bool,
 }
 
 impl Chain {
@@ -170,6 +174,22 @@ pub async fn set_auto_promote(pool: &PgPool, name: &str, on: bool) -> Result<boo
     Ok(done.rows_affected() == 1)
 }
 
+/// A chain's data-copy settings (E7-S5): copying at all, and unscrubbed copies. Turning
+/// copying off also turns unscrubbed copies off. `Ok(false)` for an unknown chain. The
+/// caller checks the second factor before turning either on.
+///
+/// # Errors
+/// The database error.
+pub async fn set_data(pool: &PgPool, name: &str, copy: bool, unscrubbed: bool) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query("UPDATE chains SET copy_data = $2, unscrubbed_data = $3 WHERE name = $1")
+        .bind(name)
+        .bind(copy)
+        .bind(copy && unscrubbed)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// How a chain's gates read, e.g. "approval by an admin, 24 h on each stage first".
 #[must_use]
 pub fn describe_gates(c: &Chain) -> String {
@@ -190,26 +210,40 @@ pub fn describe_gates(c: &Chain) -> String {
 /// # Errors
 /// The database error.
 pub async fn list(pool: &PgPool) -> Result<Vec<Chain>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, i32, bool, Option<String>)> = sqlx::query_as(
-        "SELECT c.id, c.name, c.approver_role, c.min_hours, c.auto_promote, p.name FROM chains c \
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: i64,
+        name: String,
+        approver_role: String,
+        min_hours: i32,
+        auto_promote: bool,
+        copy_data: bool,
+        unscrubbed_data: bool,
+        stage: Option<String>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT c.id, c.name, c.approver_role, c.min_hours, c.auto_promote, c.copy_data, c.unscrubbed_data, \
+         p.name AS stage FROM chains c \
          LEFT JOIN chain_stages s ON s.chain_id = c.id LEFT JOIN projects p ON p.id = s.project_id \
          ORDER BY c.name, s.position",
     )
     .fetch_all(pool)
     .await?;
     let mut out: Vec<Chain> = Vec::new();
-    for (id, name, approver, min_hours, auto_promote, stage) in rows {
-        if out.last().is_none_or(|c| c.id != id) {
+    for r in rows {
+        if out.last().is_none_or(|c| c.id != r.id) {
             out.push(Chain {
-                id,
-                name,
+                id: r.id,
+                name: r.name,
                 stages: Vec::new(),
-                approver: approver.parse().unwrap_or(Role::Admin),
-                min_hours: u16::try_from(min_hours).unwrap_or(MAX_MIN_HOURS),
-                auto_promote,
+                approver: r.approver_role.parse().unwrap_or(Role::Admin),
+                min_hours: u16::try_from(r.min_hours).unwrap_or(MAX_MIN_HOURS),
+                auto_promote: r.auto_promote,
+                copy_data: r.copy_data,
+                unscrubbed_data: r.unscrubbed_data,
             });
         }
-        if let (Some(stage), Some(chain)) = (stage, out.last_mut()) {
+        if let (Some(stage), Some(chain)) = (r.stage, out.last_mut()) {
             chain.stages.push(stage);
         }
     }
@@ -254,6 +288,8 @@ mod tests {
             approver: Role::Admin,
             min_hours: 0,
             auto_promote: false,
+            copy_data: false,
+            unscrubbed_data: false,
         };
         assert_eq!(c.place("qa"), Some((0, None, Some("staging"))));
         assert_eq!(c.place("staging"), Some((1, Some("qa"), Some("prod"))));

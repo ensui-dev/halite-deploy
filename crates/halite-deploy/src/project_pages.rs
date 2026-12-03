@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/chains/{name}/remove", post(remove_chain))
         .route("/chains/{name}/gates", post(set_gates))
         .route("/chains/{name}/auto-promote", post(set_auto_promote))
+        .route("/chains/{name}/data", post(set_data))
         .merge(detail_routes())
 }
 
@@ -83,7 +84,7 @@ fn table(state: &AppState, rows: &[ProjectRow], admin_csrf: Option<&str>) -> Mar
 
 /// How an admin can show a recent second factor, for turning auto-promote on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Confirm {
+pub(crate) enum Confirm {
     /// The session passed a check within the last few minutes.
     Done,
     /// A local account: a fresh authenticator code in the form.
@@ -116,6 +117,67 @@ fn auto_promote_form(c: &Chain, csrf: &str, confirm: Confirm) -> Markup {
     }
 }
 
+impl Confirm {
+    /// How this session can show a recent second factor.
+    pub(crate) async fn of(state: &AppState, session: &Session) -> Self {
+        if session.recently_confirmed() {
+            Self::Done
+        } else if crate::accounts::uses_halite_id(&state.db, session.user.id).await.unwrap_or(false) {
+            Self::HaliteId
+        } else {
+            Self::Code
+        }
+    }
+
+    /// The code field, the link to Halite ID, or nothing, for a form that turns something
+    /// on; `back` is where Halite ID returns to. `None` means the form can't be shown yet
+    /// (confirm through Halite ID first).
+    pub(crate) fn field(self, back: &str) -> Result<Markup, Markup> {
+        match self {
+            Self::Done => Ok(html! {}),
+            Self::Code => Ok(html! {
+                label { "Authenticator code" input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required; }
+            }),
+            Self::HaliteId => Err(html! {
+                a href=(format!("/auth/again?next={back}")) { "Confirm it's you with Halite ID" } " first."
+            }),
+        }
+    }
+}
+
+/// The data-copy switches for a chain (E7-S5): copying data, then unscrubbed copies.
+fn data_forms(c: &Chain, csrf: &str, confirm: Confirm) -> Markup {
+    let form = |copy: bool, unscrubbed: bool, label: &str, turning_on: bool| {
+        let body = html! {
+            input type="hidden" name="_csrf" value=(csrf);
+            input type="hidden" name="copy" value=(u8::from(copy));
+            input type="hidden" name="unscrubbed" value=(u8::from(unscrubbed));
+        };
+        if turning_on {
+            match confirm.field("/projects") {
+                Ok(field) => html! {
+                    form.inline method="post" action=(format!("/chains/{}/data", c.name)) { (body) (field) button.link type="submit" { (label) } }
+                },
+                Err(link) => html! { p.muted { (label) ": " (link) } },
+            }
+        } else {
+            html! { form.inline method="post" action=(format!("/chains/{}/data", c.name)) { (body) button.link type="submit" { (label) } } }
+        }
+    };
+    html! {
+        @if !c.copy_data {
+            (form(true, false, "Allow copying production's data to earlier stages", true))
+        } @else {
+            (form(false, false, "Stop copying data", false))
+            @if c.unscrubbed_data {
+                (form(true, false, "Scrub copies again", false))
+            } @else {
+                (form(true, true, "Allow unscrubbed copies (earlier stages are then protected like production)", true))
+            }
+        }
+    }
+}
+
 fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>, confirm: Confirm) -> Markup {
     let free: Vec<&ProjectRow> =
         rows.iter().filter(|p| !all.iter().any(|c| c.stages.contains(&p.name))).collect();
@@ -139,9 +201,12 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>, con
                             },
                             html! {
                                 @if c.auto_promote { (ui::badge(Tone::Warn, "auto-promote")) " " }
+                                @if c.unscrubbed_data { (ui::badge(Tone::Bad, "unscrubbed data copies")) " " }
+                                @else if c.copy_data { (ui::badge(Tone::Neutral, "copies data")) " " }
                                 (chains::describe_gates(c))
                                 @if let Some(csrf) = admin_csrf {
                                     (auto_promote_form(c, csrf, confirm))
+                                    (data_forms(c, csrf, confirm))
                                     form.inline method="post" action=(format!("/chains/{}/gates", c.name)) {
                                         input type="hidden" name="_csrf" value=(csrf);
                                         label for=(format!("approver-{}", c.name)) { "Approved by" }
@@ -195,13 +260,7 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>, con
 }
 
 async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Response {
-    let confirm = if session.recently_confirmed() {
-        Confirm::Done
-    } else if crate::accounts::uses_halite_id(&state.db, session.user.id).await.unwrap_or(false) {
-        Confirm::HaliteId
-    } else {
-        Confirm::Code
-    };
+    let confirm = Confirm::of(state, session).await;
     let admin = session.user.role() >= Role::Admin;
     let rows = match projects::list(&state.db).await {
         Ok(r) => r,
@@ -599,6 +658,96 @@ async fn set_auto_promote(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct DataForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    copy: String,
+    #[serde(default)]
+    unscrubbed: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// Changes a chain's data-copy settings (admins). Turning copying or unscrubbed copies on
+/// needs a recent second factor or a fresh code; turning them off doesn't.
+async fn set_data(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<DataForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    let Some(chain) =
+        chains::list(&state.db).await.ok().and_then(|all| all.into_iter().find(|c| c.name == name))
+    else {
+        return render(&state, &session, Some(&format!("There's no chain named {name}."))).await;
+    };
+    let (copy, unscrubbed) = (form.copy == "1", form.copy == "1" && form.unscrubbed == "1");
+    let detail = format!(
+        "copy {}, unscrubbed {}",
+        if copy { "on" } else { "off" },
+        if unscrubbed { "on" } else { "off" }
+    );
+    let more = (copy && !chain.copy_data) || (unscrubbed && !chain.unscrubbed_data);
+    let event = |outcome, detail: &str| {
+        let (state, actor, name, address) =
+            (state.clone(), session.user.login.clone(), name.clone(), origin.address.clone());
+        let detail = detail.to_owned();
+        async move {
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &actor,
+                    action: "chain.copy_data",
+                    target: Some(&name),
+                    outcome,
+                    address: address.as_deref(),
+                    detail: Some(&detail),
+                },
+            )
+            .await;
+        }
+    };
+    if more && !session.recently_confirmed() {
+        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
+        let ok = !form.code.is_empty()
+            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, form.code.trim())
+                .await
+                .is_ok();
+        if !ok {
+            event(Outcome::Denied, &format!("{detail}: no recent second factor")).await;
+            return html_response(
+                StatusCode::FORBIDDEN,
+                ui::app_page(
+                    "Not changed",
+                    &session,
+                    Nav::Projects,
+                    &html! { h1 { "Not changed" } p.error role="alert" { "Allowing data copies needs your second factor again: enter a fresh authenticator code, or confirm with Halite ID." } p { a href="/projects" { "Back to projects" } } },
+                ),
+            );
+        }
+    }
+    match chains::set_data(&state.db, &name, copy, unscrubbed).await {
+        Ok(_) => {
+            event(Outcome::Ok, &detail).await;
+            Redirect::to("/projects").into_response()
+        }
+        Err(e) => {
+            tracing::error!("cannot change data copies: {e}");
+            render(&state, &session, Some("Try again.")).await
+        }
+    }
+}
+
 // ---------- project detail: versions, refresh, webhook ----------
 
 /// The routes of the detail page (merged into [`routes`]).
@@ -696,6 +845,7 @@ async fn detail(
     let last_status = crate::status::last(&state.db, p.id).await.ok().flatten();
     let promoted_from = crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name);
     let promotion = promotion_card(&state, &session, &p).await;
+    let data_refresh = crate::refresh_pages::card(&state, &session, &p).await;
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.name) }
@@ -724,6 +874,7 @@ async fn detail(
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
         }))
         @if let Some(card) = &promotion { (card) }
+        @if let Some(card) = &data_refresh { (card) }
         (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
         (ui::card("Versions", &html! {
             (ui::hole(&hole_id, &ui::skeleton(4), hx.boosted))
@@ -738,23 +889,7 @@ async fn detail(
             @if recent.is_empty() { (ui::empty("No jobs yet.")) } @else { (crate::history::job_rows(&recent, false)) }
             p { a href=(format!("/history?project={}", p.name)) { "Full history" } }
         }))
-        @if admin {
-            (ui::card("Registry webhook", &html! {
-                p { "Point a registry or forge webhook at this address so new versions appear at once." }
-                @if chain.as_ref().is_some_and(|c| c.stages.first() == Some(&p.name)) {
-                    p { strong { "This project is the first stage of chain " (chain.as_ref().map_or("", |c| c.name.as_str())) ": " } "a new version the webhook reports is deployed here automatically, unless it's another major version." }
-                } @else {
-                    p { "It only refreshes the list; it never deploys." }
-                }
-                pre.command { code { (state.public_url) "/hooks/registry/" (p.name) } }
-                p.muted { "Signed with a secret: GitHub's X-Hub-Signature-256 or Forgejo's X-Forgejo-Signature (HMAC-SHA256)." }
-                form method="post" action=(format!("/projects/{}/webhook", p.name))
-                    hx-confirm="Create a new webhook secret? The old one stops working." {
-                    input type="hidden" name="_csrf" value=(session.csrf);
-                    button.link type="submit" { "Create a new secret" }
-                }
-            }))
-        }
+        @if admin { (webhook_card(&state, &p, chain.as_ref(), &session.csrf)) }
     };
     let page = ui::app_page(&p.name, &session, Nav::Projects, &body);
     if hx.boosted {
@@ -769,6 +904,28 @@ async fn detail(
             )],
         )
     }
+}
+
+/// The registry webhook card (admins).
+fn webhook_card(state: &AppState, p: &ProjectRow, chain: Option<&Chain>, csrf: &str) -> Markup {
+    ui::card(
+        "Registry webhook",
+        &html! {
+                    p { "Point a registry or forge webhook at this address so new versions appear at once." }
+                    @if chain.is_some_and(|c| c.stages.first() == Some(&p.name)) {
+                        p { strong { "This project is the first stage of chain " (chain.map_or("", |c| c.name.as_str())) ": " } "a new version the webhook reports is deployed here automatically, unless it's another major version." }
+                    } @else {
+                        p { "It only refreshes the list; it never deploys." }
+                    }
+                    pre.command { code { (state.public_url) "/hooks/registry/" (p.name) } }
+                    p.muted { "Signed with a secret: GitHub's X-Hub-Signature-256 or Forgejo's X-Forgejo-Signature (HMAC-SHA256)." }
+                    form method="post" action=(format!("/projects/{}/webhook", p.name))
+                        hx-confirm="Create a new webhook secret? The old one stops working." {
+                        input type="hidden" name="_csrf" value=(csrf);
+                        button.link type="submit" { "Create a new secret" }
+                    }
+        },
+    )
 }
 
 /// The "Promotion to <next stage>" card, for a stage that has a next one.

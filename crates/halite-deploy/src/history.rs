@@ -91,7 +91,12 @@ pub fn job_rows(rows: &[HistoryRow], with_project: bool) -> Markup {
         .map(|r| {
             let j = &r.job;
             let what = html! {
-                @if let ("deploy", Some(v)) = (j.action.as_str(), &j.version) { "deploy " code { (v) } } @else { "rollback" }
+                @match (j.action.as_str(), &j.version) {
+                    ("deploy", Some(v)) => { "deploy " code { (v) } }
+                    ("export", _) => "data export",
+                    ("import", _) => "data import",
+                    _ => "rollback",
+                }
             };
             let mut row = vec![html! { a href=(format!("/jobs/{}", j.id)) preload { (j.id) } }, what];
             if with_project {
