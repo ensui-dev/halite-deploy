@@ -136,6 +136,12 @@ impl Agent {
         self.config.projects.iter().map(|p| p.name.clone()).collect()
     }
 
+    /// The projects whose script takes data refreshes (`refresh_data = true`).
+    #[must_use]
+    pub fn refresh_data(&self) -> Vec<ProjectName> {
+        self.config.projects.iter().filter(|p| p.refresh_data).map(|p| p.name.clone()).collect()
+    }
+
     /// The projects that accept candidate versions (`release_candidates = true`).
     #[must_use]
     pub fn candidates(&self) -> Vec<ProjectName> {
@@ -242,6 +248,7 @@ impl Agent {
             protocol: PROTOCOL_VERSION,
             projects: self.projects(),
             candidates: self.candidates(),
+            refresh_data: self.refresh_data(),
         };
         if let Err(e) = send(&mut wr, &hello).await {
             return End::Lost(format!("cannot send hello: {e}"));
@@ -417,6 +424,12 @@ impl Agent {
             ServerMessage::Rollback { job_id, project, by } => {
                 Ok(self.job(job_id, project, Action::Rollback { by }, events))
             }
+            ServerMessage::ExportData { job_id, project, by, unscrubbed } => {
+                Ok(self.job(job_id, project, Action::ExportData { by, unscrubbed }, events))
+            }
+            ServerMessage::ImportData { job_id, project, reference, by } => {
+                Ok(self.job(job_id, project, Action::ImportData { reference, by }, events))
+            }
             ServerMessage::Renewed { certificate } => self.renewed(&certificate),
             other @ (ServerMessage::Welcome { .. }
             | ServerMessage::Refused { .. }
@@ -533,6 +546,10 @@ fn describe(action: &Action) -> String {
             format!("deploy {version} by {by}{}", if *major { " (major version confirmed)" } else { "" })
         }
         Action::Rollback { by } => format!("rollback by {by}"),
+        Action::ExportData { by, unscrubbed } => {
+            format!("data export by {by}{}", if *unscrubbed { " (unscrubbed allowed)" } else { "" })
+        }
+        Action::ImportData { by, .. } => format!("data import by {by}"),
         Action::Status => "status".to_owned(),
     }
 }
@@ -547,6 +564,8 @@ fn kind(m: &ServerMessage) -> &'static str {
         ServerMessage::Refused { .. } => "refused",
         ServerMessage::Deploy { .. } => "deploy",
         ServerMessage::Rollback { .. } => "rollback",
+        ServerMessage::ExportData { .. } => "export_data",
+        ServerMessage::ImportData { .. } => "import_data",
         ServerMessage::Status { .. } => "status",
         ServerMessage::Ping {} => "ping",
         ServerMessage::Enrolled { .. } => "enrolled",

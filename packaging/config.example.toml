@@ -27,3 +27,4 @@ key = "/var/lib/halite-agent/agent.key"
 # major_flag = "--major"               # if the script guards major versions
 # timeout = "20m"                      # default 30m
 # release_candidates = true           # QA servers only: accept vX.Y.Z-rc.N (never on production)
+# refresh_data = true                 # the script takes `refresh-data export|import` (copying data between chain stages)

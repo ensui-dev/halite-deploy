@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use halite_deploy_proto::frame::{HEADER_LEN, MAX_BUFFERED};
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome, PROTOCOL_VERSION, Pem,
-    ProjectName, ServerMessage, Stream, Token, Version, VersionLabel, decode, encode, is_compatible,
+    AgentMessage, DataExport, DataRef, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome,
+    PROTOCOL_VERSION, Pem, ProjectName, ServerMessage, Stream, Token, Version, VersionLabel, decode, encode,
+    is_compatible,
 };
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -39,6 +40,10 @@ fn pem() -> impl Strategy<Value = Pem> {
         format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n").parse().unwrap()
     })
 }
+fn data_ref() -> impl Strategy<Value = DataRef> {
+    "[!-~]{1,80}".prop_map(|s| s.parse().unwrap())
+}
+
 fn token() -> impl Strategy<Value = Token> {
     "[0-9a-f]{64}".prop_map(|hex| format!("hl1_{hex}").parse().unwrap())
 }
@@ -70,6 +75,12 @@ fn server_message() -> impl Strategy<Value = ServerMessage> {
             project,
             by
         }),
+        (any::<u64>(), project(), login(), any::<bool>()).prop_map(|(job_id, project, by, unscrubbed)| {
+            ServerMessage::ExportData { job_id, project, by, unscrubbed }
+        }),
+        (any::<u64>(), project(), data_ref(), login()).prop_map(|(job_id, project, reference, by)| {
+            ServerMessage::ImportData { job_id, project, reference, by }
+        }),
         project().prop_map(|project| ServerMessage::Status { project }),
         Just(ServerMessage::Ping {}),
         (label(), pem(), pem()).prop_map(|(name, certificate, ca)| ServerMessage::Enrolled {
@@ -87,13 +98,11 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             label(),
             any::<u16>(),
             prop::collection::vec(project(), 0..8),
+            prop::collection::vec(project(), 0..3),
             prop::collection::vec(project(), 0..3)
         )
-            .prop_map(|(agent_version, protocol, projects, candidates)| AgentMessage::Hello {
-                agent_version,
-                protocol,
-                projects,
-                candidates
+            .prop_map(|(agent_version, protocol, projects, candidates, refresh_data)| {
+                AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data }
             }),
         (any::<u64>(), any::<u32>())
             .prop_map(|(uptime_s, load_milli)| AgentMessage::Heartbeat { uptime_s, load_milli }),
@@ -106,10 +115,12 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             proptest::option::of(version_label()),
             proptest::option::of(version_label()),
             any::<u64>(),
-            proptest::option::of(log_line())
+            proptest::option::of(log_line()),
+            proptest::option::of((data_ref(), any::<bool>()))
         )
-            .prop_map(|(job_id, outcome, live, previous, duration_ms, message)| {
-                AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message }
+            .prop_map(|(job_id, outcome, live, previous, duration_ms, message, export)| {
+                let export = export.map(|(reference, scrubbed)| DataExport { reference, scrubbed });
+                AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export }
             }),
         (
             project(),
@@ -142,6 +153,8 @@ fn server_variant(m: &ServerMessage) -> &'static str {
         ServerMessage::Refused { .. } => "refused",
         ServerMessage::Deploy { .. } => "deploy",
         ServerMessage::Rollback { .. } => "rollback",
+        ServerMessage::ExportData { .. } => "export_data",
+        ServerMessage::ImportData { .. } => "import_data",
         ServerMessage::Status { .. } => "status",
         ServerMessage::Ping {} => "ping",
         ServerMessage::Enrolled { .. } => "enrolled",
@@ -229,7 +242,7 @@ fn every_variant_is_generated() {
         server.insert(server_variant(&server_message().new_tree(&mut runner).unwrap().current()));
         agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
     }
-    assert_eq!(server.len(), 8, "{server:?}");
+    assert_eq!(server.len(), 10, "{server:?}");
     assert_eq!(agent.len(), 9, "{agent:?}");
 }
 
@@ -426,6 +439,7 @@ fn oversized_messages_are_not_encoded() {
         protocol: 1,
         projects: lines,
         candidates: vec![],
+        refresh_data: vec![],
     };
     assert!(encode(&hello).is_err());
 }
@@ -435,4 +449,29 @@ fn only_the_current_protocol_is_compatible() {
     assert!(is_compatible(PROTOCOL_VERSION));
     assert!(!is_compatible(0));
     assert!(!is_compatible(PROTOCOL_VERSION + 1));
+}
+
+#[test]
+fn data_references_are_printable_without_spaces() {
+    for ok in ["s3://bucket/vclubroom/2026-12-03.dump", "x", &"a".repeat(1024)] {
+        assert!(ok.parse::<DataRef>().is_ok(), "{ok}");
+    }
+    for bad in ["", "has space", "tab\there", "ünïcode", &"a".repeat(1025)] {
+        assert!(bad.parse::<DataRef>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn older_messages_without_the_new_fields_still_parse() {
+    let hello: AgentMessage =
+        serde_json::from_str(r#"{"type":"hello","agent_version":"0.4.0","protocol":1,"projects":["app"]}"#)
+            .unwrap();
+    assert!(matches!(hello, AgentMessage::Hello { refresh_data, .. } if refresh_data.is_empty()));
+    let result: AgentMessage = serde_json::from_str(
+        r#"{"type":"job_result","job_id":1,"outcome":"succeeded","live":"v1.2.0","previous":null,"duration_ms":5,"message":null}"#,
+    )
+    .unwrap();
+    assert!(matches!(result, AgentMessage::JobResult { export: None, .. }));
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(!text.contains("export"), "left out when absent: {text}");
 }

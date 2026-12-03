@@ -213,6 +213,7 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
         previous: Some("v1.2.0".parse().unwrap()),
         duration_ms: 2500,
         message: None,
+        export: None,
     })
     .await;
 

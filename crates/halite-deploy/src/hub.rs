@@ -479,7 +479,9 @@ impl Hub {
                 "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
             );
         };
-        let AgentMessage::Hello { agent_version, protocol, projects, candidates } = first else {
+        // `refresh_data` is used from E7-S5b, with the data-refresh orchestration.
+        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data: _ } = first
+        else {
             return End::Refused("expected hello".into());
         };
         if !is_compatible(protocol) {
@@ -631,7 +633,7 @@ impl Hub {
                 self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
-            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message } => {
+            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export: _ } => {
                 info!("agent {}: job {job_id} ended: {outcome:?}", agent.name);
                 let result = jobs::JobResult { outcome, live, previous, duration_ms, message };
                 let actor = format!("agent:{}", agent.name);

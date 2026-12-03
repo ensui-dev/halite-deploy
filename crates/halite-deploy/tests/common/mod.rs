@@ -161,6 +161,7 @@ impl Peer {
             protocol: PROTOCOL_VERSION,
             projects: vec!["vclubroom".parse().unwrap()],
             candidates: vec![],
+            refresh_data: vec![],
         })
         .await;
     }

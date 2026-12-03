@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
+use crate::types::{DataRef, Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
 
 /// Identifies a job (one deploy or rollback); assigned by the control plane.
 pub type JobId = u64;
@@ -46,6 +46,30 @@ pub enum ServerMessage {
         job_id: JobId,
         /// Which project.
         project: ProjectName,
+        /// Who asked.
+        by: Login,
+    },
+    /// Export the project's data for another stage (epic E7, story S5): the script's
+    /// `refresh-data export`. Sent only for projects the agent declared with
+    /// `refresh_data = true`.
+    ExportData {
+        /// Job this belongs to.
+        job_id: JobId,
+        /// Which project.
+        project: ProjectName,
+        /// Who asked.
+        by: Login,
+        /// The chain allows a copy that isn't scrubbed of personal data.
+        unscrubbed: bool,
+    },
+    /// Import an export into the project: the script's `refresh-data import <reference>`.
+    ImportData {
+        /// Job this belongs to.
+        job_id: JobId,
+        /// Which project.
+        project: ProjectName,
+        /// What the export reported.
+        reference: DataRef,
         /// Who asked.
         by: Login,
     },
@@ -100,6 +124,16 @@ pub enum Outcome {
     Broken,
 }
 
+/// What a successful `refresh-data export` reported on its last line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DataExport {
+    /// Where the export is, for the importing script.
+    pub reference: DataRef,
+    /// The script says it scrubbed personal data from the copy.
+    pub scrubbed: bool,
+}
+
 /// Agent → control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -117,6 +151,10 @@ pub enum AgentMessage {
         /// still speak protocol 1 to older control planes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         candidates: Vec<ProjectName>,
+        /// Those of them whose script takes `refresh-data export|import`, declared with
+        /// `refresh_data = true`. Left out when empty, like `candidates`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refresh_data: Vec<ProjectName>,
     },
     /// First message of an enrolment connection (no client certificate yet): a one-time
     /// token and a certificate request for a key the agent generated itself.
@@ -167,6 +205,9 @@ pub enum AgentMessage {
         duration_ms: u64,
         /// The script's final error line, or the agent's explanation.
         message: Option<LogLine>,
+        /// For a successful data export: what the script reported. Left out otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        export: Option<DataExport>,
     },
     /// Reply to `Status`.
     StatusReport {
