@@ -442,6 +442,13 @@ async fn a_later_chain_stage_takes_deploys_only_by_promotion_or_an_admins_bypass
     assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("bypass_confirmation_required")), "{v}");
     no_job_sent(&mut peer).await;
     let bypass = r#"{"version":"v1.3.0","confirm_major":false,"bypass_gates":true}"#;
+    // A sign-in older than a few minutes doesn't skip the gates.
+    let old_time = now() - 3600;
+    let old = p.access("1", "admin-a", &["admin"], old_time);
+    let (status, v) =
+        signed(&s, &old, &format!("jti-1-{old_time}"), &phone, &admin_key, (deploy, deploy), bypass, "d-old")
+            .await;
+    assert_eq!((status, &v["code"]), (StatusCode::UNAUTHORIZED, &json!("reauthentication_required")), "{v}");
     let (status, job) = signed(&s, &admin, &jti, &phone, &admin_key, (deploy, deploy), bypass, "d-3").await;
     assert_eq!((status, &job["kind"]), (StatusCode::ACCEPTED, &json!("deploy")), "{job}");
     assert!(matches!(next_job(&mut peer).await, ServerMessage::Deploy { .. }));

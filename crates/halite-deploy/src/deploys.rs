@@ -53,10 +53,22 @@ pub struct DeployCtx {
     pub active: Option<i64>,
     /// The live version's major part, when the live version is a release.
     pub live_major: Option<u16>,
-    /// For a later stage of a chain: the stage versions are promoted from (E7-S4b).
-    pub promoted_from: Option<String>,
-    /// The session is an admin's (who may bypass a chain's gates, recorded).
+    /// For a later stage of a chain (E7-S4b): where versions come from, and whether this
+    /// session may skip the gates.
+    pub later_stage: Option<LaterStage>,
+}
+
+/// A later chain stage, as seen by one session.
+#[derive(Debug, Clone)]
+pub struct LaterStage {
+    /// The stage versions are promoted from.
+    pub from: String,
+    /// The session is an admin's (who may skip the gates, recorded).
     pub admin: bool,
+    /// The session passed a second-factor check within the last few minutes.
+    pub confirmed: bool,
+    /// The account signs in through Halite ID (it confirms there, not with a code here).
+    pub halite_id: bool,
 }
 
 impl DeployCtx {
@@ -68,15 +80,33 @@ impl DeployCtx {
         let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.agent_id));
         let active = jobs::active(&state.db, p.agent_id, &p.agent_project).await.ok().flatten().map(|j| j.id);
         let live_major = p.live.as_deref().and_then(|l| l.parse::<Version>().ok()).map(Version::major);
-        let promoted_from = crate::gates::step_to(&state.db, p).await.ok().flatten().map(|s| s.from.name);
-        let admin = session.user.role() >= Role::Admin;
-        Some(Self { csrf: session.csrf.clone(), online, active, live_major, promoted_from, admin })
+        let later_stage = match crate::gates::step_to(&state.db, p).await.ok().flatten() {
+            Some(step) => Some(LaterStage {
+                from: step.from.name,
+                admin: session.user.role() >= Role::Admin,
+                confirmed: session.recently_confirmed(),
+                halite_id: crate::accounts::uses_halite_id(&state.db, session.user.id).await.unwrap_or(false),
+            }),
+            None => None,
+        };
+        Some(Self { csrf: session.csrf.clone(), online, active, live_major, later_stage })
     }
 
     /// Whether new jobs can start now.
     #[must_use]
     pub const fn ready(&self) -> bool {
         self.online && self.active.is_none()
+    }
+
+    /// For an admin on a later chain stage who must confirm through Halite ID before
+    /// skipping the gates: the way to do it.
+    #[must_use]
+    pub fn bypass_note(&self, project: &str) -> Option<Markup> {
+        self.later_stage.as_ref().filter(|l| l.admin && !l.confirmed && l.halite_id).map(|_| {
+            html! {
+                "To deploy here without promotion, " a href=(format!("/auth/again?next=/projects/{project}")) { "confirm it's you with Halite ID" } " first (your second factor, again)."
+            }
+        })
     }
 
     /// Why jobs can't start now, if they can't.
@@ -95,7 +125,8 @@ impl DeployCtx {
 /// The deploy control for one version row.
 #[must_use]
 pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx) -> Markup {
-    if live || !ctx.ready() || (ctx.promoted_from.is_some() && !ctx.admin) {
+    let stage_blocks = ctx.later_stage.as_ref().is_some_and(|l| !l.admin || (!l.confirmed && l.halite_id));
+    if live || !ctx.ready() || stage_blocks {
         return html! {};
     }
     let major = ctx.live_major.is_some_and(|m| version.major() != m);
@@ -109,10 +140,13 @@ pub fn deploy_cell(project: &str, version: Version, live: bool, ctx: &DeployCtx)
                     " Another major version than the live one: its review is done"
                 }
             }
-            @if let Some(from) = &ctx.promoted_from {
+            @if let Some(l) = &ctx.later_stage {
                 label.check {
                     input type="checkbox" name="bypass" value="1" required;
-                    " Skip the chain's gates (not promoted from " (from) "; recorded in the audit log)"
+                    " Skip the chain's gates (not promoted from " (l.from) "; recorded in the audit log)"
+                }
+                @if !l.confirmed {
+                    label { "Authenticator code" input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required; }
                 }
             }
             button type="submit" { "Deploy" }
@@ -130,6 +164,8 @@ struct DeployForm {
     major: Option<String>,
     #[serde(default)]
     bypass: Option<String>,
+    #[serde(default)]
+    code: String,
 }
 
 /// A page saying a job wasn't started, and why.
@@ -262,25 +298,58 @@ async fn deploy(
             ),
         );
     }
-    if let Some(step) = crate::gates::step_to(&state.db, &p).await.ok().flatten() {
+    if let Some(refused) = later_stage_check(&state, &headers, &origin, &session, &p, version, &form).await {
+        return refused;
+    }
+    start(&state, &session, &p, &Action::Deploy { version, major }).await
+}
+
+/// On a later chain stage, only an admin may deploy directly: with the bypass box ticked
+/// and a recent second factor (or a fresh code now), recorded as `chain.bypass`. `None`
+/// when the deploy may go ahead.
+async fn later_stage_check(
+    state: &AppState,
+    headers: &HeaderMap,
+    origin: &crate::accounts::Origin,
+    session: &Session,
+    p: &ProjectRow,
+    version: Version,
+    form: &DeployForm,
+) -> Option<Response> {
+    if let Some(step) = crate::gates::step_to(&state.db, p).await.ok().flatten() {
         if session.user.role() < Role::Admin {
-            return refuse(
-                &session,
+            return Some(refuse(
+                session,
                 StatusCode::CONFLICT,
                 Some(&p.name),
                 &format!(
                     "{} is a later stage of chain {}: versions arrive by promotion from {}.",
                     p.name, step.chain.name, step.from.name
                 ),
-            );
+            ));
         }
         if form.bypass.as_deref() != Some("1") {
-            return refuse(
-                &session,
+            return Some(refuse(
+                session,
                 StatusCode::BAD_REQUEST,
                 Some(&p.name),
                 "Tick the box to skip the chain's gates; it's recorded in the audit log.",
-            );
+            ));
+        }
+        if !session.recently_confirmed() {
+            let secret = crate::signin::cookie_value(headers, state.https).unwrap_or_default();
+            let ok = !form.code.is_empty()
+                && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, form.code.trim())
+                    .await
+                    .is_ok();
+            if !ok {
+                return Some(refuse(
+                    session,
+                    StatusCode::FORBIDDEN,
+                    Some(&p.name),
+                    "Skipping the gates needs your second factor again: enter a fresh authenticator code, or confirm with Halite ID from the project's page.",
+                ));
+            }
         }
         let detail = format!("{version}, not promoted from {} (chain {})", step.from.name, step.chain.name);
         audit::record(
@@ -296,7 +365,7 @@ async fn deploy(
         )
         .await;
     }
-    start(&state, &session, &p, &Action::Deploy { version, major }).await
+    None
 }
 
 #[derive(Debug, Deserialize)]

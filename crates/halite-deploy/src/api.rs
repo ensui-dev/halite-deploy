@@ -1026,6 +1026,17 @@ async fn deploy(
                     "This is a later chain stage: send bypass_gates to skip the gates (recorded).",
                 );
             }
+            let now = crate::ca::unix_now();
+            let fresh = caller.auth_time.is_some_and(|t| {
+                t <= now + 60 && now.saturating_sub(t) <= crate::accounts::CONFIRM_FOR.unsigned_abs()
+            });
+            if !fresh {
+                return problem_value(
+                    StatusCode::UNAUTHORIZED,
+                    "reauthentication_required",
+                    "Skipping the gates needs a fresh sign-in with your second factor: sign in again (prompt=login).",
+                );
+            }
             let detail =
                 format!("{version}, not promoted from {} (chain {})", step.from.name, step.chain.name);
             record_action(&state, &caller, &origin, "chain.bypass", &p.name, Outcome::Ok, &detail).await;

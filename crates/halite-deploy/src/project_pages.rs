@@ -499,6 +499,7 @@ fn versions_markup(
             (ui::empty(if images_of(p).is_empty() { "Set this project's image repositories to list its versions." } else { "No releases (vX.Y.Z tags present in every image) yet." }))
         } @else {
             @if let Some(why) = ctx.and_then(crate::deploys::DeployCtx::blocked) { p.muted { (why) } }
+            @if let Some(note) = ctx.and_then(|c| c.bypass_note(&p.name)) { p.muted { (note) } }
             (ui::table(&["Version", ""], &v.versions.iter().map(|ver| {
                 let tag = ver.to_string();
                 let live = p.live.as_deref() == Some(tag.as_str());
