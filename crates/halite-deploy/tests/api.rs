@@ -301,3 +301,66 @@ async fn without_halite_id_there_is_no_api() {
     let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["code"], "not_available");
 }
+
+#[tokio::test]
+async fn the_app_filters_history_and_reads_its_role() {
+    let s = site().await;
+    let (done, running) = seed(&s).await;
+    let token = s.provider.access("42", "mario-f", &["deployer"], |_| {});
+
+    let me = call(&s, "/api/v1/me", Some(&token), None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    assert_eq!((me.body["login"].as_str(), me.body["role"].as_str()), (Some("mario-f"), Some("deployer")));
+
+    let ids = |a: &Answer| -> Vec<i64> {
+        a.body["items"].as_array().unwrap().iter().map(|j| j["id"].as_i64().unwrap()).collect()
+    };
+    let by_state = call(&s, "/api/v1/jobs?state=succeeded", Some(&token), None).await;
+    assert_eq!(ids(&by_state), vec![done]);
+    let by_project = call(&s, "/api/v1/jobs?project=app&requested_by=mario-f", Some(&token), None).await;
+    assert_eq!(ids(&by_project), vec![running, done]);
+    let nobody = call(&s, "/api/v1/jobs?requested_by=someone-else", Some(&token), None).await;
+    assert_eq!(ids(&nobody), Vec::<i64>::new());
+    let other = call(&s, "/api/v1/jobs?project=nothing", Some(&token), None).await;
+    assert_eq!(ids(&other), Vec::<i64>::new());
+    let paged = call(&s, &format!("/api/v1/jobs?project=app&before={running}"), Some(&token), None).await;
+    assert_eq!(ids(&paged), vec![done]);
+    let bad = call(&s, "/api/v1/jobs?state=done", Some(&token), None).await;
+    assert_eq!((bad.status, &bad.body["errors"][0]["field"]), (StatusCode::BAD_REQUEST, &json!("state")));
+    let empty = call(&s, "/api/v1/jobs?state=&project=", Some(&token), None).await;
+    assert_eq!(ids(&empty).len(), 2, "empty filters are ignored");
+
+    let detail = call(&s, "/api/v1/projects/app", Some(&token), None).await;
+    assert!(detail.body["versions_read_at"].is_null(), "no images, never read: {}", detail.body);
+
+    // The log, line by line, with each line's stream.
+    sqlx::query("INSERT INTO job_logs (job_id, seq, stream, line, received_at) VALUES ($1, 2, 'stderr', 'warning: slow', 0)")
+        .bind(running)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let lines = call(&s, &format!("/api/v1/jobs/{running}/log/lines"), Some(&token), None).await;
+    assert_eq!(lines.status, StatusCode::OK, "{}", lines.body);
+    let got: Vec<(i64, String, String)> = lines.body["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["seq"].as_i64().unwrap(),
+                l["stream"].as_str().unwrap().to_owned(),
+                l["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[2], (2, "stderr".to_owned(), "warning: slow".to_owned()));
+    assert_eq!(got[0].1, "stdout");
+    assert_eq!((lines.body["next_seq"].as_i64(), lines.body["done"].as_bool()), (Some(2), Some(false)));
+    let rest = call(&s, &format!("/api/v1/jobs/{running}/log/lines?after_seq=1"), Some(&token), None).await;
+    assert_eq!(rest.body["lines"].as_array().unwrap().len(), 1);
+    let none = call(&s, &format!("/api/v1/jobs/{running}/log/lines?after_seq=2"), Some(&token), None).await;
+    assert_eq!((none.body["lines"].as_array().unwrap().len(), none.body["next_seq"].as_i64()), (0, Some(2)));
+    let finished = call(&s, &format!("/api/v1/jobs/{done}/log/lines"), Some(&token), None).await;
+    assert_eq!(finished.body["done"], true);
+}

@@ -19,11 +19,20 @@
 //!   may still report), then `succeeded`, `failed`, `rejected` (refused before it ran),
 //!   `busy` (the agent was already running a job for the project) or `broken`
 //!   (unrecoverable, or abandoned: then `abandoned_by` and `abandoned_at` say who and when).
+//! - **The caller:** `GET /me` → `{login, role}` (`viewer`, `deployer` or `admin`).
+//! - **History:** `GET /jobs` filters by `project`, `state` and `requested_by`; `next` is
+//!   the `before` cursor for the next page, sent with the same filters.
+//! - **Logs:** `GET /jobs/{id}/log` is the output as one text; `GET /jobs/{id}/log/lines`
+//!   gives it line by line with each line's `stream` (`stdout` or `stderr`), `seq`, and
+//!   `next_seq` as the `after_seq` cursor (up to 1000 lines a call).
+//! - **Versions:** a project's `versions_read_at` is when the registry was last read for
+//!   them (`null` before the first read).
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
 //!
-//! **Signed actions** (story CICD-B, D40): deploying, rolling back and abandoning need a
+//! **Signed actions** (story CICD-B, D40): deploying, rolling back, abandoning and
+//! revoking a server (`POST /servers/{name}/revoke`, admins) need a
 //! signature by a device key the app registered (`POST /device-keys` within 5 minutes of
 //! signing in; `GET /device-keys` lists the caller's own and `GET /device-keys/{key_id}`
 //! checks one, 404 for a removed key or someone else's), over the request and a one-time nonce (`POST /nonce`); see
@@ -105,12 +114,15 @@ impl Limits {
 /// The routes of this module, under `/api/v1`.
 pub fn routes() -> Router<AppState> {
     let v1 = Router::new()
+        .route("/me", get(me))
         .route("/servers", get(servers))
+        .route("/servers/{name}/revoke", post(revoke_server))
         .route("/projects", get(project_list))
         .route("/projects/{name}", get(project))
         .route("/jobs", get(job_list))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/log", get(log))
+        .route("/jobs/{id}/log/lines", get(log_lines))
         .route("/device-keys", get(key_list).post(add_key))
         .route("/device-keys/{key_id}", get(key).delete(remove_key))
         .route("/nonce", post(nonce))
@@ -465,6 +477,7 @@ async fn project(
         })
         .collect();
     value["versions_error"] = json!(versions.error);
+    value["versions_read_at"] = json!(versions.fetched_at);
     let target = rollback_target(&state, &p).await;
     value["rollback_unavailable"] = if target.is_some() { Value::Null } else { json!("no_previous_version") };
     value["rollback_target"] = json!(target);
@@ -504,10 +517,75 @@ fn promotion_json(step: &crate::gates::Step, r: &crate::gates::Report) -> Value 
     })
 }
 
+/// The caller: their login and role in Halite Deploy, for "Your role" and for hiding
+/// actions above it.
+async fn me(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    json_answer(&headers, &json!({ "login": caller.login, "role": caller.role.as_str() }))
+}
+
+/// Revokes a server (admins, signed): its certificate is no longer accepted and a
+/// connected agent is cut off within seconds.
+async fn revoke_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Admin).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let missing = || problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such server.");
+        let Ok(agent) = name.parse::<halite_deploy_proto::ProjectName>() else { return missing() };
+        let found = match crate::agents::find(&state.db, &agent).await {
+            Ok(a) => a,
+            Err(crate::agents::AgentError::NotFound(_)) => return missing(),
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        };
+        if found.revoked_at.is_some() {
+            return problem_value(StatusCode::CONFLICT, "conflict", "That server is already revoked.");
+        }
+        if let Err(e) = crate::agents::revoke(&state.db, &agent).await {
+            tracing::error!("API: {e}");
+            return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+        }
+        if let Some(hub) = &state.hub {
+            hub.notify();
+        }
+        let detail = format!("revoked, signed by device key {}", signed.key_id);
+        record_action(&state, &caller, &origin, "agent.revoke", agent.as_str(), Outcome::Ok, &detail).await;
+        (StatusCode::OK, json!({ "name": agent.as_str(), "revoked": true }))
+    })
+    .await
+}
+
 #[derive(Debug, Deserialize)]
 struct JobsQuery {
     #[serde(default)]
     before: Option<i64>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    requested_by: Option<String>,
+}
+
+/// The job states `/jobs?state=` accepts.
+const JOB_STATES: [&str; 7] = ["sent", "running", "lost", "succeeded", "failed", "rejected", "busy"];
+
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 async fn job_list(
@@ -519,7 +597,19 @@ async fn job_list(
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
     }
-    let filter = jobs::Filter { before: q.before, ..jobs::Filter::default() };
+    let state_filter = non_empty(q.state);
+    if let Some(st) = &state_filter
+        && st != "broken"
+        && !JOB_STATES.contains(&st.as_str())
+    {
+        return field_problem("state", "Not a job state.");
+    }
+    let filter = jobs::Filter {
+        project: non_empty(q.project),
+        state: state_filter,
+        requested_by: non_empty(q.requested_by),
+        before: q.before,
+    };
     let rows = match jobs::search(&state.db, &filter, JOBS_PAGE).await {
         Ok(rows) => rows,
         Err(e) => return server_error(&e),
@@ -565,6 +655,47 @@ async fn job(
         Ok((job, project)) => json_answer(&headers, &job_json(&job, &project)),
         Err(r) => *r,
     }
+}
+
+/// Output lines per page of `/jobs/{id}/log/lines`.
+pub const LOG_LINES_PAGE: i64 = 1000;
+
+#[derive(Debug, Deserialize)]
+struct LinesQuery {
+    #[serde(default = "before_first")]
+    after_seq: i64,
+}
+
+const fn before_first() -> i64 {
+    -1
+}
+
+/// A job's output line by line, each with its stream (`stdout` or `stderr`), after line
+/// `after_seq`; `next_seq` is the cursor for the next call.
+async fn log_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(id): Path<String>,
+    Query(q): Query<LinesQuery>,
+) -> Response {
+    if let Err(r) = caller(&state, &headers, &origin).await {
+        return *r;
+    }
+    let (job, _) = match find_job(&state, &id).await {
+        Ok(found) => found,
+        Err(r) => return *r,
+    };
+    let rows = match jobs::logs_after(&state.db, job.id, q.after_seq, LOG_LINES_PAGE).await {
+        Ok(rows) => rows,
+        Err(e) => return server_error(&e),
+    };
+    let next_seq = rows.last().map_or(q.after_seq, |l| l.seq);
+    let full = rows.len() == usize::try_from(LOG_LINES_PAGE).unwrap_or(usize::MAX);
+    let done = !unfinished(&job.state) && !full;
+    let lines: Vec<Value> =
+        rows.iter().map(|l| json!({ "seq": l.seq, "stream": l.stream, "text": l.line })).collect();
+    json_answer(&headers, &json!({ "lines": lines, "next_seq": next_seq, "done": done }))
 }
 
 #[derive(Debug, Deserialize)]
