@@ -569,3 +569,43 @@ async fn a_phone_approves_and_promotes_through_the_gates() {
     assert_eq!(promoted.len(), 1);
     assert!(promoted[0].detail.as_deref().unwrap().contains("v1.3.0 from vclubroom-qa: job"), "{promoted:?}");
 }
+
+#[tokio::test]
+async fn an_admin_revokes_a_server_from_the_phone() {
+    let (s, _peer) = site().await;
+    let p = &s.provider;
+    let auth_time = now() - 10;
+    let phone = Phone::new();
+    let revoke = "/api/v1/servers/prod/revoke";
+
+    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let (_, key) = register(&s, &deployer, &phone).await;
+    let key_id = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-42-{auth_time}");
+    let (status, v) = signed(&s, &deployer, &jti, &phone, &key_id, (revoke, revoke), "", "v-0").await;
+    assert_eq!((status, &v["code"]), (StatusCode::FORBIDDEN, &json!("insufficient_role")));
+
+    let admin = p.access("1", "admin-a", &["admin"], auth_time);
+    let (_, key) = register(&s, &admin, &phone).await;
+    let admin_key = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-1-{auth_time}");
+    let unsigned = send(&s, post(revoke, &admin, "").body(Body::empty()).unwrap()).await;
+    assert_eq!(unsigned.1["code"], "device_signature_required");
+    let missing = "/api/v1/servers/nothing/revoke";
+    let (status, _) = signed(&s, &admin, &jti, &phone, &admin_key, (missing, missing), "", "v-1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, v) = signed(&s, &admin, &jti, &phone, &admin_key, (revoke, revoke), "", "v-2").await;
+    assert_eq!((status, &v["revoked"]), (StatusCode::OK, &json!(true)), "{v}");
+    let again = signed(&s, &admin, &jti, &phone, &admin_key, (revoke, revoke), "", "v-2").await;
+    assert_eq!(again.0, StatusCode::OK, "the same idempotency key answers the same");
+    let (status, v) = signed(&s, &admin, &jti, &phone, &admin_key, (revoke, revoke), "", "v-3").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("conflict")), "already revoked");
+
+    let agent = halite_deploy::agents::find(&s.plane.pool, &"prod".parse().unwrap()).await.unwrap();
+    assert!(agent.revoked_at.is_some());
+    let (_, servers) = send(&s, get_with("/api/v1/servers", &admin)).await;
+    assert!(servers.as_array().unwrap().is_empty(), "revoked servers aren't listed: {servers}");
+    let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
+    assert!(audited.iter().any(|e| e.action == "agent.revoke" && e.actor == "admin-a"));
+}
