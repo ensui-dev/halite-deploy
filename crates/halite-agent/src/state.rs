@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use halite_deploy_proto::{AgentMessage, JobId, LogLine, Outcome, ProjectName, VersionLabel};
+use halite_deploy_proto::{AgentMessage, DataExport, JobId, LogLine, Outcome, ProjectName, VersionLabel};
 use serde::{Deserialize, Serialize};
 
 /// How many jobs are remembered.
@@ -43,6 +43,9 @@ pub struct Finished {
     pub message: Option<LogLine>,
     /// When it finished (seconds since 1970).
     pub finished_at: u64,
+    /// For a successful data export: what the script reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<DataExport>,
 }
 
 impl Finished {
@@ -56,6 +59,7 @@ impl Finished {
             duration_ms: 0,
             message: Some(LogLine::truncate(message)),
             finished_at: now(),
+            export: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl Finished {
             previous: self.previous.clone(),
             duration_ms: self.duration_ms,
             message: self.message.clone(),
+            export: self.export.clone(),
         }
     }
 }

@@ -46,6 +46,7 @@ async fn the_hello_records_which_projects_accept_candidate_versions() {
         protocol: PROTOCOL_VERSION,
         projects: vec!["app".parse().unwrap(), "other".parse().unwrap()],
         candidates: vec!["app".parse().unwrap(), "not-listed".parse().unwrap()],
+        refresh_data: vec![],
     })
     .await;
     assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
@@ -136,6 +137,7 @@ async fn incompatible_and_silent_agents_are_dropped() {
         protocol: 99,
         projects: vec![],
         candidates: vec![],
+        refresh_data: vec![],
     })
     .await;
     old.expect_refused("protocol 99 isn't supported").await;
@@ -353,6 +355,7 @@ fn result(job_id: u64, outcome: Outcome, live: Option<&str>) -> AgentMessage {
         previous: None,
         duration_ms: 1234,
         message: None,
+        export: None,
     }
 }
 

@@ -244,6 +244,27 @@ checked_string!(
     label_char
 );
 
+const fn reference_char(c: u8) -> bool {
+    c.is_ascii_graphic()
+}
+
+/// Not `-` first, so a script's option parser can't read a reference as an option.
+const fn reference_first(c: u8) -> bool {
+    reference_char(c) && c != b'-'
+}
+
+checked_string!(
+    /// Where a data export can be found, as the project's own script reported it (an object
+    /// key, a URL, a file name…): opaque to Halite, passed back to the importing script as
+    /// one argument. 1–1024 printable ASCII characters, no spaces, not starting with `-`.
+    DataRef,
+    "data reference",
+    "expected 1-1024 printable ASCII characters without spaces, not starting with -",
+    1..=1024,
+    reference_first,
+    reference_char
+);
+
 /// A one-time enrolment token: `hl1_` followed by 64 lowercase hex digits (256 random
 /// bits). It's a secret: [`fmt::Debug`] never shows it.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

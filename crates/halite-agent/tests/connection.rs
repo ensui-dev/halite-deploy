@@ -188,8 +188,9 @@ impl Peer {
 
     async fn expect_hello(&mut self) {
         match self.recv().await {
-            AgentMessage::Hello { protocol, projects, agent_version, candidates } => {
+            AgentMessage::Hello { protocol, projects, agent_version, candidates, refresh_data } => {
                 assert_eq!(candidates, vec![]);
+                assert_eq!(refresh_data, vec![]);
                 assert_eq!(protocol, PROTOCOL_VERSION);
                 assert_eq!(agent_version.as_str(), "0.1.0");
                 assert_eq!(projects.len(), 1);

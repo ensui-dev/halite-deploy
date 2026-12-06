@@ -85,6 +85,10 @@ pub struct ProjectConfig {
     /// QA stages of a deployment chain. Default false; leave it off on production.
     #[serde(default)]
     pub release_candidates: bool,
+    /// Whether the script takes `refresh-data export` and `refresh-data import <reference>`
+    /// (epic E7, story S5): copying data from one chain stage to another. Default false.
+    #[serde(default)]
+    pub refresh_data: bool,
     /// Limit for one deploy or rollback, e.g. `20m`, `90s`, `1h`. Default 30 minutes.
     #[serde(default, rename = "timeout")]
     timeout_text: Option<String>,

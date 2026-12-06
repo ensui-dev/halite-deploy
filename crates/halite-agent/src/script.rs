@@ -2,8 +2,10 @@
 //! script-driver contract.
 //!
 //! - The script gets a fixed argument list built here (`<version> --by <login>
-//!   [--major]`, `rollback --by <login>`, `status --json`); the command always comes
-//!   first, and no shell is involved.
+//!   [--major]`, `rollback --by <login>`, `status --json`, and for projects that declare
+//!   `refresh_data`: `refresh-data export --by <login> [--unscrubbed]` and
+//!   `refresh-data import <reference> --by <login>`); the command always comes first,
+//!   and no shell is involved.
 //! - Its environment is cleared except for the project's configured variables (and a
 //!   default `PATH`), so the agent's own environment never leaks into it.
 //! - It runs in its own process group; on timeout the whole group gets SIGTERM, then
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 use halite_deploy_proto::types::MAX_LOG_LINE;
 use halite_deploy_proto::{
-    AgentMessage, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel,
+    AgentMessage, DataExport, DataRef, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel,
 };
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -55,6 +57,20 @@ pub enum Action {
         /// Who asked.
         by: Login,
     },
+    /// Export the project's data for another stage (`refresh-data export`).
+    ExportData {
+        /// Who asked.
+        by: Login,
+        /// The chain allows a copy that isn't scrubbed of personal data.
+        unscrubbed: bool,
+    },
+    /// Import an export (`refresh-data import <reference>`).
+    ImportData {
+        /// What the export reported.
+        reference: DataRef,
+        /// Who asked.
+        by: Login,
+    },
     /// Report the current state.
     Status,
 }
@@ -73,6 +89,21 @@ pub fn arguments(project: &ProjectConfig, action: &Action) -> Vec<String> {
             args
         }
         Action::Rollback { by } => vec!["rollback".to_owned(), project.by_flag.clone(), by.to_string()],
+        Action::ExportData { by, unscrubbed } => {
+            let mut args =
+                vec!["refresh-data".to_owned(), "export".to_owned(), project.by_flag.clone(), by.to_string()];
+            if *unscrubbed {
+                args.push("--unscrubbed".to_owned());
+            }
+            args
+        }
+        Action::ImportData { reference, by } => vec![
+            "refresh-data".to_owned(),
+            "import".to_owned(),
+            reference.to_string(),
+            project.by_flag.clone(),
+            by.to_string(),
+        ],
         Action::Status => vec!["status".to_owned(), "--json".to_owned()],
     }
 }
@@ -314,31 +345,28 @@ pub async fn execute(
     on_line: impl FnMut(Stream, String),
 ) -> Finished {
     let started = Instant::now();
-    if let Action::Deploy { version, .. } = action
-        && version.is_candidate()
-        && !project.release_candidates
-    {
-        return Finished {
-            outcome: Outcome::Rejected,
-            live: None,
-            previous: None,
-            duration_ms: 0,
-            message: Some(LogLine::truncate(&format!(
-                "{} doesn't accept candidate versions such as {version}: release_candidates isn't set for it in the agent's configuration",
-                project.name
-            ))),
-            finished_at: now(),
-        };
+    if let Some(why) = refusal(project, action) {
+        return Finished::now(Outcome::Rejected, &why);
     }
     let limit = project.timeout();
     let ran = run(project, &arguments(project, action), limit, false, on_line).await;
     let exit = ran.exit.unwrap_or(Exit::NotStarted("no exit status".into()));
-    let (outcome, message) = outcome(&exit, ran.last_stdout.as_deref(), ran.last_stderr.as_deref(), limit);
-    let (live, previous) = if matches!(exit, Exit::NotStarted(_)) {
-        (None, None)
-    } else {
-        status(project).await.map_or((None, None), |s| (s.live, s.previous))
-    };
+    let (mut outcome, mut message) =
+        outcome(&exit, ran.last_stdout.as_deref(), ran.last_stderr.as_deref(), limit);
+    let mut export = None;
+    if let (Action::ExportData { unscrubbed, .. }, Outcome::Succeeded) = (action, outcome) {
+        match read_export(ran.last_stdout.as_deref(), *unscrubbed) {
+            Ok(e) => export = Some(e),
+            Err(why) => (outcome, message) = (Outcome::Failed, Some(why)),
+        }
+    }
+    // An export doesn't change what's live; everything else reports it.
+    let (live, previous) =
+        if matches!(exit, Exit::NotStarted(_)) || matches!(action, Action::ExportData { .. }) {
+            (None, None)
+        } else {
+            status(project).await.map_or((None, None), |s| (s.live, s.previous))
+        };
     Finished {
         outcome,
         live,
@@ -346,7 +374,47 @@ pub async fn execute(
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         message: message.map(|m| LogLine::truncate(&m)),
         finished_at: now(),
+        export,
     }
+}
+
+/// Why the agent refuses an action before running anything, if it does.
+fn refusal(project: &ProjectConfig, action: &Action) -> Option<String> {
+    match action {
+        Action::Deploy { version, .. } if version.is_candidate() && !project.release_candidates => {
+            Some(format!(
+                "{} doesn't accept candidate versions such as {version}: release_candidates isn't set for it in the agent's configuration",
+                project.name
+            ))
+        }
+        Action::ExportData { .. } | Action::ImportData { .. } if !project.refresh_data => Some(format!(
+            "{} doesn't take data refreshes: refresh_data isn't set for it in the agent's configuration",
+            project.name
+        )),
+        _ => None,
+    }
+}
+
+/// The last line of a successful `refresh-data export`, which must be one JSON object
+/// `{"reference": "<where>", "scrubbed": true|false}`. A copy that isn't scrubbed is
+/// refused unless the chain allows one.
+fn read_export(last_stdout: Option<&str>, unscrubbed_allowed: bool) -> Result<DataExport, String> {
+    #[derive(Deserialize)]
+    struct Reported {
+        reference: String,
+        scrubbed: bool,
+    }
+    let bad = || {
+        "the export didn't print {\"reference\": \"…\", \"scrubbed\": true|false} as its last line on standard output".to_owned()
+    };
+    let reported: Reported = serde_json::from_str(last_stdout.unwrap_or("").trim()).map_err(|_| bad())?;
+    let reference = reported.reference.parse::<DataRef>().map_err(|_| {
+        "the export's reference must be 1-1024 printable ASCII characters without spaces, not starting with -".to_owned()
+    })?;
+    if !reported.scrubbed && !unscrubbed_allowed {
+        return Err("the export reported a copy that isn't scrubbed of personal data, which this chain doesn't allow; it won't be imported".to_owned());
+    }
+    Ok(DataExport { reference, scrubbed: reported.scrubbed })
 }
 
 /// [`execute`] for the agent: output lines become `JobLog` messages for the current
@@ -456,6 +524,91 @@ mod tests {
         let mut child = spawn(&mut cmd).await.expect("started after the writer closed");
         assert!(child.wait().await.unwrap().success());
         closer.await.unwrap();
+    }
+
+    /// A project whose script is `body` (a POSIX shell script), with `extra` config lines.
+    fn scripted(dir: &std::path::Path, body: &str, extra: &str) -> ProjectConfig {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("deploy.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = project(extra);
+        p.script = path;
+        p
+    }
+
+    #[tokio::test]
+    async fn data_refreshes_need_the_projects_declaration_and_pass_the_reference() {
+        let by: Login = "mario-f".parse().unwrap();
+        let export = Action::ExportData { by: by.clone(), unscrubbed: false };
+        let undeclared = project("");
+        let finished = execute(&undeclared, &export, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Rejected);
+        assert!(finished.message.unwrap().to_string().starts_with("p doesn't take data refreshes"));
+
+        let declared = project("refresh_data = true");
+        assert_eq!(arguments(&declared, &export), ["refresh-data", "export", "--by", "mario-f"]);
+        let open = Action::ExportData { by: by.clone(), unscrubbed: true };
+        assert_eq!(
+            arguments(&declared, &open),
+            ["refresh-data", "export", "--by", "mario-f", "--unscrubbed"]
+        );
+        let reference: DataRef = "s3://bucket/app/2026-12-03.dump".parse().unwrap();
+        let import = Action::ImportData { reference: reference.clone(), by };
+        assert_eq!(
+            arguments(&declared, &import),
+            ["refresh-data", "import", "s3://bucket/app/2026-12-03.dump", "--by", "mario-f"]
+        );
+
+        // A successful export reports its reference and that it scrubbed the copy.
+        let dir = tempfile::tempdir().unwrap();
+        let ok = scripted(
+            dir.path(),
+            r#"[ "$1" = refresh-data ] || exit 2
+echo "dumping"
+echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
+            "refresh_data = true",
+        );
+        let finished = execute(&ok, &export, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Succeeded, "{:?}", finished.message);
+        assert_eq!(finished.export, Some(DataExport { reference, scrubbed: true }));
+        assert_eq!((finished.live, finished.previous), (None, None), "an export doesn't read the status");
+
+        // An unscrubbed copy only when the chain allows it; a missing report fails.
+        let raw = scripted(
+            dir.path(),
+            r#"echo '{"reference": "file:/tmp/x", "scrubbed": false}'"#,
+            "refresh_data = true",
+        );
+        let finished = execute(&raw, &export, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Failed);
+        assert!(finished.message.unwrap().to_string().contains("isn't scrubbed"));
+        let finished = execute(&raw, &open, |_, _| {}).await;
+        assert_eq!(
+            (finished.outcome, finished.export.map(|e| e.scrubbed)),
+            (Outcome::Succeeded, Some(false))
+        );
+        let silent = scripted(dir.path(), "echo done", "refresh_data = true");
+        let finished = execute(&silent, &export, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Failed);
+        assert!(finished.message.unwrap().to_string().contains("as its last line"));
+        let spaced = scripted(
+            dir.path(),
+            r#"echo '{"reference": "has space", "scrubbed": true}'"#,
+            "refresh_data = true",
+        );
+        assert_eq!(execute(&spaced, &export, |_, _| {}).await.outcome, Outcome::Failed);
+        let dashed = scripted(
+            dir.path(),
+            r#"echo '{"reference": "--unscrubbed", "scrubbed": true}'"#,
+            "refresh_data = true",
+        );
+        let finished = execute(&dashed, &export, |_, _| {}).await;
+        assert_eq!(finished.outcome, Outcome::Failed);
+        assert!(
+            finished.message.unwrap().to_string().ends_with("not starting with -"),
+            "the message names the rule"
+        );
     }
 
     #[tokio::test]
