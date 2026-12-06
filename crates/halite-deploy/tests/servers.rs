@@ -1,5 +1,5 @@
 //! The servers page: listing, admin actions (add with enrolment command, new command,
-//! revoke), role and CSRF checks, audit, and live updates over server-sent events.
+//! revoke, with a fresh second factor), role and CSRF checks, audit, and live updates over server-sent events.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +44,12 @@ async fn site() -> Site {
 
 /// A signed-in user with this role; returns (cookie, csrf).
 async fn user(site: &Site, login: &str, role: Role) -> (String, String) {
+    let (cookie, csrf, _) = user_with_secret(site, login, role).await;
+    (cookie, csrf)
+}
+
+/// A signed-in user with this role; returns (cookie, csrf, authenticator secret).
+async fn user_with_secret(site: &Site, login: &str, role: Role) -> (String, String, String) {
     let link = accounts::add(&site.pool, login, role).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
     let base =
@@ -58,7 +64,7 @@ async fn user(site: &Site, login: &str, role: Role) -> (String, String) {
             .unwrap();
     let full = accounts::sign_in_code(&site.pool, &pending, &code(base), &Origin::default()).await.unwrap();
     let csrf = accounts::session(&site.pool, &full).await.unwrap().unwrap().csrf;
-    (format!("halite={full}"), csrf)
+    (format!("halite={full}"), csrf, secret)
 }
 
 async fn get(site: &Site, cookie: &str, uri: &str) -> (StatusCode, String) {
@@ -132,13 +138,31 @@ async fn viewers_see_servers_but_cannot_change_them() {
 }
 
 #[tokio::test]
-async fn revoking_needs_the_csrf_token_and_is_audited() {
+async fn revoking_needs_the_csrf_token_a_fresh_second_factor_and_is_audited() {
     let s = site().await;
     halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let (cookie, csrf) = user(&s, "admin-one", Role::Admin).await;
+    let (cookie, csrf, secret) = user_with_secret(&s, "admin-one", Role::Admin).await;
     let (status, _) = post(&s, &cookie, "/servers/prod/revoke", "_csrf=wrong").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}")).await;
+    let still = || async {
+        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
+    };
+    // The sign-in counts as a recent second factor for 5 minutes: age it.
+    sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
+    // Without a fresh code: a page asking for one, and nothing revoked.
+    let (status, page) = post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("needs your second factor again") && page.contains(r#"name="code""#), "{page}");
+    assert!(still().await);
+    let (status, page) =
+        post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}&code=000000")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(page.contains("That code didn't work"), "{page}");
+    assert!(still().await);
+    let step =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
+    let (status, _) = post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}&code={code}")).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(
         halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_some()
