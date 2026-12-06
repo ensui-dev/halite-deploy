@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::servers::routes())
         .merge(crate::project_pages::routes())
         .merge(crate::deploys::routes())
+        .merge(crate::promotion::routes())
         .merge(crate::history::routes())
         .merge(crate::account_pages::routes())
         .merge(crate::signin::routes())

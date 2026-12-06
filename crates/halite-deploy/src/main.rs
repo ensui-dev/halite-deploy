@@ -47,6 +47,8 @@
 //!   existing projects, first stage first; a project is in at most one chain
 //! - `halite-deploy chain list [--config PATH]`
 //! - `halite-deploy chain remove <name> [--config PATH]`: the projects stay
+//! - `halite-deploy chain gates <name> --approver admin|deployer --min-hours N [--config PATH]`:
+//!   who approves promotions, and the hours (0–720) a version must be live on a stage first
 //!
 //! Private container registries (to list versions):
 //! - `halite-deploy registry login <host> --username <user> [--config PATH]`: reads the
@@ -122,6 +124,7 @@ enum ChainAction {
     Add(ProjectName, Vec<ProjectName>),
     List,
     Remove(ProjectName),
+    Gates(ProjectName, accounts::Role, u16),
 }
 
 /// `chain add|list|remove …`, with the trailing `--config PATH`.
@@ -130,6 +133,22 @@ fn parse_chain(sub: &str, rest: &[String]) -> Command {
         [words @ .., flag, path] if flag == "--config" => (words, PathBuf::from(path)),
         words => (words, PathBuf::from(config::DEFAULT_PATH)),
     };
+    if sub == "gates" {
+        return match words {
+            [name, a, approver, h, hours] if a == "--approver" && h == "--min-hours" => {
+                match (name.parse(), approver.parse::<accounts::Role>(), hours.parse::<u16>()) {
+                    (Ok(name), Ok(role), Ok(hours))
+                        if role != accounts::Role::Viewer
+                            && hours <= halite_deploy::chains::MAX_MIN_HOURS =>
+                    {
+                        Command::Chain { config, action: ChainAction::Gates(name, role, hours) }
+                    }
+                    _ => Command::Usage,
+                }
+            }
+            _ => Command::Usage,
+        };
+    }
     let names: Option<Vec<ProjectName>> = words.iter().map(|w| w.parse().ok()).collect();
     let action = match (sub, names.as_deref()) {
         ("list", Some([])) => ChainAction::List,
@@ -485,6 +504,7 @@ fn usage() -> String {
          {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
          {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
          {0} chain list|remove [<name>] [--config PATH]\n       \
+         {0} chain gates <name> --approver admin|deployer --min-hours N [--config PATH]   (N: 0-720)\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
          {0} user role <login> admin|deployer|viewer [--config PATH]\n       {0} user owner <login> [--config PATH]\n       \
@@ -725,7 +745,12 @@ async fn chain_command(config: &Config, action: ChainAction) -> Result<(), Strin
                 );
             }
             for c in &all {
-                println!("{}: {}", c.name, c.stages.join(" → "));
+                println!(
+                    "{}: {} ({})",
+                    c.name,
+                    c.stages.join(" → "),
+                    halite_deploy::chains::describe_gates(c)
+                );
             }
         }
         ChainAction::Remove(name) => {
@@ -734,6 +759,20 @@ async fn chain_command(config: &Config, action: ChainAction) -> Result<(), Strin
             }
             audit_cli(&pool, "chain.remove", name.as_str(), None).await;
             println!("Chain {name} removed; its projects stay.");
+        }
+        ChainAction::Gates(name, approver, hours) => {
+            if !halite_deploy::chains::set_gates(&pool, name.as_str(), approver, hours)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!("there's no chain named {name}"));
+            }
+            let detail = format!("approver {}, minimum {hours} h", approver.as_str());
+            audit_cli(&pool, "chain.gates", name.as_str(), Some(&detail)).await;
+            println!(
+                "Chain {name}: promotions approved by {}s and up, {hours} h on each stage first.",
+                approver.as_str()
+            );
         }
     }
     pool.close().await;
@@ -1087,6 +1126,30 @@ mod tests {
             parse(&args(&["chain", "list", "--config", "/c"])),
             Command::Chain { config: PathBuf::from("/c"), action: ChainAction::List }
         );
+        assert_eq!(
+            parse(&args(&[
+                "chain",
+                "gates",
+                "app",
+                "--approver",
+                "deployer",
+                "--min-hours",
+                "24",
+                "--config",
+                "/c"
+            ])),
+            Command::Chain {
+                config: PathBuf::from("/c"),
+                action: ChainAction::Gates("app".parse().unwrap(), accounts::Role::Deployer, 24)
+            }
+        );
+        for bad in [
+            &["chain", "gates", "app", "--approver", "viewer", "--min-hours", "0"][..],
+            &["chain", "gates", "app", "--approver", "admin", "--min-hours", "721"],
+            &["chain", "gates", "app", "--approver", "admin"],
+        ] {
+            assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
+        }
         for bad in [
             &["chain", "add", "vclubroom", "only-one"][..],
             &["chain", "add", "vclubroom", "qa", "Bad Name"],

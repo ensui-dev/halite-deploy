@@ -34,6 +34,8 @@
 //! (401), `reauthentication_required` (401, registering with an old sign-in),
 //! `insufficient_role` (403), `idempotency_key_required` (400), `idempotency_key_reused`
 //! (422), `in_progress` (409, the same request is still being done), `validation` (400), `major_confirmation_required`, `rollback_target_changed`,
+//! `promotion_required` (a later chain stage takes versions by promotion only),
+//! `bypass_confirmation_required` (an admin deploying there must send `bypass_gates`),
 //! `conflict` (409).
 
 use std::collections::HashMap;
@@ -874,6 +876,9 @@ struct ActionBody {
     version: String,
     #[serde(default)]
     confirm_major: bool,
+    /// Admins only: deploy to a later chain stage without promotion (recorded).
+    #[serde(default)]
+    bypass_gates: bool,
 }
 
 /// The signed caller and request for a project action, or the answer to send.
@@ -1002,6 +1007,28 @@ async fn deploy(
                 "major_confirmation_required",
                 "Confirm the major-version change.",
             );
+        }
+        if let Some(step) = crate::gates::step_to(&state.db, &p).await.ok().flatten() {
+            if caller.role < Role::Admin {
+                return problem_value(
+                    StatusCode::CONFLICT,
+                    "promotion_required",
+                    &format!(
+                        "{} is a later stage of chain {}: versions arrive by promotion from {}.",
+                        p.name, step.chain.name, step.from.name
+                    ),
+                );
+            }
+            if !req.bypass_gates {
+                return problem_value(
+                    StatusCode::CONFLICT,
+                    "bypass_confirmation_required",
+                    "This is a later chain stage: send bypass_gates to skip the gates (recorded).",
+                );
+            }
+            let detail =
+                format!("{version}, not promoted from {} (chain {})", step.from.name, step.chain.name);
+            record_action(&state, &caller, &origin, "chain.bypass", &p.name, Outcome::Ok, &detail).await;
         }
         start_job(
             &state,

@@ -121,7 +121,7 @@ async fn next_job(peer: &mut Peer) -> ServerMessage {
 }
 
 struct Site {
-    _plane: Plane,
+    plane: Plane,
     app: axum::Router,
     provider: Arc<Provider>,
 }
@@ -154,7 +154,7 @@ async fn site() -> (Site, Peer) {
     let state = AppState::new(pool, About::new("halite-deploy", "0.1.0"), ORIGIN, None)
         .with_hub(plane.hub.clone())
         .with_sso(sso);
-    (Site { _plane: plane, app: router(state), provider }, peer)
+    (Site { plane, app: router(state), provider }, peer)
 }
 
 async fn send(s: &Site, req: Request<Body>) -> (StatusCode, Value) {
@@ -405,4 +405,57 @@ async fn an_idempotency_key_runs_one_request_at_a_time() {
     }
     let results = set.join_all().await;
     assert_eq!(results.iter().filter(|r| **r == Earlier::New).count(), 1, "{results:?}");
+}
+
+#[tokio::test]
+async fn a_later_chain_stage_takes_deploys_only_by_promotion_or_an_admins_bypass() {
+    let (s, mut peer) = site().await;
+    let pool = s.plane.pool.clone();
+    halite_deploy::agents::add(&pool, &"qa".parse().unwrap()).await.unwrap();
+    let qa = halite_deploy::agents::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
+    halite_deploy::agents::connected(&pool, qa, "203.0.113.5:4000", "0.1.0", &["vclubroom".parse().unwrap()])
+        .await
+        .unwrap();
+    halite_deploy::projects::add(&pool, "vclubroom-qa", qa, "vclubroom", &[]).await.unwrap();
+    halite_deploy::chains::add(&pool, "vclubroom", &["vclubroom-qa".into(), "vclubroom".into()])
+        .await
+        .unwrap();
+
+    let p = &s.provider;
+    let auth_time = now() - 10;
+    let phone = Phone::new();
+    let deploy = "/api/v1/projects/vclubroom/deploy";
+    let body = r#"{"version":"v1.3.0","confirm_major":false}"#;
+    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let (_, key) = register(&s, &deployer, &phone).await;
+    let key_id = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-42-{auth_time}");
+    let (status, v) = signed(&s, &deployer, &jti, &phone, &key_id, (deploy, deploy), body, "d-1").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("promotion_required")), "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("promotion from vclubroom-qa"), "{v}");
+
+    let admin = p.access("1", "admin-a", &["admin"], auth_time);
+    let (_, key) = register(&s, &admin, &phone).await;
+    let admin_key = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-1-{auth_time}");
+    let (status, v) = signed(&s, &admin, &jti, &phone, &admin_key, (deploy, deploy), body, "d-2").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("bypass_confirmation_required")), "{v}");
+    no_job_sent(&mut peer).await;
+    let bypass = r#"{"version":"v1.3.0","confirm_major":false,"bypass_gates":true}"#;
+    let (status, job) = signed(&s, &admin, &jti, &phone, &admin_key, (deploy, deploy), bypass, "d-3").await;
+    assert_eq!((status, &job["kind"]), (StatusCode::ACCEPTED, &json!("deploy")), "{job}");
+    assert!(matches!(next_job(&mut peer).await, ServerMessage::Deploy { .. }));
+    let bypassed: Vec<_> = halite_deploy::audit::recent(&pool, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "chain.bypass")
+        .map(|e| (e.actor, e.detail.unwrap_or_default()))
+        .collect();
+    assert_eq!(bypassed.len(), 1);
+    assert_eq!(bypassed[0].0, "admin-a");
+    assert!(
+        bypassed[0].1.ends_with("v1.3.0, not promoted from vclubroom-qa (chain vclubroom)"),
+        "{bypassed:?}"
+    );
 }
