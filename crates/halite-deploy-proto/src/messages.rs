@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{DataRef, Label, LogLine, Login, Pem, ProjectName, Token, Version, VersionLabel};
+use crate::types::{
+    DataRef, Description, DisplayName, ImageRef, Label, LogLine, Login, Pem, ProjectName, Token, Version,
+    VersionLabel,
+};
 
 /// Identifies a job (one deploy or rollback); assigned by the control plane.
 pub type JobId = u64;
@@ -134,6 +137,25 @@ pub struct DataExport {
     pub scrubbed: bool,
 }
 
+/// A project's definition as the agent's config gives it (epic F1, story S1): its display
+/// name, description and registry repositories. Scripts, environments and flags stay on the
+/// server and are never sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDefinition {
+    /// The project.
+    pub name: ProjectName,
+    /// How it's shown, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<DisplayName>,
+    /// What it is, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Description>,
+    /// Where its images come from (at most [`crate::MAX_IMAGES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageRef>,
+}
+
 /// Agent → control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -155,6 +177,11 @@ pub enum AgentMessage {
         /// `refresh_data = true`. Left out when empty, like `candidates`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refresh_data: Vec<ProjectName>,
+        /// How the projects that define any of it are shown and where their images come
+        /// from (epic F1, story S1): the agent's config is the source of truth. Left out
+        /// when empty, like `candidates`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        definitions: Vec<ProjectDefinition>,
     },
     /// First message of an enrolment connection (no client certificate yet): a one-time
     /// token and a certificate request for a key the agent generated itself.

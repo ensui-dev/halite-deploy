@@ -365,6 +365,27 @@ pub async fn set_refresh_data(
     Ok(())
 }
 
+/// Records the project definitions from an agent's hello (epic F1, story S1); definitions
+/// of projects it doesn't also list are dropped.
+///
+/// # Errors
+/// [`AgentError::Db`].
+pub async fn set_definitions(
+    pool: &PgPool,
+    id: i64,
+    projects: &[ProjectName],
+    definitions: &[halite_deploy_proto::ProjectDefinition],
+) -> Result<(), AgentError> {
+    let kept: Vec<&halite_deploy_proto::ProjectDefinition> =
+        definitions.iter().filter(|d| projects.contains(&d.name)).collect();
+    sqlx::query("UPDATE agents SET definitions = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Whether this agent declared that this project takes data refreshes.
 ///
 /// # Errors

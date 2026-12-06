@@ -27,6 +27,10 @@
 //!   `next_seq` as the `after_seq` cursor (up to 1000 lines a call).
 //! - **Versions:** a project's `versions_read_at` is when the registry was last read for
 //!   them (`null` before the first read).
+//! - **Projects defined on the agent** (epic F1, story S1): a project's `display_name` and
+//!   `description` come from its agent's config (`null` when not set there), and
+//!   `images_from` says whether its registry repositories are the agent's (`agent`) or
+//!   the ones stored in Halite Deploy (`deploy`).
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
@@ -380,6 +384,9 @@ async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<Jo
     let value = json!({
         "name": p.name,
         "server": p.agent_name,
+        "display_name": p.display_name,
+        "description": p.description,
+        "images_from": if p.images_from_agent { "agent" } else { "deploy" },
         "current_version": p.live,
         "last_deploy": last,
     });

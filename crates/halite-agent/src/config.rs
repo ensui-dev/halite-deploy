@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use halite_deploy_proto::ProjectName;
+use halite_deploy_proto::{Description, DisplayName, ImageRef, MAX_IMAGES, ProjectDefinition, ProjectName};
 use serde::Deserialize;
 
 /// Default location of the configuration file.
@@ -92,6 +92,16 @@ pub struct ProjectConfig {
     /// Limit for one deploy or rollback, e.g. `20m`, `90s`, `1h`. Default 30 minutes.
     #[serde(default, rename = "timeout")]
     timeout_text: Option<String>,
+    /// How apps show the project (epic F1, story S1). Default: its name.
+    #[serde(default)]
+    pub display_name: Option<DisplayName>,
+    /// What the project is, for people (epic F1, story S1).
+    #[serde(default)]
+    pub description: Option<Description>,
+    /// The registry repositories its images come from, e.g. `ghcr.io/owner/name` (epic
+    /// F1, story S1): apps read the versions there. At most 10.
+    #[serde(default)]
+    pub images: Vec<ImageRef>,
 }
 
 fn default_by_flag() -> String {
@@ -99,6 +109,19 @@ fn default_by_flag() -> String {
 }
 
 impl ProjectConfig {
+    /// What the agent reports about the project in its hello, if it defines any of it.
+    #[must_use]
+    pub fn definition(&self) -> Option<ProjectDefinition> {
+        (self.display_name.is_some() || self.description.is_some() || !self.images.is_empty()).then(|| {
+            ProjectDefinition {
+                name: self.name.clone(),
+                display_name: self.display_name.clone(),
+                description: self.description.clone(),
+                images: self.images.clone(),
+            }
+        })
+    }
+
     /// The deploy time limit.
     #[must_use]
     pub fn timeout(&self) -> Duration {
@@ -235,6 +258,15 @@ impl Config {
             {
                 problems.push(format!("project {name}: timeout {t:?} must be like 90s, 20m or 1h"));
             }
+            if p.images.len() > MAX_IMAGES {
+                problems.push(format!("project {name}: at most {MAX_IMAGES} images, not {}", p.images.len()));
+            }
+            let mut images = BTreeSet::new();
+            for image in &p.images {
+                if !images.insert(image) {
+                    problems.push(format!("project {name}: image {image} is listed more than once"));
+                }
+            }
         }
         problems
     }
@@ -335,6 +367,39 @@ mod tests {
         assert_eq!(p.timeout(), Duration::from_mins(20));
         assert_eq!(p.env["HOME"], "/home/deploy");
         assert!(c.validate().is_empty(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn a_project_defines_its_images_display_name_and_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = script(dir.path(), 0o755);
+        let base = format!("name = \"vclubroom\"\ndriver = \"script\"\nscript = \"{}\"\n", s.display());
+        let c = Config::parse(&with_project(&format!(
+            "{base}display_name = \"Virtual Clubroom\"\ndescription = \"\"\"The clubroom.\nFor 42 students.\"\"\"\nimages = [\"ghcr.io/ft-unix/vclubroom-backend\", \"ghcr.io/ft-unix/vclubroom-proxy\"]"
+        )))
+        .unwrap();
+        assert!(c.validate().is_empty(), "{:?}", c.validate());
+        let d = c.projects[0].definition().unwrap();
+        assert_eq!(d.display_name.unwrap().as_str(), "Virtual Clubroom");
+        assert_eq!(d.description.unwrap().as_str(), "The clubroom.\nFor 42 students.");
+        assert_eq!(d.images.len(), 2);
+
+        let plain = Config::parse(&with_project(&base)).unwrap();
+        assert_eq!(plain.projects[0].definition(), None, "nothing defined: nothing reported");
+        assert!(Config::parse(&with_project(&format!("{base}images = [\"NOT-AN-IMAGE\"]"))).is_err());
+        assert!(Config::parse(&with_project(&format!("{base}display_name = \" padded\""))).is_err());
+
+        let eleven: Vec<String> = (0..11).map(|i| format!("\"ghcr.io/a/i{i}\"")).collect();
+        let many = Config::parse(&with_project(&format!("{base}images = [{}]", eleven.join(", ")))).unwrap();
+        assert!(many.validate().iter().any(|p| p.contains("at most 10 images")), "{:?}", many.validate());
+        let twice =
+            Config::parse(&with_project(&format!("{base}images = [\"ghcr.io/a/x\", \"ghcr.io/a/x\"]")))
+                .unwrap();
+        assert!(
+            twice.validate().iter().any(|p| p.contains("listed more than once")),
+            "{:?}",
+            twice.validate()
+        );
     }
 
     #[test]

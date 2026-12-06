@@ -479,7 +479,8 @@ impl Hub {
                 "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
             );
         };
-        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data } = first
+        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data, definitions } =
+            first
         else {
             return End::Refused("expected hello".into());
         };
@@ -499,6 +500,9 @@ impl Hub {
         }
         if let Err(e) = agents::set_candidates(&self.pool, agent.id, &projects, &candidates).await {
             warn!("cannot record agent {}'s candidate projects: {e}", agent.name);
+        }
+        if let Err(e) = agents::set_definitions(&self.pool, agent.id, &projects, &definitions).await {
+            warn!("cannot record agent {}'s project definitions: {e}", agent.name);
         }
         let (commands, mut queued) = mpsc::channel(64);
         let (kick, mut kicked) = watch::channel(None);

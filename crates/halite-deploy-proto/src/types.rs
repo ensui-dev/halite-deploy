@@ -265,6 +265,103 @@ checked_string!(
     reference_char
 );
 
+/// Defines a string newtype checked by a function of the whole text.
+macro_rules! checked_text {
+    ($(#[$doc:meta])* $name:ident, $kind:literal, $rule:literal, $check:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            /// The text.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = InvalidValue;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                let check: fn(&str) -> bool = $check;
+                if check(s) { Ok(Self(s.to_owned())) } else { Err(InvalidValue::new($kind, s, $rule)) }
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = InvalidValue;
+            fn try_from(s: String) -> Result<Self, Self::Error> {
+                s.parse()
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(v: $name) -> Self {
+                v.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+/// The most registry repositories one project lists.
+pub const MAX_IMAGES: usize = 10;
+
+/// Whether `image` is a registry repository reference like `ghcr.io/owner/name`: lowercase
+/// letters, digits and `. - _ / :`, with a `/`, at most 200 bytes, not starting with
+/// `/ . -`, without `..`.
+#[must_use]
+pub fn valid_image(image: &str) -> bool {
+    !image.is_empty()
+        && image.len() <= 200
+        && image.contains('/')
+        && image.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_/:".contains(&b))
+        && !image.starts_with(['/', '.', '-'])
+        && !image.contains("..")
+}
+
+checked_text!(
+    /// A registry repository the project's images come from, e.g. `ghcr.io/owner/name`
+    /// (epic F1, story S1): see [`valid_image`].
+    ImageRef,
+    "image",
+    "expected a registry repository like ghcr.io/owner/name (lowercase, at most 200 characters)",
+    valid_image
+);
+
+/// 1–`max` characters, no control characters except those allowed, and no space or line
+/// break at either end.
+fn plain_text(s: &str, max: usize, newlines: bool) -> bool {
+    let count = s.chars().count();
+    (1..=max).contains(&count)
+        && s.trim() == s
+        && s.chars().all(|c| !c.is_control() || (newlines && c == '\n'))
+}
+
+checked_text!(
+    /// A project's display name (epic F1, story S1): 1–80 characters, no control
+    /// characters, no spaces at either end.
+    DisplayName,
+    "display name",
+    "expected 1-80 characters without control characters or spaces at either end",
+    |s| plain_text(s, 80, false)
+);
+
+checked_text!(
+    /// A project's description (epic F1, story S1): 1–500 characters, line breaks allowed
+    /// but no other control characters, no space or line break at either end.
+    Description,
+    "description",
+    "expected 1-500 characters, without control characters other than line breaks",
+    |s| plain_text(s, 500, true)
+);
+
 /// A one-time enrolment token: `hl1_` followed by 64 lowercase hex digits (256 random
 /// bits). It's a secret: [`fmt::Debug`] never shows it.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

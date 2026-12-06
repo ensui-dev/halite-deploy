@@ -102,7 +102,14 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             prop::collection::vec(project(), 0..3)
         )
             .prop_map(|(agent_version, protocol, projects, candidates, refresh_data)| {
-                AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data }
+                AgentMessage::Hello {
+                    agent_version,
+                    protocol,
+                    projects,
+                    candidates,
+                    refresh_data,
+                    definitions: vec![],
+                }
             }),
         (any::<u64>(), any::<u32>())
             .prop_map(|(uptime_s, load_milli)| AgentMessage::Heartbeat { uptime_s, load_milli }),
@@ -440,6 +447,7 @@ fn oversized_messages_are_not_encoded() {
         projects: lines,
         candidates: vec![],
         refresh_data: vec![],
+        definitions: vec![],
     };
     assert!(encode(&hello).is_err());
 }
@@ -466,7 +474,9 @@ fn older_messages_without_the_new_fields_still_parse() {
     let hello: AgentMessage =
         serde_json::from_str(r#"{"type":"hello","agent_version":"0.4.0","protocol":1,"projects":["app"]}"#)
             .unwrap();
-    assert!(matches!(hello, AgentMessage::Hello { refresh_data, .. } if refresh_data.is_empty()));
+    assert!(
+        matches!(hello, AgentMessage::Hello { refresh_data, definitions, .. } if refresh_data.is_empty() && definitions.is_empty())
+    );
     let result: AgentMessage = serde_json::from_str(
         r#"{"type":"job_result","job_id":1,"outcome":"succeeded","live":"v1.2.0","previous":null,"duration_ms":5,"message":null}"#,
     )
@@ -474,4 +484,44 @@ fn older_messages_without_the_new_fields_still_parse() {
     assert!(matches!(result, AgentMessage::JobResult { export: None, .. }));
     let text = serde_json::to_string(&result).unwrap();
     assert!(!text.contains("export"), "left out when absent: {text}");
+}
+
+#[test]
+fn project_definitions_are_checked_and_leave_out_what_isnt_set() {
+    use halite_deploy_proto::{Description, DisplayName, ImageRef, ProjectDefinition};
+    for ok in
+        ["ghcr.io/ft-unix/vclubroom-backend", "registry.example.net:5000/a/b", "docker.io/library/nginx"]
+    {
+        assert!(ok.parse::<ImageRef>().is_ok(), "{ok}");
+    }
+    for bad in
+        ["", "nginx", "GHCR.io/a/b", "/a/b", "-a/b", "a/../b", "a/b c", &format!("a/{}", "b".repeat(199))]
+    {
+        assert!(bad.parse::<ImageRef>().is_err(), "{bad:?}");
+    }
+    for ok in ["Virtual Clubroom", "Clubroom · QA", &"é".repeat(80)] {
+        assert!(ok.parse::<DisplayName>().is_ok(), "{ok}");
+    }
+    for bad in ["", " padded", "padded ", "two\nlines", "tab\there", &"é".repeat(81)] {
+        assert!(bad.parse::<DisplayName>().is_err(), "{bad:?}");
+    }
+    assert!("First line.\nSecond line.".parse::<Description>().is_ok());
+    assert!("bell\u{7}".parse::<Description>().is_err());
+    assert!("trailing\n".parse::<Description>().is_err());
+    assert!("x".repeat(501).parse::<Description>().is_err());
+
+    let d = ProjectDefinition {
+        name: "app".parse().unwrap(),
+        display_name: Some("The app".parse().unwrap()),
+        description: None,
+        images: vec!["ghcr.io/a/app".parse().unwrap()],
+    };
+    let text = serde_json::to_string(&d).unwrap();
+    assert!(!text.contains("description"), "{text}");
+    assert_eq!(serde_json::from_str::<ProjectDefinition>(&text).unwrap(), d);
+    assert!(serde_json::from_str::<ProjectDefinition>(r#"{"name":"app","images":["NOT VALID"]}"#).is_err());
+    assert!(
+        serde_json::from_str::<ProjectDefinition>(r#"{"name":"app","script":"/x"}"#).is_err(),
+        "no scripts"
+    );
 }

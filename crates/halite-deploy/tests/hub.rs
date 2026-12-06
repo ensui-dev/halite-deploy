@@ -47,6 +47,7 @@ async fn the_hello_records_which_projects_accept_candidate_versions() {
         projects: vec!["app".parse().unwrap(), "other".parse().unwrap()],
         candidates: vec!["app".parse().unwrap(), "not-listed".parse().unwrap()],
         refresh_data: vec![],
+        definitions: vec![],
     })
     .await;
     assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
@@ -138,6 +139,7 @@ async fn incompatible_and_silent_agents_are_dropped() {
         projects: vec![],
         candidates: vec![],
         refresh_data: vec![],
+        definitions: vec![],
     })
     .await;
     old.expect_refused("protocol 99 isn't supported").await;
@@ -696,4 +698,70 @@ async fn a_status_check_is_stored_and_reused_briefly() {
     let again = halite_deploy::status::check(&p.pool, Some(&p.hub), &row).await.unwrap();
     assert_eq!(again.at, checked.at, "a check within 10 s reuses the last answer");
     assert!(timeout(Duration::from_millis(300), peer.recv()).await.is_err());
+}
+
+#[tokio::test]
+async fn projects_take_their_images_and_description_from_the_agents_config() {
+    use halite_deploy_proto::ProjectDefinition;
+    let p = plane(fast()).await;
+    let id = enrol(&p, "prod").await;
+    let agent = agents::find(&p.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    // Projects are added for projects the agent reports: connect once first.
+    let mut peer = connect(&p, Some(&id)).await;
+    let hello = |definitions: Vec<ProjectDefinition>| AgentMessage::Hello {
+        agent_version: "0.7.0".parse().unwrap(),
+        protocol: PROTOCOL_VERSION,
+        projects: vec!["app".parse().unwrap(), "plain".parse().unwrap()],
+        candidates: vec![],
+        refresh_data: vec![],
+        definitions,
+    };
+    peer.send(&hello(vec![])).await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    halite_deploy::projects::add(&p.pool, "app", agent, "app", &["ghcr.io/old/app".to_owned()])
+        .await
+        .unwrap();
+    halite_deploy::projects::add(&p.pool, "plain", agent, "plain", &["ghcr.io/old/plain".to_owned()])
+        .await
+        .unwrap();
+    let app = halite_deploy::projects::find(&p.pool, "app").await.unwrap().unwrap();
+    assert_eq!((app.images.as_str(), app.images_from_agent), (r#"["ghcr.io/old/app"]"#, false));
+    assert_eq!(app.description, None);
+    drop(peer);
+    eventually(|| p.hub.connected().is_empty()).await;
+
+    let mut peer = connect(&p, Some(&id)).await;
+    peer.send(&hello(vec![
+        ProjectDefinition {
+            name: "app".parse().unwrap(),
+            display_name: Some("The app".parse().unwrap()),
+            description: Some("What people use.\nSecond line.".parse().unwrap()),
+            images: vec![
+                "ghcr.io/new/app-backend".parse().unwrap(),
+                "ghcr.io/new/app-proxy".parse().unwrap(),
+            ],
+        },
+        ProjectDefinition {
+            name: "not-listed".parse().unwrap(),
+            display_name: Some("Ignored".parse().unwrap()),
+            description: None,
+            images: vec![],
+        },
+    ]))
+    .await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    let app = halite_deploy::projects::find(&p.pool, "app").await.unwrap().unwrap();
+    let images: Vec<String> = serde_json::from_str(&app.images).unwrap();
+    assert_eq!(images, ["ghcr.io/new/app-backend", "ghcr.io/new/app-proxy"], "the agent's images win");
+    assert!(app.images_from_agent);
+    assert_eq!(app.display_name.as_deref(), Some("The app"));
+    assert_eq!(app.description.as_deref(), Some("What people use.\nSecond line."));
+    let plain = halite_deploy::projects::find(&p.pool, "plain").await.unwrap().unwrap();
+    assert_eq!((plain.images.as_str(), plain.images_from_agent), (r#"["ghcr.io/old/plain"]"#, false));
+    let (stored,): (String,) = sqlx::query_as("SELECT definitions FROM agents WHERE id = $1")
+        .bind(agent)
+        .fetch_one(&p.pool)
+        .await
+        .unwrap();
+    assert!(!stored.contains("not-listed"), "only listed projects are kept: {stored}");
 }

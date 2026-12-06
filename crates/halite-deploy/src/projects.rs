@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use crate::ca::unix_now;
 
 /// Most image repositories per project.
-pub const MAX_IMAGES: usize = 10;
+pub const MAX_IMAGES: usize = halite_deploy_proto::MAX_IMAGES;
 
 /// One project, with its agent's name and its last job.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -22,8 +22,15 @@ pub struct ProjectRow {
     pub agent_name: String,
     /// The project's name in the agent's configuration.
     pub agent_project: String,
-    /// Image repositories, as a JSON array.
+    /// Image repositories, as a JSON array: the agent's, where its config lists any for the
+    /// project (epic F1, story S1), otherwise the ones stored here.
     pub images: String,
+    /// Whether `images` come from the agent's config.
+    pub images_from_agent: bool,
+    /// The display name the agent's config gives the project, if any.
+    pub display_name: Option<String>,
+    /// The description the agent's config gives the project, if any.
+    pub description: Option<String>,
     /// What the last finished job left live, if known.
     pub live: Option<String>,
     /// The last job's state.
@@ -51,12 +58,7 @@ pub enum ProjectError {
 /// Whether an image repository reference looks right (`registry/path`, lowercase).
 #[must_use]
 pub fn valid_image(image: &str) -> bool {
-    !image.is_empty()
-        && image.len() <= 200
-        && image.contains('/')
-        && image.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_/:".contains(&b))
-        && !image.starts_with(['/', '.', '-'])
-        && !image.contains("..")
+    halite_deploy_proto::valid_image(image)
 }
 
 /// Adds a project for a project the agent reports.
@@ -137,12 +139,18 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
 /// The database error.
 pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
     sqlx::query_as::<_, ProjectRow>(
-        "SELECT p.id, p.name, p.agent_id, a.name AS agent_name, p.agent_project, p.images, \
+        "SELECT p.id, p.name, p.agent_id, a.name AS agent_name, p.agent_project, \
+                CASE WHEN jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0 THEN (d.def->'images')::text ELSE p.images END AS images, \
+                COALESCE(jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0, false) AS images_from_agent, \
+                d.def->>'display_name' AS display_name, \
+                d.def->>'description' AS description, \
                 (SELECT j.live FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \
                 (SELECT j.state FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_state, \
                 (SELECT j.requested_by FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_by, \
                 (SELECT j.created_at FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_at \
-         FROM projects p JOIN agents a ON a.id = p.agent_id ORDER BY p.name",
+         FROM projects p JOIN agents a ON a.id = p.agent_id \
+         LEFT JOIN LATERAL (SELECT e.value AS def FROM jsonb_array_elements(a.definitions::jsonb) e WHERE e.value->>'name' = p.agent_project LIMIT 1) d ON true \
+         ORDER BY p.name",
     )
     .fetch_all(pool)
     .await

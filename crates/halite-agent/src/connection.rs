@@ -142,6 +142,12 @@ impl Agent {
         self.config.projects.iter().filter(|p| p.refresh_data).map(|p| p.name.clone()).collect()
     }
 
+    /// The display names, descriptions and images the config defines (epic F1, story S1).
+    #[must_use]
+    pub fn definitions(&self) -> Vec<halite_deploy_proto::ProjectDefinition> {
+        self.config.projects.iter().filter_map(crate::config::ProjectConfig::definition).collect()
+    }
+
     /// The projects that accept candidate versions (`release_candidates = true`).
     #[must_use]
     pub fn candidates(&self) -> Vec<ProjectName> {
@@ -249,6 +255,7 @@ impl Agent {
             projects: self.projects(),
             candidates: self.candidates(),
             refresh_data: self.refresh_data(),
+            definitions: self.definitions(),
         };
         if let Err(e) = send(&mut wr, &hello).await {
             return End::Lost(format!("cannot send hello: {e}"));

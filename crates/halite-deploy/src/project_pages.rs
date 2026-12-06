@@ -848,7 +848,8 @@ async fn detail(
     let data_refresh = crate::refresh_pages::card(&state, &session, &p).await;
     let body = html! {
         p { a href="/projects" { "← Projects" } }
-        h1 { (p.name) }
+        h1 { (p.display_name.as_deref().unwrap_or(&p.name)) }
+        @if let Some(d) = &p.description { @for line in d.lines() { p { (line) } } }
         (ui::card("Project", &html! {
             p { "Runs on " strong { (p.agent_name) } " as " code { (p.agent_project) } "." }
             p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
@@ -872,6 +873,7 @@ async fn detail(
             }
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
+            @if p.images_from_agent { p.muted { "Defined in " (p.agent_name) "'s agent config." } }
         }))
         @if let Some(card) = &promotion { (card) }
         @if let Some(card) = &data_refresh { (card) }
