@@ -425,3 +425,154 @@ async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() 
         .collect();
     assert_eq!(toggles, ["ok off", "ok on", "denied on: no recent second factor"]);
 }
+
+/// Answers the next job this agent gets with success (and, for an export, this report).
+async fn finish_next_job(peer: &mut Peer, export: Option<(&str, bool)>) -> ServerMessage {
+    let m = loop {
+        match peer.recv().await {
+            ServerMessage::Ping {} => peer.send(&AgentMessage::Pong {}).await,
+            other => break other,
+        }
+    };
+    let job_id = match &m {
+        ServerMessage::Deploy { job_id, .. }
+        | ServerMessage::ExportData { job_id, .. }
+        | ServerMessage::ImportData { job_id, .. } => *job_id,
+        other => panic!("expected a job, got {other:?}"),
+    };
+    // A deploy leaves its version live, as a real agent's status check would say.
+    let live = match &m {
+        ServerMessage::Deploy { version, .. } => Some(version.to_string().parse().unwrap()),
+        _ => None,
+    };
+    peer.send(&AgentMessage::JobResult {
+        job_id,
+        outcome: halite_deploy_proto::Outcome::Succeeded,
+        live,
+        previous: None,
+        duration_ms: 10,
+        message: None,
+        export: export
+            .map(|(r, scrubbed)| halite_deploy_proto::DataExport { reference: r.parse().unwrap(), scrubbed }),
+    })
+    .await;
+    m
+}
+
+async fn refresh_state(pool: &sqlx::PgPool) -> (String, Option<String>) {
+    for _ in 0..100 {
+        let r: (String, Option<String>) =
+            sqlx::query_as("SELECT state, message FROM refreshes ORDER BY id DESC LIMIT 1")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if r.0 != "running" {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the refresh didn't end");
+}
+
+#[tokio::test]
+async fn admins_refresh_qa_from_production_through_the_scripts() {
+    let (w, mut qa, mut prod) = web().await;
+    let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
+    assert!(!get(&w, &admin, "/projects/app-qa").await.contains("Refresh from app-prod"), "off by default");
+
+    let (status, _, _) =
+        post(&w, &admin, "/chains/app/data", &format!("_csrf={csrf}&copy=1&unscrubbed=0")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let page = get(&w, &admin, "/projects/app-qa").await;
+    assert!(
+        page.contains("Refresh from app-prod") && page.contains("scrubbed of personal data by app-prod"),
+        "{page}"
+    );
+    assert!(get(&w, &admin, "/projects").await.contains("copies data"));
+
+    // Both projects must take data refreshes.
+    let (status, body, _) = post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("doesn't take data refreshes"), "{body}");
+    sqlx::query("UPDATE agents SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
+
+    // QA gets production's version first, then production exports and QA imports.
+    let (status, _, location) =
+        post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
+    assert_eq!((status, location.as_deref()), (StatusCode::SEE_OTHER, Some("/projects/app-qa")));
+    match finish_next_job(&mut qa, None).await {
+        ServerMessage::Deploy { version, by, .. } => {
+            assert_eq!((version.to_string(), by.as_str()), ("v1.2.0".into(), "admin-one"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match finish_next_job(&mut prod, Some(("s3://bucket/app/1.dump", true))).await {
+        ServerMessage::ExportData { unscrubbed, .. } => assert!(!unscrubbed),
+        other => panic!("{other:?}"),
+    }
+    match finish_next_job(&mut qa, None).await {
+        ServerMessage::ImportData { reference, .. } => {
+            assert_eq!(reference.as_str(), "s3://bucket/app/1.dump");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(refresh_state(&w.pool).await, ("succeeded".into(), None));
+    let page = get(&w, &admin, "/projects/app-qa").await;
+    assert!(page.contains("Last refreshed by admin-one") && page.contains("Import:"), "{page}");
+    let audit: Vec<String> =
+        audited(&w.pool, "chain.refresh").await.into_iter().map(|(_, o, d)| format!("{o} {d}")).collect();
+    assert!(audit[0].starts_with("ok refresh") && audit[0].ends_with("finished"), "{audit:?}");
+
+    // An export that reports an unscrubbed copy, on a chain that doesn't allow one, isn't imported.
+    let (status, _, _) = post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let _ = finish_next_job(&mut prod, Some(("s3://bucket/app/2.dump", false))).await;
+    let (state, message) = refresh_state(&w.pool).await;
+    assert_eq!(state, "failed");
+    assert!(message.unwrap().contains("isn't scrubbed"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), qa.recv())
+            .await
+            .map_or(true, |m| !matches!(m, ServerMessage::ImportData { .. })),
+        "nothing imported"
+    );
+
+    // Unscrubbed copies need their own setting; with it, the export is asked to allow one.
+    let (status, _, _) =
+        post(&w, &admin, "/chains/app/data", &format!("_csrf={csrf}&copy=1&unscrubbed=1")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(get(&w, &admin, "/projects").await.contains("unscrubbed data copies"));
+    let (status, _, _) = post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    match finish_next_job(&mut prod, Some(("s3://bucket/app/3.dump", false))).await {
+        ServerMessage::ExportData { unscrubbed, .. } => assert!(unscrubbed),
+        other => panic!("{other:?}"),
+    }
+    let _ = finish_next_job(&mut qa, None).await;
+    assert_eq!(refresh_state(&w.pool).await.0, "succeeded");
+}
+
+#[tokio::test]
+async fn refreshing_needs_an_admin_with_a_recent_second_factor() {
+    let (w, _qa, _prod) = web().await;
+    let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
+    let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
+    sqlx::query("UPDATE agents SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
+    sqlx::query("UPDATE sessions SET confirmed_at = confirmed_at - 3600").execute(&w.pool).await.unwrap();
+
+    let (status, _, _) =
+        post(&w, &admin, "/chains/app/data", &format!("_csrf={csrf}&copy=1&unscrubbed=0")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "allowing copies needs the second factor");
+    halite_deploy::chains::set_data(&w.pool, "app", true, false).await.unwrap();
+    let (status, _, _) =
+        post(&w, &deployer, "/projects/app-qa/data-refresh", &format!("_csrf={dcsrf}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "deployers can't");
+    let (status, body, _) = post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("second factor again"), "{body}");
+    let (status, _, _) =
+        post(&w, &admin, "/projects/app-prod/data-refresh", &format!("_csrf={csrf}&code=000000")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a wrong code");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM refreshes").fetch_one(&w.pool).await.unwrap();
+    assert_eq!(n, 0);
+}

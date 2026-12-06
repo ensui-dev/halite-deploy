@@ -635,6 +635,11 @@ async fn serve(config: Config) -> Result<(), String> {
     if let Some(s) = sso {
         state = state.with_sso(s);
     }
+    match halite_deploy::refresh::interrupted(&pool).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!("{n} data refresh(es) were interrupted by the restart"),
+        Err(e) => tracing::warn!("cannot end interrupted data refreshes: {e}"),
+    }
     tokio::spawn(halite_deploy::auto_promote::run(state.clone()));
     let app = router(state);
     let prune_pool = pool.clone();

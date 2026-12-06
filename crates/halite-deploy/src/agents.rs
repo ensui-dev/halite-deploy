@@ -344,6 +344,42 @@ pub async fn accepts_candidates(pool: &PgPool, id: i64, project: &str) -> Result
         .is_some_and(|names| names.iter().any(|n| n == project)))
 }
 
+/// Records which of the agent's projects take data refreshes (`refresh_data = true`, E7-S5),
+/// keeping only projects it reports.
+///
+/// # Errors
+/// [`AgentError::Db`].
+pub async fn set_refresh_data(
+    pool: &PgPool,
+    id: i64,
+    projects: &[ProjectName],
+    declared: &[ProjectName],
+) -> Result<(), AgentError> {
+    let names: Vec<&str> =
+        declared.iter().filter(|c| projects.contains(c)).map(ProjectName::as_str).collect();
+    sqlx::query("UPDATE agents SET refresh_data = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether this agent declared that this project takes data refreshes.
+///
+/// # Errors
+/// The database error.
+pub async fn takes_refresh_data(pool: &PgPool, id: i64, project: &str) -> Result<bool, sqlx::Error> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT refresh_data FROM agents WHERE id = $1 AND revoked_at IS NULL")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row
+        .and_then(|(json,)| serde_json::from_str::<Vec<String>>(&json).ok())
+        .is_some_and(|names| names.iter().any(|n| n == project)))
+}
+
 /// Records that an agent is still connected.
 ///
 /// # Errors

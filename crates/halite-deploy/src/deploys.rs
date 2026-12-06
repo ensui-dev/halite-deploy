@@ -419,6 +419,8 @@ fn summary(job: &JobRow, project: Option<&str>, admin_csrf: Option<&str>) -> Mar
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
     let what = match (job.action.as_str(), &job.version) {
         ("deploy", Some(v)) => format!("Deploy {v}"),
+        ("export", _) => "Data export".to_owned(),
+        ("import", _) => "Data import".to_owned(),
         _ => "Rollback".to_owned(),
     };
     html! {

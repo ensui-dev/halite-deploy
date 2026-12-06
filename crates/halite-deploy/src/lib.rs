@@ -23,6 +23,8 @@ pub mod migrate;
 pub mod project_pages;
 pub mod projects;
 pub mod promotion;
+pub mod refresh;
+pub mod refresh_pages;
 pub mod registry;
 pub mod secrets;
 pub mod servers;
