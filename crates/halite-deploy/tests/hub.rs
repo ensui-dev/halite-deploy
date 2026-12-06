@@ -764,4 +764,15 @@ async fn projects_take_their_images_and_description_from_the_agents_config() {
         .await
         .unwrap();
     assert!(!stored.contains("not-listed"), "only listed projects are kept: {stored}");
+    let (detail,): (String,) = sqlx::query_as(
+        "SELECT detail FROM audit_log WHERE action = 'agent.images' AND actor = 'agent:prod' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&p.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        detail,
+        "project app: images none (Halite Deploy's own) → ghcr.io/new/app-backend, ghcr.io/new/app-proxy",
+        "a server changing where versions are read from is audited"
+    );
 }

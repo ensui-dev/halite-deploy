@@ -366,7 +366,9 @@ pub async fn set_refresh_data(
 }
 
 /// Records the project definitions from an agent's hello (epic F1, story S1); definitions
-/// of projects it doesn't also list are dropped.
+/// of projects it doesn't also list are dropped. Returns the projects whose images changed,
+/// with their old and new images, for the audit log: a server's config can change which
+/// registry repositories a project's versions are read from.
 ///
 /// # Errors
 /// [`AgentError::Db`].
@@ -375,15 +377,40 @@ pub async fn set_definitions(
     id: i64,
     projects: &[ProjectName],
     definitions: &[halite_deploy_proto::ProjectDefinition],
-) -> Result<(), AgentError> {
-    let kept: Vec<&halite_deploy_proto::ProjectDefinition> =
-        definitions.iter().filter(|d| projects.contains(&d.name)).collect();
+) -> Result<Vec<String>, AgentError> {
+    use halite_deploy_proto::ProjectDefinition;
+    let kept: Vec<&ProjectDefinition> = definitions.iter().filter(|d| projects.contains(&d.name)).collect();
+    let (before,): (String,) =
+        sqlx::query_as("SELECT definitions FROM agents WHERE id = $1").bind(id).fetch_one(pool).await?;
+    let before: Vec<ProjectDefinition> = serde_json::from_str(&before).unwrap_or_default();
+    let images_of = |defs: &[&ProjectDefinition], name: &ProjectName| -> Vec<String> {
+        defs.iter()
+            .find(|d| &d.name == name)
+            .map_or_else(Vec::new, |d| d.images.iter().map(ToString::to_string).collect())
+    };
+    let before_refs: Vec<&ProjectDefinition> = before.iter().collect();
+    let mut names: Vec<&ProjectName> =
+        kept.iter().map(|d| &d.name).chain(before.iter().map(|d| &d.name)).collect();
+    names.sort();
+    names.dedup();
+    let changes = names
+        .into_iter()
+        .filter_map(|name| {
+            let (old, new) = (images_of(&before_refs, name), images_of(&kept, name));
+            (old != new).then(|| {
+                let show = |v: &[String]| {
+                    if v.is_empty() { "none (Halite Deploy's own)".to_owned() } else { v.join(", ") }
+                };
+                format!("project {name}: images {} → {}", show(&old), show(&new))
+            })
+        })
+        .collect();
     sqlx::query("UPDATE agents SET definitions = $1 WHERE id = $2")
         .bind(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()))
         .bind(id)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(changes)
 }
 
 /// Whether this agent declared that this project takes data refreshes.
