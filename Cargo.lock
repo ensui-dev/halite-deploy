@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "halite-agent"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "halite-core",
  "halite-deploy-proto",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "halite-deploy"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "halite-agent",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "halite-deploy-proto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "serde",
