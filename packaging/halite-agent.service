@@ -12,6 +12,10 @@ Type=exec
 User=@USER@
 ExecStartPre=/usr/local/bin/halite-agent check --config /etc/halite-agent/config.toml
 ExecStart=/usr/local/bin/halite-agent run --config /etc/halite-agent/config.toml
+# systemctl reload: checks the config first (a bad one fails the reload and changes
+# nothing), then the agent rereads its projects. [server] and state_dir need a restart.
+ExecReload=/usr/local/bin/halite-agent check --config /etc/halite-agent/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
 # Stopping (or upgrading) waits for a running deploy to finish: the agent closes its
