@@ -7,6 +7,7 @@ pub mod api;
 pub mod assets;
 pub mod audit;
 pub mod auto_deploy;
+pub mod auto_promote;
 pub mod backup;
 pub mod ca;
 pub mod chains;

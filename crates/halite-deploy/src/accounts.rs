@@ -119,8 +119,9 @@ impl Session {
 }
 
 /// Logins no account may have: they name the control plane's own actions in the job
-/// history and the audit log (`auto-deploy`: a chain's first stage getting a new version).
-pub const RESERVED_LOGINS: &[&str] = &["auto-deploy"];
+/// history and the audit log (`auto-deploy`: a chain's first stage getting a new version;
+/// `auto-promote`: a version moving on through a chain by itself).
+pub const RESERVED_LOGINS: &[&str] = &["auto-deploy", "auto-promote"];
 
 /// An account operation failed.
 #[derive(Debug, thiserror::Error)]

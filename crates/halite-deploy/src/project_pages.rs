@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/chains", post(add_chain))
         .route("/chains/{name}/remove", post(remove_chain))
         .route("/chains/{name}/gates", post(set_gates))
+        .route("/chains/{name}/auto-promote", post(set_auto_promote))
         .merge(detail_routes())
 }
 
@@ -80,7 +81,42 @@ fn table(state: &AppState, rows: &[ProjectRow], admin_csrf: Option<&str>) -> Mar
     ui::table(&headers, &body)
 }
 
-fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> Markup {
+/// How an admin can show a recent second factor, for turning auto-promote on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    /// The session passed a check within the last few minutes.
+    Done,
+    /// A local account: a fresh authenticator code in the form.
+    Code,
+    /// A Halite ID account: the round trip through `/auth/again`.
+    HaliteId,
+}
+
+fn auto_promote_form(c: &Chain, csrf: &str, confirm: Confirm) -> Markup {
+    html! {
+        @if c.auto_promote {
+            form.inline method="post" action=(format!("/chains/{}/auto-promote", c.name)) {
+                input type="hidden" name="_csrf" value=(csrf);
+                input type="hidden" name="on" value="0";
+                button.link type="submit" { "Turn off auto-promote" }
+            }
+        } @else if confirm == Confirm::HaliteId {
+            p.muted { "To turn on auto-promote, " a href="/auth/again?next=/projects" { "confirm it's you with Halite ID" } " first." }
+        } @else {
+            form.inline method="post" action=(format!("/chains/{}/auto-promote", c.name))
+                hx-confirm=(format!("Promote versions through chain {} automatically, without approval? Major versions still need a person.", c.name)) {
+                input type="hidden" name="_csrf" value=(csrf);
+                input type="hidden" name="on" value="1";
+                @if confirm == Confirm::Code {
+                    label { "Authenticator code" input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required; }
+                }
+                button.link type="submit" { "Turn on auto-promote" }
+            }
+        }
+    }
+}
+
+fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>, confirm: Confirm) -> Markup {
     let free: Vec<&ProjectRow> =
         rows.iter().filter(|p| !all.iter().any(|c| c.stages.contains(&p.name))).collect();
     ui::card(
@@ -102,8 +138,10 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> 
                                 }
                             },
                             html! {
+                                @if c.auto_promote { (ui::badge(Tone::Warn, "auto-promote")) " " }
                                 (chains::describe_gates(c))
                                 @if let Some(csrf) = admin_csrf {
+                                    (auto_promote_form(c, csrf, confirm))
                                     form.inline method="post" action=(format!("/chains/{}/gates", c.name)) {
                                         input type="hidden" name="_csrf" value=(csrf);
                                         label for=(format!("approver-{}", c.name)) { "Approved by" }
@@ -157,6 +195,13 @@ fn chains_card(rows: &[ProjectRow], all: &[Chain], admin_csrf: Option<&str>) -> 
 }
 
 async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Response {
+    let confirm = if session.recently_confirmed() {
+        Confirm::Done
+    } else if crate::accounts::uses_halite_id(&state.db, session.user.id).await.unwrap_or(false) {
+        Confirm::HaliteId
+    } else {
+        Confirm::Code
+    };
     let admin = session.user.role() >= Role::Admin;
     let rows = match projects::list(&state.db).await {
         Ok(r) => r,
@@ -196,7 +241,7 @@ async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Res
             }))
         }
         (table(state, &rows, admin.then_some(session.csrf.as_str())))
-        (chains_card(&rows, &all_chains, admin.then_some(session.csrf.as_str())))
+        (chains_card(&rows, &all_chains, admin.then_some(session.csrf.as_str()), confirm))
     };
     let status = if error.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
     html_response(status, ui::app_page("Projects", session, Nav::Projects, &body))
@@ -468,6 +513,89 @@ async fn set_gates(
         }
         Ok(false) => render(&state, &session, Some(&format!("There's no chain named {name}."))).await,
         Err(e) => render(&state, &session, Some(&e.to_string())).await,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AutoPromoteForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    on: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// Turns a chain's auto-promote on (admins, with a recent second factor or a fresh code) or
+/// off (admins).
+async fn set_auto_promote(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<AutoPromoteForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    let on = form.on == "1";
+    if on && !session.recently_confirmed() {
+        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
+        let ok = !form.code.is_empty()
+            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, form.code.trim())
+                .await
+                .is_ok();
+        if !ok {
+            let detail = "on: no recent second factor";
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "chain.auto_promote",
+                    target: Some(&name),
+                    outcome: Outcome::Denied,
+                    address: origin.address.as_deref(),
+                    detail: Some(detail),
+                },
+            )
+            .await;
+            let refused = html_response(
+                StatusCode::FORBIDDEN,
+                ui::app_page(
+                    "Not changed",
+                    &session,
+                    Nav::Projects,
+                    &html! { h1 { "Not changed" } p.error role="alert" { "Turning on auto-promote needs your second factor again: enter a fresh authenticator code, or confirm with Halite ID." } p { a href="/projects" { "Back to projects" } } },
+                ),
+            );
+            return refused;
+        }
+    }
+    match chains::set_auto_promote(&state.db, &name, on).await {
+        Ok(true) => {
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "chain.auto_promote",
+                    target: Some(&name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: Some(if on { "on" } else { "off" }),
+                },
+            )
+            .await;
+            Redirect::to("/projects").into_response()
+        }
+        Ok(false) => render(&state, &session, Some(&format!("There's no chain named {name}."))).await,
+        Err(e) => {
+            tracing::error!("cannot change auto-promote: {e}");
+            render(&state, &session, Some("Try again.")).await
+        }
     }
 }
 
