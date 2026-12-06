@@ -11,7 +11,7 @@ use axum::routing::get;
 use halite_core::About;
 use halite_deploy::config::HaliteIdConfig;
 use halite_deploy::{AppState, router};
-use halite_deploy_proto::ServerMessage;
+use halite_deploy_proto::{AgentMessage, ServerMessage};
 use http_body_util::BodyExt;
 use ring::rand::SystemRandom;
 use ring::signature::{
@@ -465,4 +465,107 @@ async fn a_later_chain_stage_takes_deploys_only_by_promotion_or_an_admins_bypass
         bypassed[0].1.ends_with("v1.3.0, not promoted from vclubroom-qa (chain vclubroom)"),
         "{bypassed:?}"
     );
+}
+
+#[tokio::test]
+async fn a_phone_approves_and_promotes_through_the_gates() {
+    let (s, mut prod) = site().await;
+    let pool = s.plane.pool.clone();
+    let id = enrol(&s.plane, "qa").await;
+    let mut qa = connect(&s.plane, Some(&id)).await;
+    qa.hello().await;
+    assert!(matches!(qa.recv().await, ServerMessage::Welcome { .. }));
+    let qa_id = halite_deploy::agents::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
+    halite_deploy::projects::add(&pool, "vclubroom-qa", qa_id, "vclubroom", &[]).await.unwrap();
+    let at = i64::try_from(now()).unwrap() - 60;
+    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'succeeded', 'v1.3.0', $2, $2)")
+        .bind(qa_id).bind(at).execute(&pool).await.unwrap();
+    halite_deploy::chains::add(&pool, "vclubroom", &["vclubroom-qa".into(), "vclubroom".into()])
+        .await
+        .unwrap();
+
+    let p = &s.provider;
+    let auth_time = now() - 10;
+    let phone = Phone::new();
+    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let (_, key) = register(&s, &deployer, &phone).await;
+    let key_id = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-42-{auth_time}");
+
+    let (status, qa_page) = send(&s, get_with("/api/v1/projects/vclubroom-qa", &deployer)).await;
+    assert_eq!(status, StatusCode::OK);
+    let promo = &qa_page["promotion"];
+    assert_eq!(
+        (&promo["to"], &promo["version"], &promo["approver_role"]),
+        (&json!("vclubroom"), &json!("v1.3.0"), &json!("admin")),
+        "{qa_page}"
+    );
+    assert_eq!((&promo["approved_by"], &promo["blockers"]), (&Value::Null, &json!([])), "{qa_page}");
+    let (_, prod_page) = send(&s, get_with("/api/v1/projects/vclubroom", &deployer)).await;
+    assert_eq!(
+        (&prod_page["promoted_from"], &prod_page["promotion"]),
+        (&json!("vclubroom-qa"), &Value::Null)
+    );
+
+    let approve = "/api/v1/projects/vclubroom/approve";
+    let promote = "/api/v1/projects/vclubroom/promote";
+    let body = r#"{"version":"v1.3.0","confirm_major":false}"#;
+    let (status, v) = signed(&s, &deployer, &jti, &phone, &key_id, (approve, approve), body, "a-1").await;
+    assert_eq!((status, &v["code"]), (StatusCode::FORBIDDEN, &json!("insufficient_role")), "{v}");
+    let (status, v) = signed(&s, &deployer, &jti, &phone, &key_id, (promote, promote), body, "p-1").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("not_approved")), "{v}");
+    let (status, v) = signed(
+        &s,
+        &deployer,
+        &jti,
+        &phone,
+        &key_id,
+        ("/api/v1/projects/vclubroom-qa/approve", "/api/v1/projects/vclubroom-qa/approve"),
+        body,
+        "a-2",
+    )
+    .await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("not_a_later_stage")), "{v}");
+
+    let admin = p.access("1", "admin-a", &["admin"], auth_time);
+    let (_, key) = register(&s, &admin, &phone).await;
+    let admin_key = key["key_id"].as_str().unwrap().to_owned();
+    let ajti = format!("jti-1-{auth_time}");
+    let (status, v) = signed(&s, &admin, &ajti, &phone, &admin_key, (approve, approve), body, "a-3").await;
+    assert_eq!(
+        (status, &v["approved_by"], &v["new"]),
+        (StatusCode::OK, &json!("admin-a"), &json!(true)),
+        "{v}"
+    );
+    let (status, v) = signed(&s, &admin, &ajti, &phone, &admin_key, (approve, approve), body, "a-4").await;
+    assert_eq!((status, &v["new"]), (StatusCode::OK, &json!(false)), "the first approval stays: {v}");
+
+    let answer = async {
+        let ServerMessage::Status { project } = qa.recv().await else { panic!("expected a status request") };
+        qa.send(&AgentMessage::StatusReport {
+            project,
+            live: Some("v1.3.0".parse().unwrap()),
+            previous: None,
+            healthy: true,
+            services: [("backend".parse().unwrap(), "healthy".parse().unwrap())].into(),
+        })
+        .await;
+    };
+    let ((status, job), ()) =
+        tokio::join!(signed(&s, &deployer, &jti, &phone, &key_id, (promote, promote), body, "p-2"), answer);
+    assert_eq!((status, &job["kind"]), (StatusCode::ACCEPTED, &json!("deploy")), "{job}");
+    match next_job(&mut prod).await {
+        ServerMessage::Deploy { version, by, .. } => {
+            assert_eq!((version.to_string(), by.as_str()), ("v1.3.0".into(), "mario-f"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let promoted: Vec<_> = halite_deploy::audit::recent(&pool, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "chain.promote" && e.outcome == "ok")
+        .collect();
+    assert_eq!(promoted.len(), 1);
+    assert!(promoted[0].detail.as_deref().unwrap().contains("v1.3.0 from vclubroom-qa: job"), "{promoted:?}");
 }
