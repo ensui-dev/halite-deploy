@@ -58,6 +58,9 @@ struct ActionForm {
     csrf: String,
     #[serde(default)]
     name: String,
+    /// A fresh authenticator code, for revoking (a recent second factor).
+    #[serde(default)]
+    code: String,
 }
 
 /// Checks the role and CSRF token for an admin action.
@@ -272,6 +275,16 @@ async fn revoke(
     let Ok(name) = name.parse::<halite_deploy_proto::ProjectName>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Revoking needs a recent second factor (the owner, 2026-12-06), like skipping gates.
+    if !session.recently_confirmed() {
+        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
+        let code = form.code.trim();
+        let confirmed = !code.is_empty()
+            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, code).await.is_ok();
+        if !confirmed {
+            return confirm_revoke(&state, &session, name.as_str(), !code.is_empty()).await;
+        }
+    }
     if crate::agents::revoke(&state.db, &name).await.is_ok() {
         record(&state, &session, "agent.revoke", name.as_str(), &origin).await;
         if let Some(hub) = &state.hub {
@@ -279,6 +292,29 @@ async fn revoke(
         }
     }
     Redirect::to("/servers").into_response()
+}
+
+/// The page asking an admin for a recent second factor before revoking `name`.
+async fn confirm_revoke(state: &AppState, session: &Session, name: &str, wrong_code: bool) -> Response {
+    let confirm = crate::project_pages::Confirm::of(state, session).await;
+    let body = html! {
+        h1 { "Revoke " (name) "?" }
+        p { (name) " is disconnected at once and can't reconnect until it's enrolled again. Revoking a server needs your second factor again." }
+        @if wrong_code { p.error role="alert" { "That code didn't work. Enter the current one from your authenticator." } }
+        @match confirm.field("/servers") {
+            Ok(field) => {
+                form method="post" action=(format!("/servers/{name}/revoke")) {
+                    input type="hidden" name="_csrf" value=(session.csrf);
+                    (field)
+                    button.danger type="submit" { "Revoke " (name) }
+                }
+            }
+            Err(link) => { p { "To revoke " (name) ": " (link) } }
+        }
+        p { a href="/servers" { "Back to servers" } }
+    };
+    let status = if wrong_code { StatusCode::FORBIDDEN } else { StatusCode::OK };
+    html_response(status, ui::app_page("Revoke a server", session, Nav::Servers, &body))
 }
 
 async fn record(
