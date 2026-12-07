@@ -26,20 +26,23 @@ export function jobStatus(state: JobState, abandonedBy?: string | null): { kind:
   return STATES[state];
 }
 
-/** The eight states in the order filters offer them, with their words. */
-export const JOB_STATES: readonly { state: JobState; label: string }[] = [
-  { state: "sent", label: "Waiting" },
-  { state: "running", label: "Running" },
-  { state: "lost", label: "Lost" },
-  { state: "succeeded", label: "Succeeded" },
-  { state: "failed", label: "Failed" },
-  { state: "rejected", label: "Not started: refused" },
-  { state: "busy", label: "Not started: busy" },
-  { state: "broken", label: "Broken" },
+/**
+ * What filters offer: pattern 6's seven words, so "Not started" covers both refused and busy
+ * (nothing ran either way). `states` is what the API's `state` filter takes, commas for several.
+ */
+export const STATE_FILTERS: readonly { value: string; label: string; states: readonly JobState[] }[] = [
+  { value: "waiting", label: "Waiting", states: ["sent"] },
+  { value: "running", label: "Running", states: ["running"] },
+  { value: "lost", label: "Lost", states: ["lost"] },
+  { value: "succeeded", label: "Succeeded", states: ["succeeded"] },
+  { value: "failed", label: "Failed", states: ["failed"] },
+  { value: "not-started", label: "Not started", states: ["rejected", "busy"] },
+  { value: "broken", label: "Broken or abandoned", states: ["broken"] },
 ];
 
-export function isJobState(s: string | undefined): s is JobState {
-  return s !== undefined && s in STATES;
+/** The states a filter value stands for, or undefined for no (or an unknown) filter. */
+export function filterStates(value: string | undefined): readonly JobState[] | undefined {
+  return STATE_FILTERS.find((f) => f.value === value)?.states;
 }
 
 /** A duration as the voice rules write it: "42 s", "3 min 10 s", "1 h 5 min". */

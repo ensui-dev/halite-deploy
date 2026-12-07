@@ -5,7 +5,7 @@ import { FilterBar } from "@/components/filter-bar";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
 import { read, type Api } from "@/lib/api";
-import { JOB_STATES, isJobState, jobStatus } from "@/lib/jobs";
+import { STATE_FILTERS, filterStates, jobStatus } from "@/lib/jobs";
 
 export const metadata: Metadata = { title: "Projects" };
 
@@ -34,10 +34,11 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
   }
   const now = Date.now();
   const text = (query.q ?? "").trim().toLowerCase();
+  const states = filterStates(query.state);
   const shown = r.data.filter(
     (p) =>
       (!query.server || p.server === query.server) &&
-      (!isJobState(query.state) || p.last_deploy?.outcome === query.state) &&
+      (!states || (p.last_deploy !== null && states.includes(p.last_deploy.outcome))) &&
       (!text || p.name.toLowerCase().includes(text) || (p.display_name ?? "").toLowerCase().includes(text)),
   );
   const servers = [...new Set(r.data.map((p) => p.server))].sort();
@@ -46,7 +47,7 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
       <FilterBar
         filters={[
           { kind: "select", name: "server", label: "Server", all: "All servers", options: servers.map((s) => ({ value: s, label: s })) },
-          { kind: "select", name: "state", label: "Last job", all: "Any state", options: JOB_STATES.map((s) => ({ value: s.state, label: s.label })) },
+          { kind: "select", name: "state", label: "Last job", all: "Any state", options: STATE_FILTERS },
           { kind: "search", name: "q", label: "Search projects" },
         ]}
       />

@@ -325,6 +325,10 @@ async fn the_app_filters_history_and_reads_its_role() {
     assert_eq!(ids(&other), Vec::<i64>::new());
     let paged = call(&s, &format!("/api/v1/jobs?project=app&before={running}"), Some(&token), None).await;
     assert_eq!(ids(&paged), vec![done]);
+    let either = call(&s, "/api/v1/jobs?state=running,succeeded", Some(&token), None).await;
+    assert_eq!(ids(&either), vec![running, done], "several states, separated by commas");
+    let one_bad = call(&s, "/api/v1/jobs?state=succeeded,done", Some(&token), None).await;
+    assert_eq!(one_bad.status, StatusCode::BAD_REQUEST);
     let bad = call(&s, "/api/v1/jobs?state=done", Some(&token), None).await;
     assert_eq!((bad.status, &bad.body["errors"][0]["field"]), (StatusCode::BAD_REQUEST, &json!("state")));
     let empty = call(&s, "/api/v1/jobs?state=&project=", Some(&token), None).await;

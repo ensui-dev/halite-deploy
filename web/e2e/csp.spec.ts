@@ -104,6 +104,10 @@ test("the history page names jobs by their action and pages back", async ({ page
   await page.getByRole("link", { name: "Show older jobs" }).click();
   await expect(page).toHaveURL(/before=41/);
   await expect(page.getByRole("heading", { name: "No older jobs." })).toBeVisible();
+  await page.getByLabel("State").selectOption({ label: "Not started" });
+  await expect(page).toHaveURL(/state=not-started/);
+  await expect(page.getByRole("table").getByRole("link", { name: "Roll back shop" })).toBeVisible();
+  await expect(page.getByRole("table").getByRole("link", { name: "Deploy v1.4.2 to shop" })).toHaveCount(0);
   await page.goto("/history?state=failed");
   await expect(page.getByRole("heading", { name: "No jobs match these filters." })).toBeVisible();
 });

@@ -37,10 +37,10 @@
           {
             "name": "state",
             "in": "query",
-            "description": "Only jobs in this state.",
+            "description": "Only jobs in this state, or in any of several separated by commas (`rejected,busy`).",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/JobState"
+              "type": "string"
             }
           },
           {

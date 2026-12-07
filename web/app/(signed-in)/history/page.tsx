@@ -5,7 +5,7 @@ import { FilterBar } from "@/components/filter-bar";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
 import { read, type Api } from "@/lib/api";
-import { JOB_STATES, duration, isJobState, jobStatus, jobTitle } from "@/lib/jobs";
+import { STATE_FILTERS, duration, filterStates, jobStatus, jobTitle } from "@/lib/jobs";
 
 export const metadata: Metadata = { title: "History" };
 
@@ -27,7 +27,8 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
   const query = await searchParams;
   const api = new URLSearchParams();
   if (query.project) api.set("project", query.project);
-  if (isJobState(query.state)) api.set("state", query.state);
+  const states = filterStates(query.state);
+  if (states) api.set("state", states.join(","));
   if (query.by) api.set("requested_by", query.by);
   if (query.before && /^\d+$/.test(query.before)) api.set("before", query.before);
   const [jobs, projects] = await Promise.all([
@@ -48,7 +49,7 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
       <FilterBar
         filters={[
           { kind: "select", name: "project", label: "Project", all: "All projects", options: names.map((n) => ({ value: n, label: n })) },
-          { kind: "select", name: "state", label: "State", all: "Any state", options: JOB_STATES.map((s) => ({ value: s.state, label: s.label })) },
+          { kind: "select", name: "state", label: "State", all: "Any state", options: STATE_FILTERS },
           { kind: "search", name: "by", label: "Started by (login)" },
         ]}
       />

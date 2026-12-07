@@ -46,3 +46,12 @@ describe("time (voice rule 7)", () => {
     expect(exact(at(Date.UTC(2026, 11, 7, 14, 2)), "UTC")).toBe("7 December 2026 at 14:02 UTC");
   });
 });
+
+describe("state filters (pattern 6's words)", () => {
+  it("offers seven, with Not started covering refused and busy", async () => {
+    const { STATE_FILTERS, filterStates } = await import("./jobs");
+    expect(STATE_FILTERS.map((f) => f.label)).toEqual(["Waiting", "Running", "Lost", "Succeeded", "Failed", "Not started", "Broken or abandoned"]);
+    expect(filterStates("not-started")).toEqual(["rejected", "busy"]);
+    expect(filterStates("nonsense")).toBeUndefined();
+  });
+});

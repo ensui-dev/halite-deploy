@@ -29,6 +29,12 @@ const answers = {
   },
   "/api/v1/jobs?before=41": { items: [], next: null },
   "/api/v1/jobs?state=failed": { items: [], next: null },
+  "/api/v1/jobs?state=rejected%2Cbusy": {
+    items: [
+      { id: 41, project: "shop", kind: "rollback", version: "", state: "busy", by: "dee", started_at: 1765090000, finished_at: 1765090001, duration_ms: null, message: "Another job was running.", abandoned_by: null, abandoned_at: null },
+    ],
+    next: null,
+  },
 };
 
 createServer((req, res) => {
