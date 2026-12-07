@@ -56,3 +56,7 @@ The protocol parsers are fuzzed (`fuzz/`, needs the pinned nightly and cargo-fuz
 The shared crates come from [halite-common](https://github.com/ensui-dev/halite-common) by git tag; while it is private, CI reads the `HALITE_COMMON_TOKEN` secret (a read-only token for it).
 
 Licence: [MIT](LICENSE)
+
+## AI usage
+
+Halite is built with AI assistance, and every change is reviewed by a person before it is merged. See [AI_USAGE.md](AI_USAGE.md).
