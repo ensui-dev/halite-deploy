@@ -175,3 +175,8 @@ export function chainLine(p: Pick<Api["Project"], "promoted_from" | "promotion">
   if (from) return `Last stage of its chain, after ${from}`;
   return null;
 }
+
+/** The major-version acknowledgement (CD-4). */
+export function majorAcknowledgement(version: string): string {
+  return `${version} is a new major version. I've checked its release notes and the review is done.`;
+}

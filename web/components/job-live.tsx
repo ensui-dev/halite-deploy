@@ -2,7 +2,9 @@
 
 import { PageHeader, Section, Status } from "@halite/ui";
 import { useEffect, useRef, useState } from "react";
+import { ActionDialog } from "@/components/action-dialog";
 import { Output } from "@/components/output";
+import { abandonJob, deployVersion, rollBack } from "@/lib/actions";
 import { When } from "@/components/when";
 import type { Api } from "@/lib/api";
 import { announcement, duration, inProgress, jobStatus, jobTitle, logFileName, resultCopy, type JobUpdate } from "@/lib/jobs";
@@ -19,7 +21,7 @@ const RETRY_MS = [0, 5_000, 10_000, 30_000, 60_000];
  * job may still change. The status text is the page's one live region, and it speaks only when
  * the state changes.
  */
-export function JobLive({ initial, viewer, now }: { initial: Initial; viewer?: string; now: number }) {
+export function JobLive({ initial, viewer, role, now }: { initial: Initial; viewer?: string; role?: Api["RoleName"]; now: number }) {
   const [job, setJob] = useState(initial.job);
   const [lines, setLines] = useState(initial.lines);
   const [paused, setPaused] = useState(false);
@@ -115,6 +117,7 @@ export function JobLive({ initial, viewer, now }: { initial: Initial; viewer?: s
               {line}
             </p>
           ))}
+          {role && role !== "viewer" ? <JobActions job={job} admin={role === "admin"} /> : null}
           {job.abandoned_by ? (
             <p className="body">
               Abandoned by {job.abandoned_by}
@@ -134,4 +137,59 @@ export function JobLive({ initial, viewer, now }: { initial: Initial; viewer?: s
       </Section>
     </>
   );
+}
+
+/**
+ * What the person can do about a finished or lost job (pattern 6): after a failure, roll back
+ * only when the job left a different version live, otherwise deploy again; deploy again when
+ * nothing started; abandon a lost job (admins).
+ */
+function JobActions({ job, admin }: { job: Api["JobDetail"]; admin: boolean }) {
+  const changed = job.live_after && job.live_before && job.live_after !== job.live_before;
+  if (job.state === "lost" && admin) {
+    return (
+      <ActionDialog
+        trigger="Abandon job…"
+        title={`Abandon job ${job.id}?`}
+        confirmLabel="Abandon job"
+        pendingLabel="Abandoning…"
+        variant="danger"
+        run={(key) => abandonJob(job.id, key)}
+      >
+        <p>{job.project} is freed for new jobs. If the server reports later, its result is kept.</p>
+      </ActionDialog>
+    );
+  }
+  if (job.state === "failed" && changed && job.live_before) {
+    const back = job.live_before;
+    return (
+      <ActionDialog
+        trigger={`Roll back to ${back}…`}
+        title={`Roll back ${job.project} from ${job.live_after ?? job.version} to ${back}?`}
+        confirmLabel={`Roll back to ${back}`}
+        pendingLabel="Rolling back…"
+        run={(key) => rollBack(job.project, back, key)}
+      >
+        <p>The server restarts {job.project} with {back}.</p>
+      </ActionDialog>
+    );
+  }
+  if ((job.state === "failed" || job.state === "rejected" || job.state === "busy") && job.kind === "deploy" && job.version) {
+    return (
+      <ActionDialog
+        trigger="Deploy again…"
+        title={`Deploy ${job.version} to ${job.project} again?`}
+        confirmLabel={`Deploy ${job.version}`}
+        pendingLabel={`Deploying ${job.version}…`}
+        version={job.version}
+        run={(key, ack) => deployVersion(job.project, job.version, key, ack)}
+      >
+        <p>
+          {job.project} restarts with {job.version}. Requests may fail for a few seconds.
+          {job.live_after ?? job.live_before ? ` You can roll back to ${job.live_after ?? job.live_before} afterwards.` : ""}
+        </p>
+      </ActionDialog>
+    );
+  }
+  return null;
 }

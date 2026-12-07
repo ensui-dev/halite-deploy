@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: "Job" };
 /** Output lines per API call (the API's own page size). */
 const PAGE = 1000;
 
-/** CD-5: follow a deploy or rollback, understand the result. Read-only for now (step 2). */
+/** CD-5: follow a deploy or rollback, understand the result, act on it. */
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   return (
     <Suspense fallback={<Skeleton lines={4} label="Loading the job" />}>
@@ -43,7 +43,7 @@ async function JobView({ params }: { params: Promise<{ id: string }> }) {
     <JobLive
       initial={{ job: job.data, lines, nextSeq, done }}
       now={Date.now()}
-      {...("data" in viewer ? { viewer: viewer.data.login } : {})}
+      {...("data" in viewer ? { viewer: viewer.data.login, role: viewer.data.role } : {})}
     />
   );
 }
