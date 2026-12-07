@@ -13,7 +13,7 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3000",
     "typecheck": "next typegen && tsc --noEmit",
-    "lint": "eslint . && stylelint \"app/**/*.css\"",
+    "lint": "eslint . && stylelint \"{app,components}/**/*.css\"",
     "e2e": "playwright test",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "sources": "node scripts/check-sources.mjs",

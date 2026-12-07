@@ -35,7 +35,30 @@ const answers = {
     ],
     next: null,
   },
+  "/api/v1/jobs/42": {
+    id: 42, project: "shop", kind: "deploy", version: "v1.4.2", state: "succeeded", by: "dee", started_at: 1765099958, finished_at: 1765100000, duration_ms: 42000, message: null, abandoned_by: null, abandoned_at: null,
+    live_before: "v1.4.1", live_after: "v1.4.2",
+  },
+  "/api/v1/jobs/42/log/lines?after_seq=-1": {
+    lines: [
+      { seq: 1, stream: "stdout", text: "pulling images" },
+      { seq: 2, stream: "stderr", text: "warning: slow registry" },
+      { seq: 3, stream: "stdout", text: "started v1.4.2" },
+    ],
+    next_seq: 3,
+    done: true,
+  },
+  // Job 44 runs on the first read and has failed by the next: the job page's live updates.
+  "/api/v1/jobs/44": (n) => ({
+    id: 44, project: "shop", kind: "deploy", version: "v2.0.0", by: "dee", started_at: 1765100100, abandoned_by: null, abandoned_at: null, live_before: "v1.4.2",
+    ...(n === 0
+      ? { state: "running", finished_at: null, duration_ms: null, message: null, live_after: null }
+      : { state: "failed", finished_at: 1765100160, duration_ms: 60000, message: "Health check timed out after 60 s", live_after: "v1.4.2" }),
+  }),
+  "/api/v1/jobs/44/log/lines?after_seq=-1": { lines: [{ seq: 1, stream: "stdout", text: "pulling images" }], next_seq: 1, done: false },
+  "/api/v1/jobs/44/log/lines?after_seq=1": { lines: [{ seq: 2, stream: "stderr", text: "health check timed out" }], next_seq: 2, done: true },
 };
+const calls = {};
 
 createServer((req, res) => {
   const send = (status, body) => {
@@ -44,6 +67,9 @@ createServer((req, res) => {
   };
   if (req.headers["halite-frontend-secret"] !== secret) return send(401, { code: "invalid_frontend" });
   if (!(req.headers.cookie ?? "").split("; ").includes(cookie)) return send(401, { code: "invalid_token" });
-  const body = answers[req.url ?? ""];
+  const url = req.url ?? "";
+  const answer = answers[url];
+  calls[url] = (calls[url] ?? 0) + 1;
+  const body = typeof answer === "function" ? answer(calls[url] - 1) : answer;
   return body ? send(200, body) : send(404, { code: "not_found" });
 }).listen(Number(process.env.MOCK_API_PORT), "127.0.0.1");

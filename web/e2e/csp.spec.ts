@@ -111,3 +111,35 @@ test("the history page names jobs by their action and pages back", async ({ page
   await page.goto("/history?state=failed");
   await expect(page.getByRole("heading", { name: "No jobs match these filters." })).toBeVisible();
 });
+
+test("the job page says the result and shows the output", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/42");
+  await expect(page.getByRole("heading", { level: 1, name: "Deploy v1.4.2 to shop" })).toBeVisible();
+  await expect(page.getByText("Job 42 · Live before: v1.4.1 · Live after: v1.4.2")).toBeVisible();
+  await expect(page.getByText("Deployed v1.4.2. shop is running it.")).toBeVisible();
+  const output = page.getByRole("log", { name: "Output" });
+  await expect(output).toContainText("started v1.4.2");
+  await expect(output.getByText("error:", { exact: false })).toHaveCount(1);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download output" }).click();
+  expect((await download).suggestedFilename()).toBe("deploy-v1.4.2-shop-42.log");
+});
+
+test("a running job updates in place and announces only its new state", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/44");
+  await expect(page.getByRole("log", { name: "Output" })).toContainText("pulling images");
+  await expect(page.getByRole("status")).toHaveText("", { timeout: 1_000 });
+  await expect(page.getByRole("status")).toHaveText("Deploy v2.0.0 to shop failed: Health check timed out after 60 s", { timeout: 15_000 });
+  await expect(page.getByText("v1.4.2 is still live.")).toBeVisible();
+  await expect(page.getByRole("log", { name: "Output" })).toContainText("health check timed out");
+  await expect(page.getByRole("button", { name: "Jump to first error" })).toBeVisible();
+});
+
+test("a job that doesn't exist is not found", async ({ page }) => {
+  await signIn(page);
+  // The page has started streaming by then, so the status stays 200; the content says it.
+  await page.goto("/jobs/999");
+  await expect(page.getByText("This page could not be found.")).toBeVisible();
+});

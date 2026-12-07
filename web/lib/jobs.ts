@@ -54,3 +54,92 @@ export function duration(ms: number): string {
   const h = Math.floor(min / 60);
   return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
 }
+
+/** Whether a job may still change: waiting, running or lost (pattern 6's "in progress"). */
+export function inProgress(state: JobState): boolean {
+  return state === "sent" || state === "running" || state === "lost";
+}
+
+/** Text as a sentence: the server's messages don't always end with a full stop. */
+export function sentence(text: string): string {
+  const t = text.trim();
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+/** The output's file name (pattern 7): `deploy-v1.5.0-vclubroom-prod-42.log`. */
+export function logFileName(job: Pick<Job, "id" | "kind" | "version" | "project">): string {
+  const parts = job.kind === "rollback" ? ["rollback", job.project, job.id] : ["deploy", job.version, job.project, job.id];
+  return `${parts.join("-").replace(/[^\w.-]+/g, "_")}.log`;
+}
+
+type Detail = Api["JobDetail"];
+
+/** What the job page's poll gets (`/jobs/{id}/live`): the job, and its output after `after_seq`. */
+export type JobUpdate = { job: Detail; output: Api["LogLines"] };
+
+/**
+ * What the job page says about the result (CD-5, pattern 6): an optional title, said plainly to
+ * the person who started a job that didn't start, then sentences. Abandoned jobs are left to the
+ * page, which writes the time.
+ */
+export function resultCopy(job: Detail, viewer: string | undefined): { title?: string; lines: string[] } {
+  const live = job.live_after ?? job.live_before;
+  switch (job.state) {
+    case "sent":
+      return { lines: [`Waiting for ${job.project}.`] };
+    case "running":
+      return { lines: [] };
+    case "lost":
+      return { lines: ["The server disconnected during the job. It reports the result when it reconnects."] };
+    case "succeeded":
+      return {
+        lines: [
+          job.kind === "rollback"
+            ? `Rolled back. ${job.project} is running ${job.live_after ?? "the previous version"}.`
+            : `Deployed ${job.version}. ${job.project} is running it.`,
+        ],
+      };
+    case "failed": {
+      const lines = job.message ? [sentence(job.message)] : [];
+      if (job.live_after && job.live_before && job.live_after !== job.live_before) {
+        lines.push(`${job.project} is now running ${job.live_after}.`);
+      } else if (live) {
+        lines.push(`${live} is still live.`);
+      }
+      return { lines };
+    }
+    case "rejected":
+    case "busy": {
+      const what = job.kind === "rollback" ? `Roll back ${job.project}` : `Deploy ${job.version}`;
+      const reason =
+        job.state === "busy"
+          ? `Another job was running on ${job.project}, so nothing ran.`
+          : `${job.project} refused${job.message ? `: ${sentence(job.message)}` : "."} Check halite-host's config file on its server.`;
+      return job.by === viewer ? { title: `${what} didn't start`, lines: [reason] } : { lines: [reason] };
+    }
+    case "broken":
+      return { lines: job.abandoned_by ? [] : [`The job stopped and can't finish${job.message ? `: ${sentence(job.message)}` : "."}`] };
+  }
+}
+
+/** What the page's one live region says when a job's state changes (pattern 6), never otherwise. */
+export function announcement(job: Pick<Job, "kind" | "version" | "project" | "state" | "message">): string {
+  const title = jobTitle(job);
+  switch (job.state) {
+    case "sent":
+      return `${title} is waiting`;
+    case "running":
+      return `${title} started`;
+    case "lost":
+      return `${title} lost`;
+    case "succeeded":
+      return `${title} succeeded`;
+    case "failed":
+      return job.message ? `${title} failed: ${job.message}` : `${title} failed`;
+    case "rejected":
+    case "busy":
+      return `${title} didn't start`;
+    case "broken":
+      return `${title} broken`;
+  }
+}
