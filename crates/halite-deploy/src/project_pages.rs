@@ -755,6 +755,7 @@ pub fn detail_routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{name}", get(detail))
         .route("/projects/{name}/refresh", post(refresh))
+        .route("/projects/{name}/images/accept", post(accept_images))
         .route("/projects/{name}/status", post(check_status))
         .route("/projects/{name}/webhook", post(new_webhook))
         .route("/hooks/registry/{name}", post(webhook))
@@ -873,7 +874,19 @@ async fn detail(
             }
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
-            @if p.images_from_agent { p.muted { "Defined in " (p.agent_name) "'s agent config." } }
+            @if let Some(pending) = p.pending_images.as_deref().and_then(|j| serde_json::from_str::<Vec<String>>(j).ok()) {
+                div role="status" {
+                    p { (p.agent_name) "'s agent config lists other images: " @for (i, img) in pending.iter().enumerate() { @if i > 0 { ", " } code { (img) } } "." }
+                    p { "Versions are still read from the images above until an admin accepts these. Their tags would be visible to everyone who can see this project." }
+                    @if admin {
+                        form method="post" action=(format!("/projects/{}/images/accept", p.name)) {
+                            input type="hidden" name="_csrf" value=(session.csrf);
+                            input type="hidden" name="images" value=(pending.join("\n"));
+                            button type="submit" { "Accept these images" }
+                        }
+                    }
+                }
+            }
         }))
         @if let Some(card) = &promotion { (card) }
         @if let Some(card) = &data_refresh { (card) }
@@ -1031,6 +1044,62 @@ async fn refresh(
         .await;
     }
     Redirect::to(&format!("/projects/{name}")).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AcceptImagesForm {
+    #[serde(rename = "_csrf")]
+    csrf: String,
+    images: String,
+}
+
+/// Accepts the image repositories the project's agent lists (epic F1, story S1): admins only.
+async fn accept_images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<AcceptImagesForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    if session.user.role() < Role::Admin {
+        return (StatusCode::FORBIDDEN, "Forbidden: only admins can accept a project's images.")
+            .into_response();
+    }
+    let images: Vec<String> = form.images.lines().map(str::to_owned).collect();
+    match projects::accept_images(&state.db, &name, &images).await {
+        Ok(true) => {
+            let detail = format!("images {}", images.join(", "));
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "project.images.accept",
+                    target: Some(&name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: Some(&detail),
+                },
+            )
+            .await;
+            Redirect::to(&format!("/projects/{name}")).into_response()
+        }
+        Ok(false) => (
+            StatusCode::CONFLICT,
+            "Not changed: the agent lists other images now. Go back and reload the project.",
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!("accepting images: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn new_webhook(
