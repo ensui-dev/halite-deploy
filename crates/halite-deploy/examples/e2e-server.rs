@@ -122,4 +122,27 @@ async fn seed(pool: &PgPool) {
             .expect("a line");
         }
     }
+    // shop's last health check predates v1.4.2, so it no longer says what's live; blog's is fresh.
+    for (project, at, live, services) in [
+        ("shop", t - 3 * 86_400 + 600, "v1.4.1", r#"{"web":"running","worker":"running"}"#),
+        ("blog", t - 180, "v0.2.0", r#"{"web":"running"}"#),
+    ] {
+        sqlx::query(
+            "INSERT INTO project_status (project_id, checked_at, healthy, live, services) \
+             SELECT id, $2, true, $3, $4 FROM projects WHERE name = $1",
+        )
+        .bind(project)
+        .bind(at)
+        .bind(live)
+        .bind(services)
+        .execute(pool)
+        .await
+        .expect("a health check");
+    }
+    sqlx::query("UPDATE hosts SET definitions = $2 WHERE id = $1")
+        .bind(host)
+        .bind(r#"[{"name":"shop","timeout":"20m"},{"name":"blog"}]"#)
+        .execute(pool)
+        .await
+        .expect("the definitions");
 }

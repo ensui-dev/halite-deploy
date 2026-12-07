@@ -309,5 +309,18 @@ async fn deployers_check_a_projects_health_from_its_page() {
     let (resp, ()) = tokio::join!(post_raw(&w, &cookie, "/projects/vclubroom/status", &form), host);
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
-    assert!(page.contains(">healthy<") && page.contains("backend") && page.contains("Checked "), "{page}");
+    assert!(page.contains(">Healthy<") && page.contains("backend") && page.contains("Checked "), "{page}");
+
+    // A deploy that finished after the check: the check no longer says what's live.
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) SELECT host_id, project, 'deploy', 'v1.3.0', 'later', 'succeeded', 'v1.3.0', 2, extract(epoch from now())::bigint + 60 FROM jobs LIMIT 1")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
+    assert!(page.contains("Live: <code>v1.3.0</code>"), "the project card: {page}");
+    assert!(page.contains(", before <code>v1.3.0</code> was deployed."), "{page}");
+    assert!(
+        !page.contains(">Healthy<") && !page.contains("Live: <code>v1.2.0</code>"),
+        "no stale health or live version: {page}"
+    );
 }

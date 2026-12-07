@@ -846,6 +846,9 @@ async fn detail(
     .await
     .unwrap_or_default();
     let last_status = crate::status::last(&state.db, p.id).await.ok().flatten();
+    // The newest finished job that left a version live: a status check older than it no
+    // longer says what's live.
+    let deployed = recent.iter().find_map(|r| r.job.live.as_deref().zip(r.job.finished_at));
     let promoted_from = crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name);
     let promotion = promotion_card(&state, &session, &p).await;
     let data_refresh = crate::refresh_pages::card(&state, &session, &p).await;
@@ -875,13 +878,13 @@ async fn detail(
                 }
             }
             @let images = images_of(&p);
-            @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
-            @if let Some(t) = &p.timeout { p { "Deploy time limit: " (t) } }
+            @if !images.is_empty() { p { "Registry repositories: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
+            @if let Some(t) = &p.timeout { p { "Timeout: " (crate::project_editor::timeout_words(t)) } }
         }))
         @if admin { (ui::card("Settings", &crate::project_editor::card(&state, &p, &session.csrf, updated.settings.is_some()))) }
         @if let Some(card) = &promotion { (card) }
         @if let Some(card) = &data_refresh { (card) }
-        (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
+        (ui::card("Health", &status_markup(last_status.as_ref(), deployed, can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
         (ui::card("Versions", &html! {
             @if updated.registry.is_some() { p role="status" { "Registry repositories updated." } }
             @if let Some(pending) = pending_of(&p) { (pending_banner(&p, &pending, admin)) }
@@ -944,26 +947,40 @@ async fn promotion_card(state: &AppState, session: &Session, p: &ProjectRow) -> 
     Some(crate::promotion::card(&step, &report, session, target.as_ref()))
 }
 
-/// The health card: the last status the script reported, and a button to check now.
-fn status_markup(last: Option<&crate::status::Checked>, check: Option<(&str, &str)>) -> Markup {
+/// The health card: the last status the script reported, and a button to check now. A check
+/// older than the last deploy (`deployed`: its version and when it finished) isn't shown as
+/// what's live: it says when it ran instead (patterns 4b and 14).
+fn status_markup(
+    last: Option<&crate::status::Checked>,
+    deployed: Option<(&str, i64)>,
+    check: Option<(&str, &str)>,
+) -> Markup {
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
     html! {
         @match last.map(|c| (&c.result, c.at)) {
             None => { (ui::empty("Not checked yet. A check runs the script's status command on the server.")) }
+            Some((_, at)) if deployed.is_some_and(|(_, d)| at < d) => {
+                p {
+                    "Last checked " (ui::ago(Some(at), now)) ", before "
+                    code { (deployed.map_or("", |(v, _)| v)) } " was deployed."
+                }
+            }
             Some((Err(e), at)) => {
                 p.error role="alert" { "Couldn't check: " (e) }
                 p.muted { "Checked " (ui::ago(Some(at), now)) "." }
             }
             Some((Ok(s), at)) => {
                 p {
-                    @if s.healthy { (ui::badge(Tone::Good, "healthy")) } @else { (ui::badge(Tone::Bad, "unhealthy")) }
-                    " Live: " code { (s.live.as_deref().unwrap_or("nothing")) }
+                    @if s.healthy { (ui::badge(Tone::Good, "Healthy")) } @else { (ui::badge(Tone::Bad, "Unhealthy")) }
+                    " " span.muted { "Checked " (ui::ago(Some(at), now)) }
+                }
+                p {
+                    "Live: " code { (s.live.as_deref().unwrap_or("nothing")) }
                     @if let Some(prev) = &s.previous { ", before it " code { (prev) } }
                 }
                 @if !s.services.is_empty() {
-                    (ui::table(&["Service", "State"], &s.services.iter().map(|(k, v)| vec![html! { (k) }, html! { (v) }]).collect::<Vec<_>>()))
+                    (ui::table(&["Service", "State"], &s.services.iter().map(|(k, v)| vec![html! { (k) }, html! { (capitalised(v)) }]).collect::<Vec<_>>()))
                 }
-                p.muted { "Checked " (ui::ago(Some(at), now)) "." }
             }
         }
         @if let Some((name, csrf)) = check {
@@ -973,6 +990,12 @@ fn status_markup(last: Option<&crate::status::Checked>, check: Option<(&str, &st
             }
         }
     }
+}
+
+/// "running" → "Running": the script's words, as the page's.
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// Runs the script's status command on the server (deployers and admins) and shows the
@@ -1081,7 +1104,7 @@ fn repository_changes(current: &[String], pending: &[String]) -> Markup {
 fn pending_banner(p: &ProjectRow, pending: &[String], admin: bool) -> Markup {
     html! {
         div role="status" {
-            p.warning { (p.host_name) "'s host names other registry repositories. Deploy keeps reading the current ones until an admin accepts them." }
+            p.warning { (p.host_name) " names other registry repositories. Deploy keeps reading the current ones until an admin accepts them." }
             @if admin {
                 details {
                     summary { "Review…" }
@@ -1223,7 +1246,7 @@ async fn accept_images(
                 .ok()
                 .flatten()
                 .map_or_else(String::new, |p| p.host_name);
-            let problem = format!("{server}'s host changed this list a moment ago. Check the new list.");
+            let problem = format!("{server} changed this list a moment ago. Check the new list.");
             accept_page(&state, &session, &name, Some(&problem), StatusCode::CONFLICT, true).await
         }
         Err(e) => {
