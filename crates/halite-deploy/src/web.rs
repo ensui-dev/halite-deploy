@@ -135,8 +135,10 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::api::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::signin::check_origin))
-        .with_state(state);
-    halite_ui::web::harden(app, https)
+        .with_state(state.clone());
+    // The changelog upload routes take larger bodies than the dashboard's limit, so they're
+    // added after it, with their own limit, timeout and headers (see changelog_api).
+    halite_ui::web::harden(app, https).merge(crate::changelog_api::routes(state, https))
 }
 
 /// A page for people who aren't signed in (see [`crate::ui::public_page`]).

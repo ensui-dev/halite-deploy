@@ -13,12 +13,13 @@ publish = false
 
 [workspace.dependencies]
 halite-deploy-proto = { path = "crates/halite-deploy-proto" }
-halite-auth = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
-halite-core = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
-halite-ui = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
-halite-oidc = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
-halite-audit = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
-halite-db = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.5.0" }
+halite-auth = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-core = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-ui = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-oidc = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-audit = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-db = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0" }
+halite-changelog = { git = "https://github.com/ensui-dev/halite-common", tag = "v0.6.0", default-features = false }
 proptest = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

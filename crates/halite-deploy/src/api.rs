@@ -65,6 +65,14 @@
 //! approver role); `POST /projects/{next}/promote` `{version, confirm_major}` promotes it
 //! once the gates pass, checking the stage before's health afresh (deployers and admins).
 //! Both are signed actions like deploys.
+//!
+//! **Changelogs** (epic E8, story S2): `GET /changelogs/{slug}` (or
+//! `/projects/{name}/changelog`, the project's chain's) lists its releases, newest upload
+//! first, with the latest upload failure if no upload has succeeded since;
+//! `GET /changelogs/{slug}/releases/{version}` is one release as uploaded (halite-changelog's
+//! JSON, format 1, whose text must be escaped where shown). `POST
+//! /changelogs/{slug}/releases/{version}/reopen` lets CI upload a published version again
+//! (admins, signed). CI's uploads use an upload token, not a sign-in (see [`crate::changelog_api`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -104,7 +112,7 @@ pub struct Limits {
 
 impl Limits {
     /// Counts a request for `key`; `Err(seconds)` until the window ends once over `max`.
-    fn take(&self, key: &str, max: u32) -> Result<(), u64> {
+    pub(crate) fn take(&self, key: &str, max: u32) -> Result<(), u64> {
         let mut counts = self.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         if counts.len() > 10_000 {
@@ -144,12 +152,16 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{name}/approve", post(approve))
         .route("/projects/{name}/promote", post(promote))
         .route("/jobs/{id}/abandon", post(abandon))
+        .route("/changelogs/{slug}", get(changelog))
+        .route("/changelogs/{slug}/releases/{version}", get(changelog_release))
+        .route("/changelogs/{slug}/releases/{version}/reopen", post(reopen_release))
+        .route("/projects/{name}/changelog", get(project_changelog))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "not_found", "There's nothing here.") });
     Router::new().nest("/api/v1", v1)
 }
 
 /// An RFC 9457 problem document with the app's `code`.
-fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
+pub(crate) fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
     let body = json!({
         "type": "about:blank",
         "title": status.canonical_reason().unwrap_or("Error"),
@@ -180,7 +192,7 @@ fn field_problem_value(field: &str, message: &str) -> (StatusCode, Value) {
     )
 }
 
-fn field_problem(field: &str, message: &str) -> Response {
+pub(crate) fn field_problem(field: &str, message: &str) -> Response {
     let (status, value) = field_problem_value(field, message);
     let mut resp = (status, value.to_string()).into_response();
     resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
@@ -188,7 +200,7 @@ fn field_problem(field: &str, message: &str) -> Response {
     resp
 }
 
-fn limited(seconds: u64) -> Response {
+pub(crate) fn limited(seconds: u64) -> Response {
     let mut resp =
         problem(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Too many requests; wait a moment.");
     if let Ok(v) = HeaderValue::from_str(&seconds.to_string()) {
@@ -344,7 +356,7 @@ async fn caller(state: &AppState, headers: &HeaderMap, origin: &Origin) -> Resul
     Ok(Caller { user_id: id, login, role, client_id: at.client_id, jti: at.jti, auth_time: at.auth_time })
 }
 
-fn server_error(e: &impl std::fmt::Display) -> Response {
+pub(crate) fn server_error(e: &impl std::fmt::Display) -> Response {
     tracing::error!("API: {e}");
     problem(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
 }
@@ -1628,6 +1640,156 @@ async fn abandon(
                 ),
                 _ => problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such job."),
             },
+            Err(e) => {
+                tracing::error!("API: {e}");
+                problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
+            }
+        }
+    })
+    .await
+}
+
+/// A changelog for the app: what it belongs to, its releases (newest upload first), and
+/// the latest upload failure if no upload has succeeded since (E8-S2).
+async fn changelog_json(state: &AppState, c: &crate::changelogs::Changelog) -> Result<Value, sqlx::Error> {
+    let releases = crate::changelogs::releases(&state.db, c.id).await?;
+    let failure = crate::changelogs::last_failure(&state.db, c.id).await?;
+    Ok(json!({
+        "slug": c.slug,
+        "chain": c.chain,
+        "projects": c.projects,
+        "releases": releases.iter().map(|r| json!({
+            "version": r.version,
+            "date": r.date,
+            "entries": r.entries,
+            "breaking": r.breaking,
+            "uploaded_by": r.uploaded_by,
+            "uploaded_at": r.uploaded_at,
+            "reopened_at": r.reopened_at,
+        })).collect::<Vec<_>>(),
+        "last_failure": failure.map(|f| json!({ "version": f.version, "reason": f.reason, "at": f.at })),
+    }))
+}
+
+async fn changelog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(slug): Path<String>,
+) -> Response {
+    if let Err(r) = caller(&state, &headers, &origin).await {
+        return *r;
+    }
+    match crate::changelogs::by_slug(&state.db, &slug).await {
+        Ok(Some(c)) => match changelog_json(&state, &c).await {
+            Ok(v) => json_answer(&headers, &v),
+            Err(e) => server_error(&e),
+        },
+        Ok(None) => problem(StatusCode::NOT_FOUND, "not_found", "There's no changelog with this name."),
+        Err(e) => server_error(&e),
+    }
+}
+
+/// The changelog a project shows (its chain's, or its own).
+async fn project_changelog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(r) = caller(&state, &headers, &origin).await {
+        return *r;
+    }
+    match crate::changelogs::of_project(&state.db, &name).await {
+        Ok(Some(c)) => match changelog_json(&state, &c).await {
+            Ok(v) => json_answer(&headers, &v),
+            Err(e) => server_error(&e),
+        },
+        Ok(None) => problem(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "This project has no changelog yet. An admin makes one with its first upload token.",
+        ),
+        Err(e) => server_error(&e),
+    }
+}
+
+/// One release as uploaded (`release` is halite-changelog's JSON, format 1).
+async fn changelog_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path((slug, version)): Path<(String, String)>,
+) -> Response {
+    if let Err(r) = caller(&state, &headers, &origin).await {
+        return *r;
+    }
+    let c = match crate::changelogs::by_slug(&state.db, &slug).await {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return problem(StatusCode::NOT_FOUND, "not_found", "There's no changelog with this name.");
+        }
+        Err(e) => return server_error(&e),
+    };
+    match crate::changelogs::release(&state.db, c.id, &version).await {
+        Ok(Some((row, release))) => {
+            let release: Value = serde_json::from_str(&release).unwrap_or(Value::Null);
+            json_answer(
+                &headers,
+                &json!({
+                    "version": row.version,
+                    "uploaded_by": row.uploaded_by,
+                    "uploaded_at": row.uploaded_at,
+                    "reopened_at": row.reopened_at,
+                    "release": release,
+                }),
+            )
+        }
+        Ok(None) => problem(StatusCode::NOT_FOUND, "not_found", "This changelog has no such version."),
+        Err(e) => server_error(&e),
+    }
+}
+
+/// Reopens a published version so CI may upload it again (admins, signed).
+async fn reopen_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path((slug, version)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Admin).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let c = match crate::changelogs::by_slug(&state.db, &slug).await {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return problem_value(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "There's no changelog with this name.",
+                );
+            }
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        };
+        match crate::changelogs::reopen(&state.db, c.id, &version).await {
+            Ok(true) => {
+                let detail =
+                    format!("{version} may be uploaded again, signed by device key {}", signed.key_id);
+                let target = format!("changelog {}", c.slug);
+                record_action(&state, &caller, &origin, "changelog.reopen", &target, Outcome::Ok, &detail)
+                    .await;
+                (StatusCode::OK, json!({ "slug": c.slug, "version": version, "reopened": true }))
+            }
+            Ok(false) => {
+                problem_value(StatusCode::NOT_FOUND, "not_found", "This changelog has no such version.")
+            }
             Err(e) => {
                 tracing::error!("API: {e}");
                 problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")

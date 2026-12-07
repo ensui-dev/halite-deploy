@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -613,8 +622,8 @@ dependencies = [
 
 [[package]]
 name = "halite-audit"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "sqlx",
  "tracing",
@@ -622,25 +631,37 @@ dependencies = [
 
 [[package]]
 name = "halite-auth"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "argon2",
  "ring",
 ]
 
 [[package]]
+name = "halite-changelog"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
+dependencies = [
+ "regex",
+ "ring",
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "halite-core"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "halite-db"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "ring",
  "rustix",
@@ -657,6 +678,7 @@ dependencies = [
  "axum",
  "halite-audit",
  "halite-auth",
+ "halite-changelog",
  "halite-core",
  "halite-db",
  "halite-deploy-proto",
@@ -681,6 +703,7 @@ dependencies = [
  "tokio-stream",
  "toml",
  "tower",
+ "tower-http",
  "tracing",
  "tracing-subscriber",
  "x509-parser",
@@ -721,8 +744,8 @@ dependencies = [
 
 [[package]]
 name = "halite-oidc"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "bytes",
  "http",
@@ -739,8 +762,8 @@ dependencies = [
 
 [[package]]
 name = "halite-ui"
-version = "0.5.0"
-source = "git+https://github.com/ensui-dev/halite-common?tag=v0.5.0#ae97ac931cb0b80005794935adcf7137d5f91365"
+version = "0.6.0"
+source = "git+https://github.com/ensui-dev/halite-common?tag=v0.6.0#30ae0b8dfa8c71b6392847a4c53043fbea105526"
 dependencies = [
  "axum",
  "maud",
@@ -1472,6 +1495,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
 ]
 
 [[package]]
