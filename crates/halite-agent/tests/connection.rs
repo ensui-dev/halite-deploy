@@ -8,7 +8,8 @@ use halite_agent::config::ServerConfig;
 use halite_agent::{Agent, Config, Timing};
 use halite_core::About;
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, LogLine, Outcome, PROTOCOL_VERSION, ServerMessage, decode, encode,
+    AgentMessage, FrameDecoder, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage, decode,
+    encode,
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -114,6 +115,12 @@ fn fast() -> Timing {
 }
 
 fn agent(pki: &Pki, timing: Timing) -> Agent {
+    let config = config(pki, "");
+    Agent::new(config, timing, About::new("halite-agent", "0.1.0")).unwrap()
+}
+
+/// The test agent's config, with `extra` appended (more projects, for instance).
+fn config(pki: &Pki, extra: &str) -> Config {
     let s = &pki.server;
     let text = format!(
         "state_dir = \"{state}\"\n[server]\naddress = \"{}\"\nname = \"{}\"\nca = \"{}\"\ncert = \"{}\"\nkey = \"{}\"\n\
@@ -126,9 +133,9 @@ fn agent(pki: &Pki, timing: Timing) -> Agent {
         state = pki.state_dir.display(),
         script = pki.script.display(),
     );
-    let config = Config::parse(&text).unwrap();
+    let config = Config::parse(&format!("{text}{extra}")).unwrap();
     assert_eq!(config.validate(), Vec::<String>::new());
-    Agent::new(config, timing, About::new("halite-agent", "0.1.0")).unwrap()
+    config
 }
 
 struct Running {
@@ -532,4 +539,40 @@ async fn stopping_waits_for_a_running_deploy_to_finish() {
     running.shutdown().await; // returns only once the deploy is done
     assert!(done.exists(), "the deploy finished before the agent stopped");
     assert!(asked.elapsed() >= Duration::from_millis(500), "{:?}", asked.elapsed());
+}
+
+#[tokio::test]
+async fn a_reload_says_hello_again_with_the_new_projects() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    let agent = agent(&pki, fast());
+    let reloader = agent.reloader();
+    let running = start(agent);
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+
+    let mut moved = config(&pki, "");
+    moved.state_dir = pki.state_dir.join("elsewhere");
+    assert!(reloader.reload(moved).unwrap_err().contains("restart"), "state_dir needs a restart");
+    let mut other_server = config(&pki, "");
+    other_server.server.address = "elsewhere.example.net:7443".into();
+    assert!(reloader.reload(other_server).unwrap_err().contains("restart"), "[server] needs a restart");
+
+    let extra = format!(
+        "\n[[project]]\nname = \"site\"\ndriver = \"script\"\nscript = \"{}\"\ndisplay_name = \"The site\"\nimages = [\"ghcr.io/a/site\"]\n",
+        pki.script.display()
+    );
+    reloader.reload(config(&pki, &extra)).unwrap();
+    peer.expect_closed().await;
+    let mut peer = accept(&l, &pki.acceptor).await;
+    match peer.recv().await {
+        AgentMessage::Hello { projects, definitions, .. } => {
+            let names: Vec<&str> = projects.iter().map(ProjectName::as_str).collect();
+            assert_eq!(names, ["vclubroom", "site"]);
+            assert_eq!(definitions.len(), 1);
+            assert_eq!(definitions[0].display_name.as_ref().unwrap().as_str(), "The site");
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+    running.shutdown().await;
 }

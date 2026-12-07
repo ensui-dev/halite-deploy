@@ -4,7 +4,7 @@
 //! - `halite-agent check [--config PATH]`: validate the configuration and certificates,
 //!   listing every problem, without connecting.
 //! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
-//!   until SIGTERM or Ctrl-C. Log level from `HALITE_LOG` (error, warn, info, debug).
+//!   until SIGTERM or Ctrl-C; SIGHUP (`systemctl reload`) rereads the projects. Log level from `HALITE_LOG` (error, warn, info, debug).
 //!
 //! Joining a control plane (as root, with the command `halite-deploy agent add` printed):
 //! - `halite-agent enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
@@ -29,7 +29,7 @@ use halite_agent::{Agent, Config, Timing, config, tls};
 use halite_core::About;
 use halite_deploy_proto::{Login, Outcome, ProjectName, Stream, Version};
 use tokio::sync::watch;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 const ABOUT: About = About::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 
@@ -209,6 +209,22 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("cannot start the runtime: {e}"))
 }
 
+/// Reloads the projects from the config file on each SIGHUP (`systemctl reload`). A
+/// config that doesn't load, or that changes `[server]` or `state_dir`, is refused with the
+/// reason logged, and the agent keeps the projects it had.
+async fn reload_on_hangup(path: PathBuf, reloader: halite_agent::connection::Reloader) {
+    let Ok(mut hangup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else {
+        warn!("cannot listen for SIGHUP: reload by restarting the agent");
+        return;
+    };
+    while hangup.recv().await.is_some() {
+        match Config::load(&path).map_err(|e| e.to_string()).and_then(|c| reloader.reload(c)) {
+            Ok(()) => info!("reloaded {}", path.display()),
+            Err(e) => error!("not reloaded, keeping the previous projects: {e}"),
+        }
+    }
+}
+
 async fn wait_for_signal() {
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -293,7 +309,10 @@ fn run(path: &Path) -> ExitCode {
         }
     };
     info!("{ABOUT} starting");
+    let reloader = agent.reloader();
+    let config_path = path.to_owned();
     let result = rt.block_on(async {
+        tokio::spawn(reload_on_hangup(config_path, reloader));
         let (tx, rx) = watch::channel(false);
         tokio::spawn(async move {
             wait_for_signal().await;

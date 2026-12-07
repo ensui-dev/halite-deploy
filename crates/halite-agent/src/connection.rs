@@ -21,7 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until, 
 use tracing::{error, info, warn};
 
 use crate::backoff::Backoff;
-use crate::config::Config;
+use crate::config::{Config, ProjectConfig};
 use crate::identity;
 use crate::lock::{LockError, ProjectLock};
 use crate::script::{self, Action};
@@ -68,6 +68,40 @@ impl Default for Timing {
     }
 }
 
+/// Reloads an agent's projects (epic F1, story S1: `systemctl reload halite-agent`).
+#[derive(Debug, Clone)]
+pub struct Reloader {
+    server: crate::config::ServerConfig,
+    state_dir: std::path::PathBuf,
+    projects: Arc<Mutex<Arc<Vec<ProjectConfig>>>>,
+    reloaded: Arc<Notify>,
+}
+
+impl Reloader {
+    /// Replaces the projects with those of a newly loaded (and validated) configuration,
+    /// then has the connection say hello again so the control plane sees them. Jobs
+    /// already running keep the settings they started with.
+    ///
+    /// # Errors
+    /// Why the new configuration can't be applied without a restart: `[server]` and
+    /// `state_dir` only change on a restart. The projects are left as they were.
+    pub fn reload(&self, new: Config) -> Result<(), String> {
+        if new.server != self.server {
+            return Err(
+                "[server] changed: restart the agent to apply it (systemctl restart halite-agent)".into()
+            );
+        }
+        if new.state_dir != self.state_dir {
+            return Err(
+                "state_dir changed: restart the agent to apply it (systemctl restart halite-agent)".into()
+            );
+        }
+        *self.projects.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(new.projects);
+        self.reloaded.notify_one();
+        Ok(())
+    }
+}
+
 /// How one connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
@@ -77,6 +111,8 @@ pub enum End {
     Refused(String),
     /// Connecting failed or the connection broke; retry with backoff.
     Lost(String),
+    /// The configuration was reloaded; say hello again at once.
+    Reloaded,
 }
 
 /// Channels between running jobs and the current connection.
@@ -95,8 +131,13 @@ const READ_BUF: usize = 16 * 1024;
 /// The agent: configuration, state, and the jobs it's running.
 #[derive(Debug, Clone)]
 pub struct Agent {
-    /// The loaded configuration.
+    /// The configuration loaded at start. Its projects are replaced by [`Agent::reload`];
+    /// read them with [`Agent::project_configs`].
     pub config: Config,
+    /// The projects as last loaded (epic F1, story S1: a reload replaces them).
+    projects: Arc<Mutex<Arc<Vec<ProjectConfig>>>>,
+    /// Signalled by a reload, so the connection says hello again with the new projects.
+    reloaded: Arc<Notify>,
     /// Connection timings.
     pub timing: Timing,
     /// This binary's name and version (sent in `Hello`).
@@ -120,6 +161,8 @@ impl Agent {
             warn!("{w}");
         }
         Ok(Self {
+            projects: Arc::new(Mutex::new(Arc::new(config.projects.clone()))),
+            reloaded: Arc::new(Notify::new()),
             config,
             timing,
             about,
@@ -130,28 +173,50 @@ impl Agent {
         })
     }
 
+    /// The projects as last loaded.
+    #[must_use]
+    pub fn project_configs(&self) -> Arc<Vec<ProjectConfig>> {
+        self.projects.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The project with this name, as last loaded.
+    fn project_config(&self, name: &ProjectName) -> Option<ProjectConfig> {
+        self.project_configs().iter().find(|p| &p.name == name).cloned()
+    }
+
+    /// A handle that reloads the projects from another task (on SIGHUP).
+    #[must_use]
+    pub fn reloader(&self) -> Reloader {
+        Reloader {
+            server: self.config.server.clone(),
+            state_dir: self.config.state_dir.clone(),
+            projects: self.projects.clone(),
+            reloaded: self.reloaded.clone(),
+        }
+    }
+
     /// The projects announced in `Hello`.
     #[must_use]
     pub fn projects(&self) -> Vec<ProjectName> {
-        self.config.projects.iter().map(|p| p.name.clone()).collect()
+        self.project_configs().iter().map(|p| p.name.clone()).collect()
     }
 
     /// The projects whose script takes data refreshes (`refresh_data = true`).
     #[must_use]
     pub fn refresh_data(&self) -> Vec<ProjectName> {
-        self.config.projects.iter().filter(|p| p.refresh_data).map(|p| p.name.clone()).collect()
+        self.project_configs().iter().filter(|p| p.refresh_data).map(|p| p.name.clone()).collect()
     }
 
     /// The display names, descriptions and images the config defines (epic F1, story S1).
     #[must_use]
     pub fn definitions(&self) -> Vec<halite_deploy_proto::ProjectDefinition> {
-        self.config.projects.iter().filter_map(crate::config::ProjectConfig::definition).collect()
+        self.project_configs().iter().filter_map(ProjectConfig::definition).collect()
     }
 
     /// The projects that accept candidate versions (`release_candidates = true`).
     #[must_use]
     pub fn candidates(&self) -> Vec<ProjectName> {
-        self.config.projects.iter().filter(|p| p.release_candidates).map(|p| p.name.clone()).collect()
+        self.project_configs().iter().filter(|p| p.release_candidates).map(|p| p.name.clone()).collect()
     }
 
     /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is
@@ -215,6 +280,10 @@ impl Agent {
                         backoff.reset();
                     }
                 }
+                End::Reloaded => {
+                    info!("configuration reloaded: connecting again with the new projects");
+                    continue;
+                }
             }
             let delay = backoff.next_delay();
             info!("reconnecting in {:.1} s", delay.as_secs_f64());
@@ -222,6 +291,18 @@ impl Agent {
                 () = sleep(delay) => {}
                 _ = shutdown.changed() => return Ok(()),
             }
+        }
+    }
+
+    /// The hello, with the projects as last loaded.
+    fn hello(&self) -> AgentMessage {
+        AgentMessage::Hello {
+            agent_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
+            protocol: PROTOCOL_VERSION,
+            projects: self.projects(),
+            candidates: self.candidates(),
+            refresh_data: self.refresh_data(),
+            definitions: self.definitions(),
         }
     }
 
@@ -249,15 +330,7 @@ impl Agent {
         let mut decoder = FrameDecoder::new();
         let mut buf = vec![0u8; READ_BUF];
 
-        let hello = AgentMessage::Hello {
-            agent_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
-            protocol: PROTOCOL_VERSION,
-            projects: self.projects(),
-            candidates: self.candidates(),
-            refresh_data: self.refresh_data(),
-            definitions: self.definitions(),
-        };
-        if let Err(e) = send(&mut wr, &hello).await {
+        if let Err(e) = send(&mut wr, &self.hello()).await {
             return End::Lost(format!("cannot send hello: {e}"));
         }
         let answer = tokio::select! {
@@ -293,6 +366,7 @@ impl Agent {
         loop {
             let outgoing: Option<AgentMessage> = tokio::select! {
                 _ = shutdown.changed() => return close(&mut wr).await,
+                () = self.reloaded.notified() => return reconnect(&mut wr).await,
                 _ = heartbeat.tick() => Some(AgentMessage::Heartbeat {
                     uptime_s: start.elapsed().as_secs(),
                     load_milli: load_milli(),
@@ -447,7 +521,7 @@ impl Agent {
     }
 
     fn status(&self, project: ProjectName, events: &Events) -> Option<AgentMessage> {
-        let Some(config) = self.config.project(&project).cloned() else {
+        let Some(config) = self.project_config(&project) else {
             return Some(AgentMessage::StatusError {
                 message: LogLine::truncate(&unknown(&project)),
                 project,
@@ -493,7 +567,7 @@ impl Agent {
             info!("job {job_id} was sent again while still running");
             return None;
         }
-        let Some(config) = self.config.project(&project).cloned() else {
+        let Some(config) = self.project_config(&project) else {
             let finished = Finished::now(Outcome::Rejected, &unknown(&project));
             record(&mut state, job_id, project, finished, events);
             return None;
@@ -610,6 +684,12 @@ async fn send<W: AsyncWrite + Unpin>(wr: &mut W, message: &AgentMessage) -> std:
 }
 
 /// Ends the TLS session cleanly (`close_notify`), then reports a shutdown.
+/// Closes the connection after a reload, to say hello again with the new projects.
+async fn reconnect<W: AsyncWrite + Unpin>(wr: &mut W) -> End {
+    let _ = close(wr).await;
+    End::Reloaded
+}
+
 async fn close<W: AsyncWrite + Unpin>(wr: &mut W) -> End {
     let _ = timeout(Duration::from_secs(2), wr.shutdown()).await;
     End::Shutdown
