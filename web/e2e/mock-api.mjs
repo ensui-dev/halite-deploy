@@ -27,6 +27,19 @@ const answers = {
     ],
     next: "41",
   },
+  "/api/v1/jobs?state=failed%2Clost": {
+    items: [
+      { id: 45, project: "shop", kind: "deploy", version: "v2.0.0", state: "failed", by: "dee", started_at: Math.floor(Date.now() / 1000) - 7200, finished_at: null, duration_ms: 60000, message: "Health check timed out", abandoned_by: null, abandoned_at: null },
+      { id: 30, project: "shop", kind: "deploy", version: "v1.0.0", state: "failed", by: "dee", started_at: 1700000000, finished_at: 1700000060, duration_ms: 60000, message: null, abandoned_by: null, abandoned_at: null },
+    ],
+    next: null,
+  },
+  "/api/v1/jobs?state=sent%2Crunning": {
+    items: [
+      { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "running", by: "dee", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: null, duration_ms: null, message: null, abandoned_by: null, abandoned_at: null },
+    ],
+    next: null,
+  },
   "/api/v1/jobs?before=41": { items: [], next: null },
   "/api/v1/jobs?state=failed": { items: [], next: null },
   "/api/v1/jobs?state=rejected%2Cbusy": {

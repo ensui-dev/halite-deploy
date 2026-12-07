@@ -7,6 +7,7 @@ import { SESSION_COOKIE } from "../playwright.config";
  * and budget tests. Raise a budget only on purpose, in the same pull request that needs it.
  */
 export const PAGES: Record<string, { jsGzipBudget: number }> = {
+  "/": { jsGzipBudget: 215_000 },
   "/servers": { jsGzipBudget: 215_000 },
   "/projects": { jsGzipBudget: 215_000 },
   "/history": { jsGzipBudget: 215_000 },

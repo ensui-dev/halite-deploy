@@ -1,0 +1,7 @@
+.calm {
+  margin-block: 0 var(--halite-space-scale-6);
+}
+
+.more {
+  margin-block: var(--halite-space-scale-3) 0;
+}
