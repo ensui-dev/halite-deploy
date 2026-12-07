@@ -10,6 +10,7 @@ export const PAGES: Record<string, { jsGzipBudget: number }> = {
   "/servers": { jsGzipBudget: 215_000 },
   "/projects": { jsGzipBudget: 215_000 },
   "/history": { jsGzipBudget: 215_000 },
+  "/projects/shop": { jsGzipBudget: 215_000 },
   "/jobs/42": { jsGzipBudget: 215_000 },
 };
 

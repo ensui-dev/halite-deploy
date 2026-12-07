@@ -1,0 +1,40 @@
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
+
+.row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-1);
+  padding: var(--halite-space-scale-3) var(--halite-space-scale-4);
+}
+
+.row + .row {
+  border-block-start: 1px solid var(--halite-color-border-subtle);
+}
+
+.row:hover {
+  background: var(--halite-color-surface-sunken);
+}
+
+/* The whole row opens the job. */
+.title {
+  font-weight: var(--halite-type-label-weight);
+  color: var(--halite-color-text-default);
+  text-decoration: none;
+}
+
+.title::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.title:hover {
+  text-decoration: underline;
+}

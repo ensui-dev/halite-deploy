@@ -1,0 +1,26 @@
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-1);
+  margin-block-end: var(--halite-space-scale-6);
+}
+
+.summary p {
+  margin: 0;
+}
+
+/* The versions table stays a table on compact screens: it has at most three short columns. */
+.always {
+  display: table;
+}
+
+.major {
+  display: inline-flex;
+  gap: var(--halite-space-scale-1);
+  align-items: center;
+}
+
+.footer {
+  margin-block: var(--halite-space-scale-2) 0;
+  color: var(--halite-color-text-muted);
+}

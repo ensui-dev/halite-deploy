@@ -143,3 +143,35 @@ export function announcement(job: Pick<Job, "kind" | "version" | "project" | "st
       return `${title} broken`;
   }
 }
+
+type Version = Api["VersionEntry"];
+
+/**
+ * A version's status on the project page (CD-4): "Live", "Previous" (where a rollback returns),
+ * "Major version" (with a warning glyph), "Older" than live, or nothing for a newer one. The
+ * registry lists newest first, so whatever comes after the live version is older.
+ */
+export function versionStatus(
+  v: Version,
+  index: number,
+  versions: readonly Version[],
+  live: string | null,
+  rollbackTarget: string | null,
+): { word: string; major?: boolean; hint?: string } | null {
+  if (v.version === live) return { word: "Live" };
+  if (v.version === rollbackTarget) return { word: "Previous", hint: "Roll back returns to this version" };
+  if (v.major_from_current) return { word: "Major version", major: true };
+  const liveAt = live === null ? -1 : versions.findIndex((x) => x.version === live);
+  if (liveAt >= 0 && index > liveAt) return { word: "Older" };
+  return null;
+}
+
+/** Where a project sits in its chain (pattern 15), or nothing outside one. */
+export function chainLine(p: Pick<Api["Project"], "promoted_from" | "promotion">): string | null {
+  const from = p.promoted_from;
+  const next = p.promotion;
+  if (from && next) return `In the ${next.chain} chain, after ${from} and before ${next.to}`;
+  if (next) return `First stage of the ${next.chain} chain, before ${next.to}`;
+  if (from) return `Last stage of its chain, after ${from}`;
+  return null;
+}

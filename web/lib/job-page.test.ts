@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, inProgress, logFileName, resultCopy, sentence } from "./jobs";
+import { announcement, chainLine, inProgress, logFileName, resultCopy, sentence, versionStatus } from "./jobs";
 
 const base: Api["JobDetail"] = {
   id: 42,
@@ -74,5 +74,24 @@ describe("the job page's copy (CD-5)", () => {
     expect(inProgress("busy")).toBe(false);
     expect(sentence("done")).toBe("done.");
     expect(sentence("done!")).toBe("done!");
+  });
+});
+
+describe("the project page's words (CD-4)", () => {
+  const v = (version: string, major = false) => ({ version, candidate: false, published_at: null, major_from_current: major });
+  const list = [v("v2.0.0", true), v("v1.5.0"), v("v1.4.2"), v("v1.4.1"), v("v1.3.0")];
+  const statuses = list.map((x, i) => versionStatus(x, i, list, "v1.4.2", "v1.4.1"));
+
+  it("marks live, previous, major and older versions, and leaves newer ones plain", () => {
+    expect(statuses.map((s) => s?.word ?? null)).toEqual(["Major version", null, "Live", "Previous", "Older"]);
+    expect(statuses[3]?.hint).toBe("Roll back returns to this version");
+  });
+
+  it("says where a project sits in its chain", () => {
+    const promotion = { to: "shop-prod", chain: "shop" } as Api["Promotion"];
+    expect(chainLine({ promoted_from: "shop-dev", promotion })).toBe("In the shop chain, after shop-dev and before shop-prod");
+    expect(chainLine({ promoted_from: null, promotion })).toBe("First stage of the shop chain, before shop-prod");
+    expect(chainLine({ promoted_from: "shop-qa", promotion: null })).toBe("Last stage of its chain, after shop-qa");
+    expect(chainLine({ promoted_from: null, promotion: null })).toBeNull();
   });
 });
