@@ -135,6 +135,32 @@ pub struct WebConfig {
     /// `CF-Connecting-IP` behind Cloudflare). Unset: the connection's address is used.
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// A file holding the secret the web frontend (the Next.js app on this machine) sends in
+    /// `Halite-Frontend-Secret` with the person's session cookie, so the API answers as that
+    /// person (readable only by the two services' users; at least 32 characters). Unset: the
+    /// API takes only Halite ID access tokens.
+    #[serde(default)]
+    pub frontend_secret_file: Option<PathBuf>,
+}
+
+/// The shortest frontend secret accepted (the web frontend refuses shorter ones too).
+pub const FRONTEND_SECRET_MIN: usize = 32;
+
+impl WebConfig {
+    /// Reads the frontend secret from its file (trimmed), if one is configured.
+    ///
+    /// # Errors
+    /// What's wrong with the file.
+    pub fn frontend_secret(&self) -> Result<Option<String>, String> {
+        let Some(path) = &self.frontend_secret_file else { return Ok(None) };
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let secret = text.trim().to_owned();
+        if secret.chars().count() < FRONTEND_SECRET_MIN {
+            return Err(format!("{} must hold at least {FRONTEND_SECRET_MIN} characters", path.display()));
+        }
+        Ok(Some(secret))
+    }
 }
 
 /// The configuration couldn't be loaded.
@@ -232,6 +258,9 @@ impl Config {
         }
         for a in self.hosts.aliases.iter().filter(|a| !is_host_name(a)) {
             problems.push(format!("hosts.aliases: {a:?} must be a host name, without a port"));
+        }
+        if let Some(f) = self.web.frontend_secret_file.as_ref().filter(|f| !f.is_absolute()) {
+            problems.push(format!("web.frontend_secret_file {} must be an absolute path", f.display()));
         }
         if let Some(id) = &self.halite_id {
             let i = &id.issuer;
@@ -344,5 +373,23 @@ mod tests {
                 .validate(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn frontend_secret_file_is_absolute_long_and_optional() {
+        let with = |path: &str| {
+            Config::parse(&GOOD.replace("[hosts]", &format!("frontend_secret_file = \"{path}\"\n[hosts]")))
+                .unwrap()
+        };
+        assert_eq!(Config::parse(GOOD).unwrap().web.frontend_secret(), Ok(None));
+        assert!(with("relative/secret").validate().iter().any(|p| p.contains("frontend_secret_file")));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("frontend-secret");
+        std::fs::write(&file, "too short\n").unwrap();
+        let c = with(file.to_str().unwrap());
+        assert!(c.validate().is_empty(), "{:?}", c.validate());
+        assert!(c.web.frontend_secret().unwrap_err().contains("at least 32"));
+        std::fs::write(&file, format!("{}\n", "s".repeat(32))).unwrap();
+        assert_eq!(c.web.frontend_secret(), Ok(Some("s".repeat(32))));
     }
 }

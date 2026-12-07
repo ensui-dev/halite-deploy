@@ -47,6 +47,9 @@ pub struct AppState {
     pub api_limits: Arc<crate::api::Limits>,
     /// Registry reads asked for by signed webhooks, coalesced per project.
     pub webhook_reads: Arc<crate::auto_deploy::Reads>,
+    /// The secret the web frontend sends with a session cookie (see [`crate::api`]), when
+    /// configured.
+    pub frontend_secret: Option<Arc<str>>,
 }
 
 /// What the dashboard needs to print enrolment commands.
@@ -82,7 +85,15 @@ impl AppState {
             sso: None,
             api_limits: Arc::default(),
             webhook_reads: Arc::default(),
+            frontend_secret: None,
         }
+    }
+
+    /// The same state, answering the web frontend's API calls made with a session cookie.
+    #[must_use]
+    pub fn with_frontend_secret(mut self, secret: &str) -> Self {
+        self.frontend_secret = Some(Arc::from(secret));
+        self
     }
 
     /// The same state, signing in through Halite ID.

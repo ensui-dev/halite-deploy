@@ -612,6 +612,10 @@ fn check(path: &Path) -> ExitCode {
                 eprintln!("invalid configuration in {}: halite_id.client_secret_file: {e}", path.display());
                 return ExitCode::FAILURE;
             }
+            if let Err(e) = c.web.frontend_secret() {
+                eprintln!("invalid configuration in {}: web.frontend_secret_file: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
             println!(
                 "configuration OK: dashboard on {} ({}), data in {}{}",
                 c.web.listen,
@@ -681,6 +685,11 @@ async fn serve(config: Config) -> Result<(), String> {
             .with_keys(std::sync::Arc::new(keys));
     if let Some(s) = sso {
         state = state.with_sso(s);
+    }
+    if let Some(secret) =
+        config.web.frontend_secret().map_err(|e| format!("web.frontend_secret_file: {e}"))?
+    {
+        state = state.with_frontend_secret(&secret);
     }
     match halite_deploy::refresh::interrupted(&pool).await {
         Ok(0) => {}

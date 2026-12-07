@@ -8,6 +8,12 @@
 //!   role set from the token's roles exactly as a web sign-in through Halite ID does, so a
 //!   disabled account is refused and the roles are the web pages' roles. Only available
 //!   when signing in through Halite ID is configured.
+//! - **The web frontend** (the Next.js app on this machine, D57) calls instead with the
+//!   person's session cookie and `Halite-Frontend-Secret`, the secret in
+//!   `web.frontend_secret_file`. It reads as that person, with their role; a wrong secret
+//!   is `invalid_frontend` (401), a missing or half-finished session `invalid_token` (401,
+//!   sign in again). Signed actions and adding a phone aren't available this way yet
+//!   (`not_available_on_web`, 403): they need a device key.
 //! - **Errors** are RFC 9457 problem documents (`application/problem+json`) with a `code`
 //!   the app acts on: `invalid_token` (401, also in `WWW-Authenticate`: renew the token),
 //!   `second_factor_required`, `no_role`, `account_refused` (403), `not_found` (404),
@@ -251,7 +257,12 @@ pub struct Caller {
     pub jti: String,
     /// When the person signed in at Halite ID.
     pub auth_time: Option<u64>,
+    /// Called by the web frontend with a session cookie, not with an access token.
+    pub via_web: bool,
 }
+
+/// The header the web frontend's secret travels in.
+pub const FRONTEND_SECRET_HEADER: &str = "halite-frontend-secret";
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
@@ -273,6 +284,9 @@ async fn record(state: &AppState, actor: &str, outcome: Outcome, origin: &Origin
 
 /// The caller, or the problem to answer with.
 async fn caller(state: &AppState, headers: &HeaderMap, origin: &Origin) -> Result<Caller, Box<Response>> {
+    if let Some(given) = headers.get(FRONTEND_SECRET_HEADER) {
+        return web_caller(state, headers, origin, given.as_bytes()).await;
+    }
     let Some(sso) = state.sso.clone() else {
         return fail(problem(
             StatusCode::NOT_FOUND,
@@ -353,7 +367,65 @@ async fn caller(state: &AppState, headers: &HeaderMap, origin: &Origin) -> Resul
         .ok()
         .flatten();
     let role = stored.and_then(|(r,)| r.parse().ok()).unwrap_or(role);
-    Ok(Caller { user_id: id, login, role, client_id: at.client_id, jti: at.jti, auth_time: at.auth_time })
+    Ok(Caller {
+        user_id: id,
+        login,
+        role,
+        client_id: at.client_id,
+        jti: at.jti,
+        auth_time: at.auth_time,
+        via_web: false,
+    })
+}
+
+/// The caller from the web frontend: its secret, then the person's session cookie. The
+/// cookie counts only with the secret, so a browser's cross-site request (which can't
+/// know the secret) never reaches the API as someone.
+async fn web_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    origin: &Origin,
+    given: &[u8],
+) -> Result<Caller, Box<Response>> {
+    let address = origin.address.clone().unwrap_or_default();
+    let refused = |code: &str, why: &str| {
+        if let Err(s) = state.api_limits.take(&format!("refused:{address}"), REFUSED_PER_ADDRESS) {
+            return limited(s);
+        }
+        problem(StatusCode::UNAUTHORIZED, code, why)
+    };
+    let Some(secret) = state.frontend_secret.as_deref() else {
+        return fail(refused("invalid_frontend", "This dashboard doesn't take calls from a web frontend."));
+    };
+    if !halite_auth::token::equal(secret.as_bytes(), given) {
+        tracing::warn!("API: a call with a wrong frontend secret from {address}");
+        return fail(refused("invalid_frontend", "The frontend secret is wrong."));
+    }
+    let session = match crate::signin::current(state, headers).await {
+        Some((_, session)) if session.stage == "full" => session,
+        _ => return fail(refused("invalid_token", "Sign in again.")),
+    };
+    if let Err(s) = state.api_limits.take(&format!("user:{}", session.user.id), PER_ACCOUNT) {
+        return fail(limited(s));
+    }
+    Ok(Caller {
+        user_id: session.user.id,
+        role: session.user.role(),
+        login: session.user.login,
+        client_id: "web".to_owned(),
+        jti: String::new(),
+        auth_time: None,
+        via_web: true,
+    })
+}
+
+/// Signed actions need a device key, which the web frontend doesn't have (yet).
+fn not_on_web() -> Response {
+    problem(
+        StatusCode::FORBIDDEN,
+        "not_available_on_web",
+        "This action isn't available on the web yet. Use the Halite app.",
+    )
 }
 
 pub(crate) fn server_error(e: &impl std::fmt::Display) -> Response {
@@ -931,6 +1003,9 @@ async fn add_key(
         Ok(c) => c,
         Err(r) => return *r,
     };
+    if caller.via_web {
+        return not_on_web();
+    }
     let now = crate::ca::unix_now();
     if !caller
         .auth_time
@@ -1052,6 +1127,9 @@ async fn signed(
     uri: &axum::http::Uri,
     body: &[u8],
 ) -> Result<Signed, Box<Response>> {
+    if caller.via_web {
+        return fail(not_on_web());
+    }
     let unsigned =
         || fail(problem(StatusCode::UNAUTHORIZED, "device_signature_required", "Confirm on your phone."));
     let (Some(key_id), Some(nonce), Some(signature)) = (
@@ -1202,6 +1280,9 @@ async fn prepare(
     least: Role,
 ) -> Result<(Caller, Signed), Box<Response>> {
     let caller = caller(state, headers, origin).await?;
+    if caller.via_web {
+        return fail(not_on_web());
+    }
     if caller.role < least {
         let who = if least == Role::Admin { "admins" } else { "deployers and admins" };
         return fail(problem(
