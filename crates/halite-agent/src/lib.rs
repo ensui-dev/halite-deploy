@@ -8,6 +8,7 @@ pub mod connection;
 pub mod enrol;
 pub mod identity;
 pub mod lock;
+pub mod project_cli;
 pub mod script;
 pub mod state;
 pub mod tls;
