@@ -162,3 +162,15 @@ test("the project page shows what's live, the versions and the recent jobs", asy
   await page.goto("/projects/nothing");
   await expect(page.getByText("This page could not be found.")).toBeVisible();
 });
+
+test("the overview says what needs attention first", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  const attention = page.getByRole("region", { name: "Needs attention" });
+  await expect(attention.getByRole("link", { name: "Deploy v2.0.0 to shop failed" })).toBeVisible();
+  await expect(attention.getByRole("link", { name: "Deploy v1.0.0 to shop failed" })).toHaveCount(0);
+  await expect(attention.getByRole("link", { name: "edge is offline" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Projects" }).getByText("v1.4.2 on prod")).toBeVisible();
+  await expect(page.getByText("2 servers: 1 online, 1 offline.")).toBeVisible();
+});
