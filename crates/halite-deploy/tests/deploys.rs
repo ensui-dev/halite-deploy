@@ -233,7 +233,7 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
     );
     assert!(text.contains(r#"class="l err""#) && text.contains("a warning"));
     let done = text.split("event: done").nth(1).expect("a done event");
-    assert!(done.contains("Succeeded") && done.contains("v1.1.0") && done.contains("2.5 s"), "{done}");
+    assert!(done.contains("Succeeded") && done.contains("v1.1.0") && done.contains("Took 3 s."), "{done}");
     assert!(!done.contains("sse-connect"), "the finished region no longer listens");
 
     let (_, page) = get(&w, &cookie, &format!("/jobs/{job}")).await;

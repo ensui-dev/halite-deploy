@@ -109,7 +109,7 @@ pub fn job_rows(rows: &[HistoryRow], with_project: bool) -> Markup {
             row.push(html! { (j.requested_by) });
             row.push(ui::ago(Some(j.created_at), now));
             row.push(html! {
-                @if let Some(ms) = j.duration_ms { (format!("{:.1} s", f64::from(u32::try_from(ms).unwrap_or(u32::MAX)) / 1000.0)) } @else { "–" }
+                @if let Some(ms) = j.duration_ms { (crate::deploys::took(ms)) } @else { "–" }
             });
             row
         })
