@@ -33,11 +33,11 @@
 //!   from the project's own (`null` if none). Versions are read from the project's own
 //!   until an admin accepts them: `POST /projects/{name}/images/accept` (signed, admins)
 //!   with `{"images": [...]}` exactly as listed, else 409 `images_changed`.
-//! - **Changing a project** (epic F1, story S2, D100): `PUT /projects/{name}/settings`
+//! - **Changing a project** (epic F1, story S2, D100): `POST /projects/{name}/settings`
 //!   (signed, admins) with any of `display_name`, `description`, `images` (a list) and
 //!   `timeout` (`45m`): absent is unchanged, `null` clears. The project's agent applies it
 //!   and the answer has its `definition`; 409 `agent_offline` (changes aren't queued), 422
-//!   `rejected_by_agent`, 504 `agent_timeout`. Images still wait to be accepted.
+//!   `rejected_by_agent`, 504 `agent_timeout`. Images set this way are accepted at once.
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
@@ -139,7 +139,7 @@ pub fn routes() -> Router<AppState> {
         .route("/nonce", post(nonce))
         .route("/projects/{name}/deploy", post(deploy))
         .route("/projects/{name}/images/accept", post(accept_images))
-        .route("/projects/{name}/settings", axum::routing::put(change_settings))
+        .route("/projects/{name}/settings", post(change_settings))
         .route("/projects/{name}/rollback", post(rollback))
         .route("/projects/{name}/approve", post(approve))
         .route("/projects/{name}/promote", post(promote))

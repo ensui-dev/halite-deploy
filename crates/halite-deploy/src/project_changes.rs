@@ -3,7 +3,8 @@
 //! applies them and answers. Never the script, environment, flags or the list of projects:
 //! those change on the server.
 //!
-//! The registry repositories still wait for an admin to accept them (D97). On the web,
+//! Registry repositories set this way are accepted at once: an admin made the change, with
+//! the same confirmation (D97 is about lists that come from an agent's config). On the web,
 //! changing the timeout or the registry repositories needs a fresh second factor (D98, D99);
 //! on phones the device-key signature is the confirmation.
 
@@ -128,7 +129,18 @@ pub async fn change(
     let (Ok(agent_project), Ok(by)) = (p.agent_project.parse::<ProjectName>(), by.parse()) else {
         return Err(ChangeError::Server);
     };
-    hub.change_project(p.agent_id, &agent_project, changes, by).await.map_err(ChangeError::Agent)
+    let set_images = matches!(changes.images, Some(Field::Set(_)));
+    let definition =
+        hub.change_project(p.agent_id, &agent_project, changes, by).await.map_err(ChangeError::Agent)?;
+    if set_images {
+        // An admin's own change, confirmed like an acceptance: no second review (D97 is
+        // about lists that come from an agent's config).
+        let images: Vec<String> = definition.images.iter().map(ToString::to_string).collect();
+        if let Err(e) = crate::projects::accept_images(&state.db, project, &images).await {
+            tracing::error!("accepting {project}'s images: {e}");
+        }
+    }
+    Ok(definition)
 }
 
 /// A sentence describing what changed, for the audit log.
