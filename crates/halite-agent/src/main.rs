@@ -6,6 +6,13 @@
 //! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
 //!   until SIGTERM or Ctrl-C; SIGHUP (`systemctl reload`) rereads the projects. Log level from `HALITE_LOG` (error, warn, info, debug).
 //!
+//! Projects, as root (each change is checked first, written atomically, then the agent
+//! reloads; see [`halite_agent::project_cli`]):
+//! - `halite-agent project list [--json]`
+//! - `halite-agent project add <name> --script PATH [--image REF]… [--display-name TEXT] [--description TEXT] [--timeout 30m]`
+//! - `halite-agent project set <name> [same options] [--clear KEY]…`
+//! - `halite-agent project remove <name> [--yes]`
+//!
 //! Joining a control plane (as root, with the command `halite-deploy agent add` printed):
 //! - `halite-agent enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
 //!
@@ -43,6 +50,7 @@ enum Command {
     Rollback { config: PathBuf, project: ProjectName, by: Option<Login> },
     Status { config: PathBuf, project: Option<ProjectName>, json: bool },
     Enrol { config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_sha256: String },
+    Project(halite_agent::project_cli::Invocation),
     Usage(String),
 }
 
@@ -136,6 +144,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
             };
             Ok(Command::Status { project, json: p.json, config: config(&p) })
         }
+        "project" => Ok(Command::Project(halite_agent::project_cli::parse(rest)?)),
         "enrol" => {
             let p = split(rest, &["--config", "--server", "--token", "--ca-sha256"])?;
             if !p.positional.is_empty() {
@@ -167,9 +176,11 @@ fn usage(problem: &str) -> String {
          {0} deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]\n       \
          {0} rollback <project> [--by LOGIN] [--config PATH]\n       \
          {0} status [<project>] [--json] [--config PATH]\n       \
-         {0} enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]\n(default config {1})",
+         {0} enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]\n       \
+         {0} {2}\n(default config {1})",
         ABOUT.name,
-        config::DEFAULT_PATH
+        config::DEFAULT_PATH,
+        halite_agent::project_cli::USAGE.replace("{0}", ABOUT.name)
     );
     text
 }
@@ -515,11 +526,83 @@ fn main() -> ExitCode {
         }
         Command::Status { config, project, json } => status(&config, project.as_ref(), json),
         Command::Enrol { config, server, token, ca_sha256 } => enrol(config, server, token, ca_sha256),
+        Command::Project(invocation) => project(&invocation),
         Command::Usage(problem) => {
             eprintln!("{}", usage(&problem));
             ExitCode::from(2)
         }
     }
+}
+
+/// `halite-agent project …`: lists, or changes the config file and reloads the agent.
+fn project(invocation: &halite_agent::project_cli::Invocation) -> ExitCode {
+    use halite_agent::project_cli::{self, Op};
+    let path = &invocation.config;
+    if let Op::List { json } = invocation.op {
+        return match Config::parse(&std::fs::read_to_string(path).unwrap_or_default()) {
+            Ok(c) => {
+                println!("{}", project_cli::list(&c, json));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{} can't be read: {e}", path.display());
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if !rustix::process::geteuid().is_root() {
+        eprintln!("halite-agent needs root to change projects. Run it with sudo.");
+        return ExitCode::FAILURE;
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let (new, summary) = match project_cli::edit(&text, &invocation.op) {
+        Ok(done) => done,
+        Err(lines) => {
+            for line in lines {
+                eprintln!("{line}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Op::Remove { name, yes: false } = &invocation.op {
+        let server = Config::parse(&text).map_or_else(|_| "this server".into(), |c| c.server.name);
+        println!("Remove {name} from {server}? Apps can't run it any more; their history is kept.");
+        print!("Type the project name to confirm: ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).is_err() || answer.trim() != name.as_str() {
+            println!("{name} wasn't removed.");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Err(e) = project_cli::write_atomically(path, &new) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    let reloaded = std::process::Command::new("systemctl")
+        .args(["reload", "halite-agent"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let next = match &invocation.op {
+        Op::Add { .. } => " To deploy it from Halite Deploy, add it on the Projects page.",
+        Op::Set { .. } => " It applies from the next job.",
+        _ => "",
+    };
+    if reloaded {
+        println!("{summary}{next}");
+    } else {
+        println!(
+            "{summary} The agent wasn't reloaded (is it running?): it applies when you run systemctl reload halite-agent or the agent starts."
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
