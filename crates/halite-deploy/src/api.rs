@@ -64,6 +64,15 @@
 //! `bypass_confirmation_required` (an admin deploying there must send `bypass_gates`),
 //! `not_a_later_stage`, `not_approved`, `gate_not_passed` (409, promotion), `conflict` (409).
 //!
+//! **From the web** (the owner, 2026-12-07): the web frontend has no device key, so a
+//! signed action from it needs the session to have passed a second-factor check within the
+//! last 5 minutes instead (signing in counts), plus the `Idempotency-Key`. Otherwise it's
+//! `reauthentication_required` (401), and the page asks "Confirm it's you":
+//! `POST /session/confirm` with `{"code"}` (local accounts, 5 tries a minute; a wrong code is
+//! a `validation` problem on `code`), or Halite ID again (`/auth/again`) for an account that
+//! signs in there (`confirm_with_halite_id`, 409). The audit log says "from the web".
+//! Registering a phone's key stays refused on the web (`not_available_on_web`).
+//!
 //! **Promotion** (epic E7, story S4c, D68): a project's `promotion` says, for a stage with
 //! a next one, whether its live version passes the gates to the next stage; a later
 //! stage's `promoted_from` names the stage before. `POST /projects/{next}/approve`
@@ -109,6 +118,8 @@ pub const REFUSED_PER_ADDRESS: u32 = 30;
 pub const LOG_CHUNK: usize = 64 * 1024;
 /// Jobs per page of `/jobs`.
 pub const JOBS_PAGE: i64 = 50;
+/// Codes a web session may try per minute in "Confirm it's you".
+pub const CONFIRM_ATTEMPTS: u32 = 5;
 const WINDOW: Duration = Duration::from_mins(1);
 
 /// Fixed-window request counters for the API.
@@ -141,6 +152,7 @@ impl Limits {
 pub fn routes() -> Router<AppState> {
     let v1 = Router::new()
         .route("/me", get(me))
+        .route("/session/confirm", post(confirm_session))
         .route("/servers", get(servers))
         .route("/servers/{name}/revoke", post(revoke_server))
         .route("/projects", get(project_list))
@@ -260,6 +272,10 @@ pub struct Caller {
     pub auth_time: Option<u64>,
     /// Called by the web frontend with a session cookie, not with an access token.
     pub via_web: bool,
+    /// From the web: the session passed a second-factor check within the last few minutes
+    /// ([`accounts::CONFIRM_FOR`]), which stands in for a phone's signature (the owner,
+    /// 2026-12-07).
+    pub confirmed: bool,
 }
 
 /// The header the web frontend's secret travels in.
@@ -376,6 +392,7 @@ async fn caller(state: &AppState, headers: &HeaderMap, origin: &Origin) -> Resul
         jti: at.jti,
         auth_time: at.auth_time,
         via_web: false,
+        confirmed: false,
     })
 }
 
@@ -409,6 +426,7 @@ async fn web_caller(
     if let Err(s) = state.api_limits.take(&format!("user:{}", session.user.id), PER_ACCOUNT) {
         return fail(limited(s));
     }
+    let confirmed = session.recently_confirmed();
     Ok(Caller {
         user_id: session.user.id,
         role: session.user.role(),
@@ -417,6 +435,7 @@ async fn web_caller(
         jti: String::new(),
         auth_time: None,
         via_web: true,
+        confirmed,
     })
 }
 
@@ -677,7 +696,7 @@ async fn revoke_server(
         if let Some(hub) = &state.hub {
             hub.notify();
         }
-        let detail = format!("revoked, signed by device key {}", signed.key_id);
+        let detail = format!("revoked, {}", signed.proof);
         record_action(&state, &caller, &origin, "host.revoke", host.as_str(), Outcome::Ok, &detail).await;
         (StatusCode::OK, json!({ "name": host.as_str(), "revoked": true }))
     })
@@ -711,7 +730,7 @@ async fn change_settings(
         let what = project_changes::describe(&changes);
         match project_changes::change(&state, &name, changes, &caller.login).await {
             Ok(definition) => {
-                let detail = format!("{what}, signed by device key {}", signed.key_id);
+                let detail = format!("{what}, {}", signed.proof);
                 record_action(&state, &caller, &origin, "project.change", &name, Outcome::Ok, &detail).await;
                 (StatusCode::OK, json!({ "name": name, "definition": definition }))
             }
@@ -771,8 +790,7 @@ async fn accept_images(
         }
         match crate::projects::accept_images(&state.db, &name, &req.images).await {
             Ok(true) => {
-                let detail =
-                    format!("images {}, signed by device key {}", req.images.join(", "), signed.key_id);
+                let detail = format!("images {}, {}", req.images.join(", "), signed.proof);
                 record_action(&state, &caller, &origin, "project.images.accept", &name, Outcome::Ok, &detail)
                     .await;
                 (StatusCode::OK, json!({ "name": name, "images": req.images }))
@@ -1006,7 +1024,11 @@ async fn record_action(
     outcome: Outcome,
     detail: &str,
 ) {
-    let detail = format!("from the Halite app ({}): {detail}", caller.client_id);
+    let detail = if caller.via_web {
+        format!("from the web: {detail}")
+    } else {
+        format!("from the Halite app ({}): {detail}", caller.client_id)
+    };
     let event = Event {
         actor: &caller.login,
         action,
@@ -1143,7 +1165,8 @@ async fn nonce(State(state): State<AppState>, headers: HeaderMap, Client(origin)
 
 /// A checked signed request: its idempotency key and the digest that identifies it.
 struct Signed {
-    key_id: String,
+    /// How it was confirmed, for the audit log: "signed by device key …" or "confirmed on the web".
+    proof: String,
     idempotency_key: String,
     request_hash: String,
 }
@@ -1161,7 +1184,7 @@ async fn signed(
     body: &[u8],
 ) -> Result<Signed, Box<Response>> {
     if caller.via_web {
-        return fail(not_on_web());
+        return web_signed(caller, headers, uri, body);
     }
     let unsigned =
         || fail(problem(StatusCode::UNAUTHORIZED, "device_signature_required", "Confirm on your phone."));
@@ -1213,14 +1236,46 @@ async fn signed(
         ));
     }
     let _ = crate::device_keys::used(&state.db, key_id).await;
+    Ok(Signed {
+        proof: format!("signed by device key {key_id}"),
+        idempotency_key: idempotency_key.to_owned(),
+        request_hash: request_hash(&path, body),
+    })
+}
+
+/// What identifies a request for its idempotency key: its path and body.
+fn request_hash(path: &str, body: &[u8]) -> String {
     let digest = ring::digest::digest(
         &ring::digest::SHA256,
         format!("{path}\n").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice(),
     );
+    halite_oidc::jose::b64url(digest.as_ref())
+}
+
+/// A signed action from the web frontend: the session must have passed a second-factor
+/// check within the last few minutes (`POST /session/confirm`, or Halite ID again), and the
+/// request still needs an idempotency key.
+fn web_signed(
+    caller: &Caller,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    body: &[u8],
+) -> Result<Signed, Box<Response>> {
+    if !caller.confirmed {
+        return fail(problem(StatusCode::UNAUTHORIZED, "reauthentication_required", "Confirm it's you."));
+    }
+    let Some(idempotency_key) = header_str(headers, "idempotency-key").filter(|k| k.len() <= 100) else {
+        return fail(problem(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key_required",
+            "Send an Idempotency-Key.",
+        ));
+    };
+    let path = uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned());
     Ok(Signed {
-        key_id: key_id.to_owned(),
+        proof: "confirmed on the web with a recent second factor".to_owned(),
         idempotency_key: idempotency_key.to_owned(),
-        request_hash: halite_oidc::jose::b64url(digest.as_ref()),
+        request_hash: request_hash(&path, body),
     })
 }
 
@@ -1313,9 +1368,6 @@ async fn prepare(
     least: Role,
 ) -> Result<(Caller, Signed), Box<Response>> {
     let caller = caller(state, headers, origin).await?;
-    if caller.via_web {
-        return fail(not_on_web());
-    }
     if caller.role < least {
         let who = if least == Role::Admin { "admins" } else { "deployers and admins" };
         return fail(problem(
@@ -1357,7 +1409,7 @@ async fn start_job(
     match jobs::start(&state.db, hub, p.host_id, &project, action, &by).await {
         Ok(id) => {
             hub.job_changed(i64::try_from(id).ok());
-            let detail = format!("{what}, signed by device key {}", signed.key_id);
+            let detail = format!("{what}, {}", signed.proof);
             record_action(state, caller, origin, "job.start.app", &format!("job {id}"), Outcome::Ok, &detail)
                 .await;
             match jobs::get(&state.db, i64::try_from(id).unwrap_or_default()).await {
@@ -1454,9 +1506,10 @@ async fn deploy(
                 );
             }
             let now = crate::ca::unix_now();
-            let fresh = caller.auth_time.is_some_and(|t| {
-                t <= now + 60 && now.saturating_sub(t) <= crate::accounts::CONFIRM_FOR.unsigned_abs()
-            });
+            let fresh = caller.confirmed
+                || caller.auth_time.is_some_and(|t| {
+                    t <= now + 60 && now.saturating_sub(t) <= crate::accounts::CONFIRM_FOR.unsigned_abs()
+                });
             if !fresh {
                 return problem_value(
                     StatusCode::UNAUTHORIZED,
@@ -1604,7 +1657,7 @@ async fn approve(
         match crate::gates::approve(&state.db, &step, version, &caller.login, caller.role).await {
             Ok(new) => {
                 if new {
-                    let detail = format!("{version} from {}, signed by device key {}", step.from.name, signed.key_id);
+                    let detail = format!("{version} from {}, {}", step.from.name, signed.proof);
                     record_action(&state, &caller, &origin, "chain.approve", &step.to.name, Outcome::Ok, &detail)
                         .await;
                 }
@@ -1709,6 +1762,78 @@ async fn promote(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct ConfirmRequest {
+    code: String,
+}
+
+/// The web's "Confirm it's you" (pattern 2): a fresh authenticator code marks the session as
+/// confirmed for a few minutes ([`accounts::CONFIRM_FOR`]), which signed actions from the web
+/// need. Local accounts only; a Halite ID account confirms there (`/auth/again`).
+async fn confirm_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    body: Bytes,
+) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    if !caller.via_web {
+        return problem(StatusCode::FORBIDDEN, "web_only", "Only the web confirms this way.");
+    }
+    let Some((token, _)) = crate::signin::current(&state, &headers).await else {
+        return problem(StatusCode::UNAUTHORIZED, "invalid_token", "Sign in again.");
+    };
+    match accounts::uses_halite_id(&state.db, caller.user_id).await {
+        Ok(true) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "confirm_with_halite_id",
+                "Confirm it's you with Halite ID.",
+            );
+        }
+        Ok(false) => {}
+        Err(e) => return server_error(&e),
+    }
+    if let Err(s) = state.api_limits.take(&format!("confirm:{}", caller.user_id), CONFIRM_ATTEMPTS) {
+        return limited(s);
+    }
+    let Ok(req) = serde_json::from_slice::<ConfirmRequest>(&body) else {
+        return field_problem("code", "Enter the 6-digit code from your authenticator app.");
+    };
+    match accounts::confirm_with_code(&state.db, &token, caller.user_id, req.code.trim()).await {
+        Ok(()) => {
+            record_action(
+                &state,
+                &caller,
+                &origin,
+                "session.confirm",
+                &caller.login,
+                Outcome::Ok,
+                "a fresh code",
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(accounts::AccountError::SignIn) => {
+            record_action(
+                &state,
+                &caller,
+                &origin,
+                "session.confirm",
+                &caller.login,
+                Outcome::Denied,
+                "wrong code",
+            )
+            .await;
+            field_problem("code", "That code didn't work. Enter the current one from your authenticator app.")
+        }
+        Err(e) => server_error(&e),
+    }
+}
+
 async fn abandon(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1730,7 +1855,7 @@ async fn abandon(
                 if let Some(hub) = &state.hub {
                     hub.job_changed(Some(job_id));
                 }
-                let detail = format!("abandoned, signed by device key {}", signed.key_id);
+                let detail = format!("abandoned, {}", signed.proof);
                 record_action(
                     &state,
                     &caller,
@@ -1894,8 +2019,7 @@ async fn reopen_release(
         };
         match crate::changelogs::reopen(&state.db, c.id, &version).await {
             Ok(true) => {
-                let detail =
-                    format!("{version} may be uploaded again, signed by device key {}", signed.key_id);
+                let detail = format!("{version} may be uploaded again, {}", signed.proof);
                 let target = format!("changelog {}", c.slug);
                 record_action(&state, &caller, &origin, "changelog.reopen", &target, Outcome::Ok, &detail)
                     .await;
