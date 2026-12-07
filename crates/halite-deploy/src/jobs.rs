@@ -306,6 +306,24 @@ pub async fn log(
     tx.commit().await
 }
 
+/// The version live before `job`: what the project's last earlier job that reported one left
+/// live (`None` for the project's first).
+///
+/// # Errors
+/// The database error.
+pub async fn live_before(pool: &PgPool, job: &JobRow) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT live FROM jobs WHERE host_id = $1 AND project = $2 AND id < $3 AND live IS NOT NULL \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(job.host_id)
+    .bind(&job.project)
+    .bind(job.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(v,)| v))
+}
+
 /// How a job ended, as the host reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobResult {

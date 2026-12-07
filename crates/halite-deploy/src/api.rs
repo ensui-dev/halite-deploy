@@ -871,7 +871,7 @@ async fn find_job(state: &AppState, id: &str) -> Result<(JobRow, String), Box<Re
     Ok((job, project))
 }
 
-#[utoipa::path(get, path = "/api/v1/jobs/{id}", params(("id" = i64, Path, description = "The job.")), responses((status = 200, body = types::Job), (status = 401, description = "Not signed in.", body = types::Problem), (status = 404, description = "There's no such job.", body = types::Problem)))]
+#[utoipa::path(get, path = "/api/v1/jobs/{id}", params(("id" = i64, Path, description = "The job.")), responses((status = 200, body = types::JobDetail), (status = 401, description = "Not signed in.", body = types::Problem), (status = 404, description = "There's no such job.", body = types::Problem)))]
 async fn job(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -881,10 +881,17 @@ async fn job(
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
     }
-    match find_job(&state, &id).await {
-        Ok((job, project)) => json_answer(&headers, &job_json(&job, &project).to_value()),
-        Err(r) => *r,
-    }
+    let (job, project) = match find_job(&state, &id).await {
+        Ok(found) => found,
+        Err(r) => return *r,
+    };
+    let live_before = match jobs::live_before(&state.db, &job).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&e),
+    };
+    let detail =
+        types::JobDetail { live_before, live_after: job.live.clone(), job: job_json(&job, &project) };
+    json_answer(&headers, &detail.to_value())
 }
 
 /// Output lines per page of `/jobs/{id}/log/lines`.

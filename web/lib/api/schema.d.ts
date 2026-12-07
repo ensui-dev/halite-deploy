@@ -177,6 +177,13 @@ export interface components {
             /** @description The version deployed (empty for a rollback). */
             version: string;
         };
+        /** @description A job with the versions live around it, as `GET /jobs/{id}` answers. */
+        JobDetail: components["schemas"]["Job"] & {
+            /** @description The version live after it, as the server reported with its result. */
+            live_after: string | null;
+            /** @description The version live before it: what the project's previous finished job left live. */
+            live_before: string | null;
+        };
         /**
          * @description What a job does.
          * @enum {string}
@@ -458,7 +465,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Job"];
+                    "application/json": components["schemas"]["JobDetail"];
                 };
             };
             /** @description Not signed in. */

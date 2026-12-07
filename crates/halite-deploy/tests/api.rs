@@ -191,6 +191,17 @@ async fn the_app_reads_servers_projects_and_jobs() {
     let one = call(&s, &format!("/api/v1/jobs/{running}"), Some(&token), None).await;
     assert_eq!(one.body["state"], "running");
     assert_eq!(one.body["abandoned_by"], Value::Null);
+    assert_eq!(
+        (&one.body["live_before"], &one.body["live_after"]),
+        (&json!("v1.2.0"), &Value::Null),
+        "live before: what the finished job left; nothing reported yet"
+    );
+    let first = call(&s, &format!("/api/v1/jobs/{done}"), Some(&token), None).await;
+    assert_eq!(
+        (&first.body["live_before"], &first.body["live_after"]),
+        (&Value::Null, &json!("v1.2.0")),
+        "the project's first job"
+    );
     sqlx::query("UPDATE jobs SET state = 'broken', abandoned_by = 'ensui' WHERE id = $1")
         .bind(done)
         .execute(&s.pool)

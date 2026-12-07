@@ -265,6 +265,20 @@ pub struct Job {
     pub abandoned_at: Option<i64>,
 }
 
+/// A job with the versions live around it, as `GET /jobs/{id}` answers.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JobDetail {
+    /// The job.
+    #[serde(flatten)]
+    pub job: Job,
+    /// The version live before it: what the project's previous finished job left live.
+    #[schema(required = true)]
+    pub live_before: Option<String>,
+    /// The version live after it, as the server reported with its result.
+    #[schema(required = true)]
+    pub live_after: Option<String>,
+}
+
 /// A page of jobs, newest first.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct JobPage {

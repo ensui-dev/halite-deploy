@@ -107,7 +107,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobDetail"
                 }
               }
             }
@@ -440,6 +440,38 @@
             "description": "The version deployed (empty for a rollback)."
           }
         }
+      },
+      "JobDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Job",
+            "description": "The job."
+          },
+          {
+            "type": "object",
+            "required": [
+              "live_before",
+              "live_after"
+            ],
+            "properties": {
+              "live_after": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The version live after it, as the server reported with its result."
+              },
+              "live_before": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The version live before it: what the project's previous finished job left live."
+              }
+            }
+          }
+        ],
+        "description": "A job with the versions live around it, as `GET /jobs/{id}` answers."
       },
       "JobKind": {
         "type": "string",
