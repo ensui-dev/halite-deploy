@@ -10,6 +10,25 @@ const answers = {
     { name: "prod", online: true, host_version: "0.9.0", last_seen: 1765100000 },
     { name: "edge", online: false, host_version: null, last_seen: null },
   ],
+  "/api/v1/projects": [
+    {
+      name: "shop", server: "prod", display_name: null, description: null, timeout: null, pending_images: null,
+      current_version: "v1.4.2", last_deploy: { job_id: 42, at: 1765100000, outcome: "succeeded" },
+    },
+    {
+      name: "blog", server: "edge", display_name: "The blog", description: null, timeout: null, pending_images: null,
+      current_version: null, last_deploy: null,
+    },
+  ],
+  "/api/v1/jobs": {
+    items: [
+      { id: 42, project: "shop", kind: "deploy", version: "v1.4.2", state: "succeeded", by: "dee", started_at: 1765099958, finished_at: 1765100000, duration_ms: 42000, message: null, abandoned_by: null, abandoned_at: null },
+      { id: 41, project: "shop", kind: "rollback", version: "", state: "busy", by: "dee", started_at: 1765090000, finished_at: 1765090001, duration_ms: null, message: "Another job was running.", abandoned_by: null, abandoned_at: null },
+    ],
+    next: "41",
+  },
+  "/api/v1/jobs?before=41": { items: [], next: null },
+  "/api/v1/jobs?state=failed": { items: [], next: null },
 };
 
 createServer((req, res) => {
