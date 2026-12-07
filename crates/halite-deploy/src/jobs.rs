@@ -500,8 +500,8 @@ pub struct HistoryRow {
 pub struct Filter {
     /// The dashboard project.
     pub project: Option<String>,
-    /// The job's state.
-    pub state: Option<String>,
+    /// The job's states (any of them).
+    pub state: Option<Vec<String>>,
     /// Who asked.
     pub requested_by: Option<String>,
     /// Only jobs older than this ID (for paging).
@@ -519,7 +519,7 @@ pub async fn search(pool: &PgPool, filter: &Filter, limit: i64) -> Result<Vec<Hi
                 p.name AS project_name, a.name AS host_name \
          FROM jobs j JOIN hosts a ON a.id = j.host_id \
          LEFT JOIN projects p ON p.host_id = j.host_id AND p.host_project = j.project \
-         WHERE ($1 IS NULL OR p.name = $1) AND ($2 IS NULL OR j.state = $2) AND ($3 IS NULL OR j.requested_by = $3) \
+         WHERE ($1 IS NULL OR p.name = $1) AND ($2::text[] IS NULL OR j.state = ANY($2)) AND ($3 IS NULL OR j.requested_by = $3) \
            AND ($4 IS NULL OR j.id < $4) \
          ORDER BY j.id DESC LIMIT $5",
     )

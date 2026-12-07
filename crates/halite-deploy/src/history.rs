@@ -126,9 +126,10 @@ async fn history(
         Ok(s) => s,
         Err(r) => return *r,
     };
+    let state_q = some(q.state);
     let filter = jobs::Filter {
         project: some(q.project),
-        state: some(q.state),
+        state: state_q.clone().map(|s| vec![s]),
         requested_by: some(q.by),
         before: q.before,
     };
@@ -147,7 +148,7 @@ async fn history(
                 "/history",
                 &[
                     ("project", filter.project.as_deref()),
-                    ("state", filter.state.as_deref()),
+                    ("state", state_q.as_deref()),
                     ("by", filter.requested_by.as_deref()),
                     ("before", Some(&id.to_string())),
                 ],
@@ -157,7 +158,7 @@ async fn history(
         h1 { "History" }
         form.filters method="get" action="/history" {
             (select("project", "Project", &projects, filter.project.as_deref()))
-            (select("state", "State", &states, filter.state.as_deref()))
+            (select("state", "State", &states, state_q.as_deref()))
             label for="by" { "By" }
             input #by name="by" value=(filter.requested_by.as_deref().unwrap_or("")) placeholder="login";
             button type="submit" { "Filter" }

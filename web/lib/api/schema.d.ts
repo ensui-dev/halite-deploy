@@ -402,8 +402,8 @@ export interface operations {
                 before?: number;
                 /** @description Only this project's jobs. */
                 project?: string;
-                /** @description Only jobs in this state. */
-                state?: components["schemas"]["JobState"];
+                /** @description Only jobs in this state, or in any of several separated by commas (`rejected,busy`). */
+                state?: string;
                 /** @description Only jobs this person started. */
                 requested_by?: string;
             };

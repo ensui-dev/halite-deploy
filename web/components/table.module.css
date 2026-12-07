@@ -1,0 +1,87 @@
+/* Lists (pattern 8): a table on wide screens, a list of title and detail lines on compact ones. */
+.table {
+  display: none;
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th {
+  padding: var(--halite-space-scale-2) var(--halite-space-scale-3);
+  font-size: var(--halite-type-label-size);
+  font-weight: var(--halite-type-label-weight);
+  color: var(--halite-color-text-muted);
+  text-align: start;
+  border-block-end: 1px solid var(--halite-color-border-strong);
+}
+
+.table td {
+  block-size: var(--halite-size-control-compact);
+  padding: var(--halite-space-scale-2) var(--halite-space-scale-3);
+  border-block-end: 1px solid var(--halite-color-border-subtle);
+}
+
+/* The whole row opens its detail: the key cell's link covers the row. */
+.table tr {
+  position: relative;
+}
+
+.table tbody tr:hover {
+  background: var(--halite-color-surface-sunken);
+}
+
+.key {
+  font-weight: var(--halite-type-label-weight);
+  color: var(--halite-color-text-default);
+  text-decoration: none;
+}
+
+.key::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.key:hover {
+  text-decoration: underline;
+}
+
+.muted {
+  color: var(--halite-color-text-muted);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
+
+.item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-1);
+  padding: var(--halite-space-scale-3) var(--halite-space-scale-4);
+}
+
+.item + .item {
+  border-block-start: 1px solid var(--halite-color-border-subtle);
+}
+
+.more {
+  margin-block-start: var(--halite-space-scale-4);
+}
+
+@media (width >= 840px) {
+  .table {
+    display: table;
+  }
+
+  .list {
+    display: none;
+  }
+}

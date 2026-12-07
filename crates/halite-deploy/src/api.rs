@@ -800,9 +800,8 @@ struct JobsQuery {
     /// Only this project's jobs.
     #[serde(default)]
     project: Option<String>,
-    /// Only jobs in this state.
+    /// Only jobs in this state, or in any of several separated by commas (`rejected,busy`).
     #[serde(default)]
-    #[param(value_type = Option<types::JobState>)]
     state: Option<String>,
     /// Only jobs this person started.
     #[serde(default)]
@@ -826,10 +825,11 @@ async fn job_list(
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
     }
-    let state_filter = non_empty(q.state);
-    if let Some(st) = &state_filter
-        && st != "broken"
-        && !JOB_STATES.contains(&st.as_str())
+    // One state, or several separated by commas ("rejected,busy": pattern 6's "Not started").
+    let state_filter: Option<Vec<String>> =
+        non_empty(q.state).map(|s| s.split(',').map(|st| st.trim().to_owned()).collect());
+    if let Some(states) = &state_filter
+        && states.iter().any(|st| st != "broken" && !JOB_STATES.contains(&st.as_str()))
     {
         return field_problem("state", "Not a job state.");
     }

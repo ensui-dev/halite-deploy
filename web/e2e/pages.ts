@@ -8,6 +8,8 @@ import { SESSION_COOKIE } from "../playwright.config";
  */
 export const PAGES: Record<string, { jsGzipBudget: number }> = {
   "/servers": { jsGzipBudget: 215_000 },
+  "/projects": { jsGzipBudget: 215_000 },
+  "/history": { jsGzipBudget: 215_000 },
 };
 
 export async function signIn(page: Page) {

@@ -76,3 +76,38 @@ test("an expired session sends you to sign in", async ({ page }) => {
   await page.goto("/servers").catch(() => undefined);
   await expect(page).toHaveURL(/\/login$/);
 });
+
+test("the projects page lists projects and filters them in the URL", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/projects");
+  const table = page.getByRole("table");
+  await expect(table.getByRole("link", { name: "shop" })).toBeVisible();
+  await expect(table.getByText("Succeeded")).toBeVisible();
+  await expect(table.getByText("No jobs yet")).toBeVisible();
+  await page.getByLabel("Server").selectOption("edge");
+  await expect(page).toHaveURL(/\?server=edge$/);
+  await expect(table.getByRole("link", { name: "shop" })).toHaveCount(0);
+  await page.getByLabel("Search projects").fill("nothing-like-this");
+  await expect(page.getByRole("heading", { name: "No projects match these filters." })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(/\/projects$/);
+});
+
+test("the history page names jobs by their action and pages back", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/history");
+  const table = page.getByRole("table");
+  await expect(table.getByRole("link", { name: "Deploy v1.4.2 to shop" })).toBeVisible();
+  await expect(table.getByRole("link", { name: "Roll back shop" })).toBeVisible();
+  await expect(table.getByText("Not started")).toBeVisible();
+  await expect(table.getByText("42 s")).toBeVisible();
+  await page.getByRole("link", { name: "Show older jobs" }).click();
+  await expect(page).toHaveURL(/before=41/);
+  await expect(page.getByRole("heading", { name: "No older jobs." })).toBeVisible();
+  await page.getByLabel("State").selectOption({ label: "Not started" });
+  await expect(page).toHaveURL(/state=not-started/);
+  await expect(page.getByRole("table").getByRole("link", { name: "Roll back shop" })).toBeVisible();
+  await expect(page.getByRole("table").getByRole("link", { name: "Deploy v1.4.2 to shop" })).toHaveCount(0);
+  await page.goto("/history?state=failed");
+  await expect(page.getByRole("heading", { name: "No jobs match these filters." })).toBeVisible();
+});
