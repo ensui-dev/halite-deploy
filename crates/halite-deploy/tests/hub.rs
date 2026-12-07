@@ -701,7 +701,7 @@ async fn a_status_check_is_stored_and_reused_briefly() {
 }
 
 #[tokio::test]
-async fn projects_take_their_images_and_description_from_the_agents_config() {
+async fn projects_take_their_description_from_the_agents_config_and_images_once_an_admin_accepts() {
     use halite_deploy_proto::ProjectDefinition;
     let p = plane(fast()).await;
     let id = enrol(&p, "prod").await;
@@ -725,7 +725,7 @@ async fn projects_take_their_images_and_description_from_the_agents_config() {
         .await
         .unwrap();
     let app = halite_deploy::projects::find(&p.pool, "app").await.unwrap().unwrap();
-    assert_eq!((app.images.as_str(), app.images_from_agent), (r#"["ghcr.io/old/app"]"#, false));
+    assert_eq!((app.images.as_str(), app.pending_images.as_deref()), (r#"["ghcr.io/old/app"]"#, None));
     assert_eq!(app.description, None);
     drop(peer);
     eventually(|| p.hub.connected().is_empty()).await;
@@ -751,13 +751,31 @@ async fn projects_take_their_images_and_description_from_the_agents_config() {
     .await;
     assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
     let app = halite_deploy::projects::find(&p.pool, "app").await.unwrap().unwrap();
-    let images: Vec<String> = serde_json::from_str(&app.images).unwrap();
-    assert_eq!(images, ["ghcr.io/new/app-backend", "ghcr.io/new/app-proxy"], "the agent's images win");
-    assert!(app.images_from_agent);
+    assert_eq!(app.images, r#"["ghcr.io/old/app"]"#, "versions are still read from the stored images");
+    let pending: Vec<String> = serde_json::from_str(app.pending_images.as_deref().unwrap()).unwrap();
+    assert_eq!(pending, ["ghcr.io/new/app-backend", "ghcr.io/new/app-proxy"], "waiting for an admin");
+    assert!(
+        !halite_deploy::projects::accept_images(&p.pool, "app", &["ghcr.io/new/app-backend".to_owned()])
+            .await
+            .unwrap(),
+        "only exactly what the agent lists can be accepted"
+    );
+    assert!(halite_deploy::projects::accept_images(&p.pool, "app", &pending).await.unwrap());
+    let app = halite_deploy::projects::find(&p.pool, "app").await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&app.images).unwrap(),
+        pending,
+        "accepted: now the project's own"
+    );
+    assert_eq!(app.pending_images, None);
+    assert!(
+        !halite_deploy::projects::accept_images(&p.pool, "app", &pending).await.unwrap(),
+        "nothing pending now"
+    );
     assert_eq!(app.display_name.as_deref(), Some("The app"));
     assert_eq!(app.description.as_deref(), Some("What people use.\nSecond line."));
     let plain = halite_deploy::projects::find(&p.pool, "plain").await.unwrap().unwrap();
-    assert_eq!((plain.images.as_str(), plain.images_from_agent), (r#"["ghcr.io/old/plain"]"#, false));
+    assert_eq!((plain.images.as_str(), plain.pending_images.as_deref()), (r#"["ghcr.io/old/plain"]"#, None));
     let (stored,): (String,) = sqlx::query_as("SELECT definitions FROM agents WHERE id = $1")
         .bind(agent)
         .fetch_one(&p.pool)

@@ -755,6 +755,7 @@ pub fn detail_routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{name}", get(detail))
         .route("/projects/{name}/refresh", post(refresh))
+        .route("/projects/{name}/images/accept", get(accept_images_page).post(accept_images))
         .route("/projects/{name}/status", post(check_status))
         .route("/projects/{name}/webhook", post(new_webhook))
         .route("/hooks/registry/{name}", post(webhook))
@@ -819,6 +820,7 @@ async fn detail(
     headers: HeaderMap,
     hx: ui::HxRequest,
     Path(name): Path<String>,
+    axum::extract::Query(updated): axum::extract::Query<Updated>,
 ) -> Response {
     let session = match require(&state, &headers).await {
         Ok(s) => s,
@@ -873,12 +875,13 @@ async fn detail(
             }
             @let images = images_of(&p);
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
-            @if p.images_from_agent { p.muted { "Defined in " (p.agent_name) "'s agent config." } }
         }))
         @if let Some(card) = &promotion { (card) }
         @if let Some(card) = &data_refresh { (card) }
         (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
         (ui::card("Versions", &html! {
+            @if updated.registry.is_some() { p role="status" { "Registry repositories updated." } }
+            @if let Some(pending) = pending_of(&p) { (pending_banner(&p, &pending, admin)) }
             (ui::hole(&hole_id, &ui::skeleton(4), hx.boosted))
             @if can_deploy {
                 form method="post" action=(format!("/projects/{}/refresh", p.name)) {
@@ -1031,6 +1034,198 @@ async fn refresh(
         .await;
     }
     Redirect::to(&format!("/projects/{name}")).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AcceptImagesForm {
+    #[serde(rename = "_csrf")]
+    csrf: String,
+    images: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// What the project page shows once (`?registry=updated`).
+#[derive(Debug, Default, Deserialize)]
+struct Updated {
+    #[serde(default)]
+    registry: Option<String>,
+}
+
+fn pending_of(p: &ProjectRow) -> Option<Vec<String>> {
+    p.pending_images.as_deref().and_then(|j| serde_json::from_str(j).ok())
+}
+
+/// The registry repositories, marked "added" or "removed", then the unchanged ones (CD-4).
+fn repository_changes(current: &[String], pending: &[String]) -> Markup {
+    let unchanged: Vec<&String> = pending.iter().filter(|r| current.contains(r)).collect();
+    html! {
+        ul {
+            @for r in pending.iter().filter(|r| !current.contains(r)) { li { code { (r) } " added" } }
+            @for r in current.iter().filter(|r| !pending.contains(r)) { li { code { (r) } " removed" } }
+        }
+        @if !unchanged.is_empty() {
+            p { "Unchanged" }
+            ul { @for r in unchanged { li { code { (r) } } } }
+        }
+    }
+}
+
+/// The warning in Versions when the agent names other registry repositories (CD-4, D97);
+/// admins can review them. There's no Decline: the agent's config is where the list changes.
+fn pending_banner(p: &ProjectRow, pending: &[String], admin: bool) -> Markup {
+    html! {
+        div role="status" {
+            p.warning { (p.agent_name) "'s agent names other registry repositories. Deploy keeps reading the current ones until an admin accepts them." }
+            @if admin {
+                details {
+                    summary { "Review…" }
+                    p { strong { "Registry repositories for " (p.name) } }
+                    (repository_changes(&images_of(p), pending))
+                    p { a href=(format!("/projects/{}/images/accept", p.name)) { "Accept…" } }
+                }
+            }
+        }
+    }
+}
+
+/// The confirmation for accepting the agent's registry repositories (CD-4, pattern 2), with
+/// the inline second factor when it's needed (D98). `confirmed` says this request gave one
+/// (a confirmation lasts 5 minutes, D99).
+async fn accept_page(
+    state: &AppState,
+    session: &Session,
+    name: &str,
+    problem: Option<&str>,
+    status: StatusCode,
+    confirmed: bool,
+) -> Response {
+    let Ok(Some(p)) = projects::find(&state.db, name).await else {
+        return Redirect::to("/projects").into_response();
+    };
+    let back = format!("/projects/{name}");
+    let body = match pending_of(&p) {
+        None => html! {
+            h1 { "Nothing to accept" }
+            p { (p.agent_name) "'s agent names the same registry repositories as " (name) " now." }
+            p { a href=(back) { "Back to " (name) } }
+        },
+        Some(pending) => {
+            let confirm = if confirmed { Confirm::Done } else { Confirm::of(state, session).await };
+            html! {
+                h1 { "Accept these registry repositories for " (name) "?" }
+                @if let Some(problem) = problem { p.error role="alert" { (problem) } }
+                p { "Deploy then lists versions from them. Everyone who can see " (name) " will see those versions." }
+                (repository_changes(&images_of(&p), &pending))
+                @match confirm.field(&format!("/projects/{name}/images/accept")) {
+                    Ok(field) => {
+                        form method="post" action=(format!("/projects/{name}/images/accept")) {
+                            input type="hidden" name="_csrf" value=(session.csrf);
+                            input type="hidden" name="images" value=(pending.join("\n"));
+                            (field)
+                            a href=(back) { "Cancel" } " "
+                            button type="submit" { "Accept" }
+                        }
+                    }
+                    Err(link) => { p { "Accepting them needs your second factor again. " (link) } p { a href=(back) { "Cancel" } } }
+                }
+            }
+        }
+    };
+    html_response(status, ui::app_page("Accept registry repositories", session, Nav::Projects, &body))
+}
+
+/// The confirmation page (GET), admins only.
+async fn accept_images_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if session.user.role() < Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            "Forbidden: only admins can accept a project's registry repositories.",
+        )
+            .into_response();
+    }
+    accept_page(&state, &session, &name, None, StatusCode::OK, false).await
+}
+
+/// Accepts the image repositories the project's agent lists (epic F1, story S1): admins only.
+async fn accept_images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(name): Path<String>,
+    Form(form): Form<AcceptImagesForm>,
+) -> Response {
+    let session = match require(&state, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Some(r) = check(&session, &form.csrf, &headers) {
+        return r;
+    }
+    if session.user.role() < Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            "Forbidden: only admins can accept a project's registry repositories.",
+        )
+            .into_response();
+    }
+    if !session.recently_confirmed() {
+        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
+        let code = form.code.trim();
+        let confirmed = !code.is_empty()
+            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, code).await.is_ok();
+        if !confirmed {
+            let (problem, status) = if code.is_empty() {
+                ("Accepting registry repositories needs your second factor again.", StatusCode::OK)
+            } else {
+                (
+                    "That code didn't work. Enter the current one from your authenticator.",
+                    StatusCode::FORBIDDEN,
+                )
+            };
+            return accept_page(&state, &session, &name, Some(problem), status, false).await;
+        }
+    }
+    let images: Vec<String> = form.images.lines().map(str::to_owned).collect();
+    match projects::accept_images(&state.db, &name, &images).await {
+        Ok(true) => {
+            let detail = format!("images {}", images.join(", "));
+            audit::record(
+                &state.db,
+                Event {
+                    actor: &session.user.login,
+                    action: "project.images.accept",
+                    target: Some(&name),
+                    outcome: Outcome::Ok,
+                    address: origin.address.as_deref(),
+                    detail: Some(&detail),
+                },
+            )
+            .await;
+            Redirect::to(&format!("/projects/{name}?registry=updated")).into_response()
+        }
+        Ok(false) => {
+            let server = projects::find(&state.db, &name)
+                .await
+                .ok()
+                .flatten()
+                .map_or_else(String::new, |p| p.agent_name);
+            let problem = format!("{server}'s agent changed this list a moment ago. Check the new list.");
+            accept_page(&state, &session, &name, Some(&problem), StatusCode::CONFLICT, true).await
+        }
+        Err(e) => {
+            tracing::error!("accepting images: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn new_webhook(

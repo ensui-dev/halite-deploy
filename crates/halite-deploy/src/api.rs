@@ -29,8 +29,10 @@
 //!   them (`null` before the first read).
 //! - **Projects defined on the agent** (epic F1, story S1): a project's `display_name` and
 //!   `description` come from its agent's config (`null` when not set there), and
-//!   `images_from` says whether its registry repositories are the agent's (`agent`) or
-//!   the ones stored in Halite Deploy (`deploy`).
+//!   `pending_images` lists registry repositories the agent's config gives that differ
+//!   from the project's own (`null` if none). Versions are read from the project's own
+//!   until an admin accepts them: `POST /projects/{name}/images/accept` (signed, admins)
+//!   with `{"images": [...]}` exactly as listed, else 409 `images_changed`.
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
@@ -131,6 +133,7 @@ pub fn routes() -> Router<AppState> {
         .route("/device-keys/{key_id}", get(key).delete(remove_key))
         .route("/nonce", post(nonce))
         .route("/projects/{name}/deploy", post(deploy))
+        .route("/projects/{name}/images/accept", post(accept_images))
         .route("/projects/{name}/rollback", post(rollback))
         .route("/projects/{name}/approve", post(approve))
         .route("/projects/{name}/promote", post(promote))
@@ -386,7 +389,7 @@ async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<Jo
         "server": p.agent_name,
         "display_name": p.display_name,
         "description": p.description,
-        "images_from": if p.images_from_agent { "agent" } else { "deploy" },
+        "pending_images": p.pending_images.as_deref().and_then(|j| serde_json::from_str::<Value>(j).ok()),
         "current_version": p.live,
         "last_deploy": last,
     });
@@ -572,6 +575,59 @@ async fn revoke_server(
         let detail = format!("revoked, signed by device key {}", signed.key_id);
         record_action(&state, &caller, &origin, "agent.revoke", agent.as_str(), Outcome::Ok, &detail).await;
         (StatusCode::OK, json!({ "name": agent.as_str(), "revoked": true }))
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptImages {
+    images: Vec<String>,
+}
+
+/// Accepts the image repositories a project's agent lists (epic F1, story S1).
+async fn accept_images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Admin).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let Ok(req) = serde_json::from_slice::<AcceptImages>(&body) else {
+            return problem_value(StatusCode::BAD_REQUEST, "validation", "Send {\"images\": [...]}.");
+        };
+        match crate::projects::find(&state.db, &name).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project."),
+            Err(e) => {
+                tracing::error!("API: {e}");
+                return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
+            }
+        }
+        match crate::projects::accept_images(&state.db, &name, &req.images).await {
+            Ok(true) => {
+                let detail =
+                    format!("images {}, signed by device key {}", req.images.join(", "), signed.key_id);
+                record_action(&state, &caller, &origin, "project.images.accept", &name, Outcome::Ok, &detail)
+                    .await;
+                (StatusCode::OK, json!({ "name": name, "images": req.images }))
+            }
+            Ok(false) => problem_value(
+                StatusCode::CONFLICT,
+                "images_changed",
+                "Those aren't the images the agent lists now: read the project again.",
+            ),
+            Err(e) => {
+                tracing::error!("API: {e}");
+                problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
+            }
+        }
     })
     .await
 }

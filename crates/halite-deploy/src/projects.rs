@@ -22,11 +22,12 @@ pub struct ProjectRow {
     pub agent_name: String,
     /// The project's name in the agent's configuration.
     pub agent_project: String,
-    /// Image repositories, as a JSON array: the agent's, where its config lists any for the
-    /// project (epic F1, story S1), otherwise the ones stored here.
+    /// Image repositories, as a JSON array: the ones stored here, which versions are read from.
     pub images: String,
-    /// Whether `images` come from the agent's config.
-    pub images_from_agent: bool,
+    /// Image repositories the agent's config lists for the project that differ from the
+    /// stored ones, as a JSON array, waiting for an admin to accept them (epic F1, story S1;
+    /// the owner's decision of 2026-12-07): until then versions are still read from `images`.
+    pub pending_images: Option<String>,
     /// The display name the agent's config gives the project, if any.
     pub display_name: Option<String>,
     /// The description the agent's config gives the project, if any.
@@ -124,6 +125,27 @@ pub async fn find(pool: &PgPool, name: &str) -> Result<Option<ProjectRow>, sqlx:
     Ok(list(pool).await?.into_iter().find(|p| p.name == name))
 }
 
+/// Makes the image repositories the project's agent lists for it the project's own, if they
+/// are still exactly `expected` (what the admin saw). False if they aren't (changed since,
+/// or nothing pending).
+///
+/// # Errors
+/// The database error.
+pub async fn accept_images(pool: &PgPool, name: &str, expected: &[String]) -> Result<bool, sqlx::Error> {
+    let Some(p) = find(pool, name).await? else { return Ok(false) };
+    let pending: Vec<String> =
+        p.pending_images.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+    if pending.is_empty() || pending != expected {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE projects SET images = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&pending).unwrap_or_else(|_| "[]".into()))
+        .bind(p.id)
+        .execute(pool)
+        .await?;
+    Ok(true)
+}
+
 /// Removes a project (its job history stays).
 ///
 /// # Errors
@@ -140,8 +162,9 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
 pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
     sqlx::query_as::<_, ProjectRow>(
         "SELECT p.id, p.name, p.agent_id, a.name AS agent_name, p.agent_project, \
-                CASE WHEN jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0 THEN (d.def->'images')::text ELSE p.images END AS images, \
-                COALESCE(jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0, false) AS images_from_agent, \
+                p.images, \
+                CASE WHEN jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0 AND d.def->'images' <> p.images::jsonb \
+                     THEN (d.def->'images')::text END AS pending_images, \
                 d.def->>'display_name' AS display_name, \
                 d.def->>'description' AS description, \
                 (SELECT j.live FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \

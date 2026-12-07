@@ -609,3 +609,38 @@ async fn an_admin_revokes_a_server_from_the_phone() {
     let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
     assert!(audited.iter().any(|e| e.action == "agent.revoke" && e.actor == "admin-a"));
 }
+
+#[tokio::test]
+async fn an_admin_accepts_the_images_a_servers_config_lists() {
+    let (s, _peer) = site().await;
+    let p = &s.provider;
+    let auth_time = now() - 10;
+    let phone = Phone::new();
+    let accept = "/api/v1/projects/vclubroom/images/accept";
+    let wanted = r#"{"images":["ghcr.io/a/vclubroom"]}"#;
+
+    let admin = p.access("1", "admin-a", &["admin"], auth_time);
+    let (_, key) = register(&s, &admin, &phone).await;
+    let key_id = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-1-{auth_time}");
+    let (status, v) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), wanted, "i-1").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("images_changed")), "nothing pending yet");
+
+    sqlx::query("UPDATE agents SET definitions = $1 WHERE name = 'prod'")
+        .bind(r#"[{"name":"vclubroom","images":["ghcr.io/a/vclubroom"]}]"#)
+        .execute(&s.plane.pool)
+        .await
+        .unwrap();
+    let (_, project) = send(&s, get_with("/api/v1/projects/vclubroom", &admin)).await;
+    assert_eq!(project["pending_images"], json!(["ghcr.io/a/vclubroom"]), "{project}");
+    let other = r#"{"images":["ghcr.io/a/other"]}"#;
+    let (status, _) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), other, "i-2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "only exactly what the agent lists");
+
+    let (status, v) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), wanted, "i-3").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (_, project) = send(&s, get_with("/api/v1/projects/vclubroom", &admin)).await;
+    assert_eq!(project["pending_images"], Value::Null, "{project}");
+    let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
+    assert!(audited.iter().any(|e| e.action == "project.images.accept" && e.actor == "admin-a"));
+}
