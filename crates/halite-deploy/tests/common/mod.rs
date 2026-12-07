@@ -162,6 +162,7 @@ impl Peer {
             projects: vec!["vclubroom".parse().unwrap()],
             candidates: vec![],
             refresh_data: vec![],
+            definitions: vec![],
         })
         .await;
     }
