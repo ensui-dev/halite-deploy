@@ -1,6 +1,8 @@
 //! Command line of halite-deploy, the Halite Deploy control plane.
 //!
 //! - `halite-deploy --version`
+//! - `halite-deploy openapi`: the API's OpenAPI document (its read paths), for the web
+//!   frontend's generated types
 //! - `halite-deploy check [--config PATH]`: validate the configuration
 //! - `halite-deploy serve [--config PATH]`: open the database (applying migrations) and
 //!   serve the dashboard until SIGTERM or Ctrl-C. Log level from `HALITE_LOG`.
@@ -86,6 +88,7 @@ const ABOUT: About = About::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
+    OpenApi,
     Check { config: PathBuf },
     Serve { config: PathBuf },
     Host { config: PathBuf, action: HostAction },
@@ -277,6 +280,7 @@ fn parse(args: &[String]) -> Command {
     let config = config_path;
     match args {
         [flag] if flag == "--version" || flag == "-V" => Command::Version,
+        [cmd] if cmd == "openapi" => Command::OpenApi,
         [cmd, rest @ ..] if cmd == "check" => {
             config(rest).map_or(Command::Usage, |config| Command::Check { config })
         }
@@ -555,7 +559,7 @@ async fn registry_command(config: &Config, action: RegistryAction) -> Result<(),
 
 fn usage() -> String {
     format!(
-        "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
+        "usage: {0} --version\n       {0} openapi\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
          {0} servers add|token|revoke <name> [--config PATH]\n       {0} servers list [--config PATH]\n       \
          {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
          {0} chain list|remove [<name>] [--config PATH]\n       \
@@ -1126,6 +1130,10 @@ fn main() -> ExitCode {
     match parse(&args) {
         Command::Version => {
             println!("{ABOUT} protocol {}", halite_deploy_proto::PROTOCOL_VERSION);
+            ExitCode::SUCCESS
+        }
+        Command::OpenApi => {
+            print!("{}", halite_deploy::api::openapi_json());
             ExitCode::SUCCESS
         }
         Command::Check { config } => check(&config),

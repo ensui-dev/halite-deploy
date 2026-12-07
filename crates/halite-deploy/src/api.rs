@@ -94,6 +94,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounts::{self, Origin, Role, SsoAccount};
+use crate::api_types::{self as types, ToValue as _};
 use crate::audit::{self, Event, Outcome};
 use crate::jobs::{self, JobRow};
 use crate::projects::{self, ProjectRow};
@@ -437,20 +438,21 @@ fn unfinished(state: &str) -> bool {
     matches!(state, "sent" | "running" | "lost")
 }
 
-fn job_json(job: &JobRow, project: &str) -> Value {
-    json!({
-        "id": job.id,
-        "project": project,
-        "kind": job.action,
-        "version": job.version.as_deref().unwrap_or(""),
-        "state": job.state,
-        "by": job.requested_by,
-        "started_at": job.started_at.unwrap_or(job.created_at),
-        "finished_at": job.finished_at,
-        "message": job.message,
-        "abandoned_by": job.abandoned_by,
-        "abandoned_at": job.abandoned_by.as_ref().and(job.finished_at),
-    })
+fn job_json(job: &JobRow, project: &str) -> types::Job {
+    types::Job {
+        id: job.id,
+        project: project.to_owned(),
+        kind: job.action.clone(),
+        version: job.version.clone().unwrap_or_default(),
+        state: job.state.clone(),
+        by: job.requested_by.clone(),
+        started_at: job.started_at.unwrap_or(job.created_at),
+        finished_at: job.finished_at,
+        duration_ms: job.duration_ms,
+        message: job.message.clone(),
+        abandoned_by: job.abandoned_by.clone(),
+        abandoned_at: job.abandoned_by.as_ref().and(job.finished_at),
+    }
 }
 
 /// The version a rollback of this project returns to: the one before the live version, as
@@ -468,25 +470,30 @@ async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
     row.and_then(|(v,)| v)
 }
 
-async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<JobRow>), sqlx::Error> {
+async fn project_json(
+    state: &AppState,
+    p: &ProjectRow,
+) -> Result<(types::ProjectSummary, Vec<JobRow>), sqlx::Error> {
     let history = jobs::history(&state.db, p.host_id, &p.host_project, 20).await?;
-    let last = history
-        .iter()
-        .find(|j| !unfinished(&j.state))
-        .map(|j| json!({ "job_id": j.id, "at": j.finished_at.unwrap_or(j.created_at), "outcome": j.state }));
-    let value = json!({
-        "name": p.name,
-        "server": p.host_name,
-        "display_name": p.display_name,
-        "description": p.description,
-        "timeout": p.timeout,
-        "pending_images": p.pending_images.as_deref().and_then(|j| serde_json::from_str::<Value>(j).ok()),
-        "current_version": p.live,
-        "last_deploy": last,
+    let last = history.iter().find(|j| !unfinished(&j.state)).map(|j| types::LastDeploy {
+        job_id: j.id,
+        at: j.finished_at.unwrap_or(j.created_at),
+        outcome: j.state.clone(),
     });
-    Ok((value, history))
+    let summary = types::ProjectSummary {
+        name: p.name.clone(),
+        server: p.host_name.clone(),
+        display_name: p.display_name.clone(),
+        description: p.description.clone(),
+        timeout: p.timeout.clone(),
+        pending_images: p.pending_images.as_deref().and_then(|j| serde_json::from_str(j).ok()),
+        current_version: p.live.clone(),
+        last_deploy: last,
+    };
+    Ok((summary, history))
 }
 
+#[utoipa::path(get, path = "/api/v1/servers", responses((status = 200, body = Vec<types::Server>), (status = 401, description = "Not signed in.", body = types::Problem)))]
 async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
@@ -497,23 +504,22 @@ async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origi
         Ok(all) => all,
         Err(e) => return server_error(&e),
     };
-    let list: Vec<Value> = all
+    let list: Vec<types::Server> = all
         .iter()
         .filter(|a| a.revoked_at.is_none())
-        .map(|a| {
-            json!({
-                "name": a.name,
-                "online": connected.contains(&a.id),
-                "host_version": a.host_version,
-                // Its name until 0.7, kept for one release (D106).
-                "agent_version": a.host_version,
-                "last_seen": a.last_seen_at,
-            })
+        .map(|a| types::Server {
+            name: a.name.clone(),
+            online: connected.contains(&a.id),
+            host_version: a.host_version.clone(),
+            // Its name until 0.7, kept for one release (D106).
+            agent_version: a.host_version.clone(),
+            last_seen: a.last_seen_at,
         })
         .collect();
-    json_answer(&headers, &Value::Array(list))
+    json_answer(&headers, &list.to_value())
 }
 
+#[utoipa::path(get, path = "/api/v1/projects", responses((status = 200, body = Vec<types::ProjectSummary>), (status = 401, description = "Not signed in.", body = types::Problem)))]
 async fn project_list(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
@@ -529,9 +535,10 @@ async fn project_list(State(state): State<AppState>, headers: HeaderMap, Client(
             Err(e) => return server_error(&e),
         }
     }
-    json_answer(&headers, &Value::Array(list))
+    json_answer(&headers, &list.to_value())
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{name}", params(("name" = String, Path, description = "The project.")), responses((status = 200, body = types::Project), (status = 401, description = "Not signed in.", body = types::Problem), (status = 404, description = "There's no such project.", body = types::Problem)))]
 async fn project(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -546,7 +553,7 @@ async fn project(
         Ok(None) => return problem(StatusCode::NOT_FOUND, "not_found", "There's no such project."),
         Err(e) => return server_error(&e),
     };
-    let (mut value, history) = match project_json(&state, &p).await {
+    let (summary, history) = match project_json(&state, &p).await {
         Ok(ok) => ok,
         Err(e) => return server_error(&e),
     };
@@ -567,67 +574,72 @@ async fn project(
         .as_deref()
         .and_then(|l| l.parse::<halite_deploy_proto::Version>().ok())
         .map(halite_deploy_proto::Version::major);
-    value["versions"] = versions
-        .versions
-        .iter()
-        .map(|v| {
-            json!({
-                "version": v.to_string(),
-                "candidate": v.is_candidate(),
-                "published_at": Value::Null,
-                "major_from_current": live_major.is_some_and(|m| m != v.major()),
-            })
-        })
-        .collect();
-    value["versions_error"] = json!(versions.error);
-    value["versions_read_at"] = json!(versions.fetched_at);
     let target = rollback_target(&state, &p).await;
-    value["rollback_unavailable"] = if target.is_some() { Value::Null } else { json!("no_previous_version") };
-    value["rollback_target"] = json!(target);
-    value["history"] = history.iter().map(|j| job_json(j, &p.name)).collect();
-    value["promoted_from"] =
-        json!(crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name));
-    value["promotion"] = match crate::gates::step_from(&state.db, &p).await {
+    let promotion = match crate::gates::step_from(&state.db, &p).await {
         Ok(Some(step)) => match crate::gates::report(&state.db, &step).await {
-            Ok(r) => promotion_json(&step, &r),
+            Ok(r) => Some(promotion_json(&step, &r)),
             Err(e) => return server_error(&e),
         },
-        Ok(None) => Value::Null,
+        Ok(None) => None,
         Err(e) => return server_error(&e),
     };
-    json_answer(&headers, &value)
+    let project = types::Project {
+        versions: versions
+            .versions
+            .iter()
+            .map(|v| types::VersionEntry {
+                version: v.to_string(),
+                candidate: v.is_candidate(),
+                published_at: None,
+                major_from_current: live_major.is_some_and(|m| m != v.major()),
+            })
+            .collect(),
+        versions_error: versions.error.clone(),
+        versions_read_at: versions.fetched_at,
+        rollback_unavailable: target.is_none().then(|| "no_previous_version".to_owned()),
+        rollback_target: target,
+        history: history.iter().map(|j| job_json(j, &p.name)).collect(),
+        promoted_from: crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name),
+        promotion,
+        summary,
+    };
+    json_answer(&headers, &project.to_value())
 }
 
 /// The gates for promoting a stage's live version to the next stage.
-fn promotion_json(step: &crate::gates::Step, r: &crate::gates::Report) -> Value {
+fn promotion_json(step: &crate::gates::Step, r: &crate::gates::Report) -> types::Promotion {
     let now = i64::try_from(crate::ca::unix_now()).unwrap_or(i64::MAX);
     let health = r.health.as_ref();
-    json!({
-        "to": step.to.name,
-        "chain": step.chain.name,
-        "approver_role": step.chain.approver.as_str(),
-        "min_hours": step.chain.min_hours,
-        "auto_promote": step.chain.auto_promote,
-        "version": r.version.map(|v| v.to_string()),
-        "already_there": r.already_there,
-        "succeeded_at": r.succeeded_at,
-        "ready_at": r.ready_at,
-        "healthy": r.version.map(|v| crate::gates::healthy_with(health, v)),
-        "health_checked_at": health.map(|c| c.at),
-        "approved_by": r.approval.as_ref().map(|a| a.by.clone()),
-        "approved_at": r.approval.as_ref().map(|a| a.at),
-        "blockers": r.blockers(now),
-    })
+    types::Promotion {
+        to: step.to.name.clone(),
+        chain: step.chain.name.clone(),
+        approver_role: step.chain.approver.as_str().to_owned(),
+        min_hours: step.chain.min_hours,
+        auto_promote: step.chain.auto_promote,
+        version: r.version.map(|v| v.to_string()),
+        already_there: r.already_there,
+        succeeded_at: r.succeeded_at,
+        ready_at: r.ready_at,
+        healthy: r.version.map(|v| crate::gates::healthy_with(health, v)),
+        health_checked_at: health.map(|c| c.at),
+        approved_by: r.approval.as_ref().map(|a| a.by.clone()),
+        approved_at: r.approval.as_ref().map(|a| a.at),
+        blockers: r.blockers(now),
+    }
 }
 
 /// The caller: their login and role in Halite Deploy, for "Your role" and for hiding
 /// actions above it.
+#[utoipa::path(get, path = "/api/v1/me", responses((status = 200, body = types::Me), (status = 401, description = "Not signed in.", body = types::Problem)))]
 async fn me(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
     let caller = match caller(&state, &headers, &origin).await {
         Ok(c) => c,
         Err(r) => return *r,
     };
-    json_answer(&headers, &json!({ "login": caller.login, "role": caller.role.as_str() }))
+    json_answer(
+        &headers,
+        &types::Me { login: caller.login, role: caller.role.as_str().to_owned() }.to_value(),
+    )
 }
 
 /// Revokes a server (admins, signed): its certificate is no longer accepted and a
@@ -779,14 +791,20 @@ async fn accept_images(
     .await
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct JobsQuery {
+    /// Only jobs older than this job ID (the previous page's `next`).
     #[serde(default)]
     before: Option<i64>,
+    /// Only this project's jobs.
     #[serde(default)]
     project: Option<String>,
+    /// Only jobs in this state.
     #[serde(default)]
+    #[param(value_type = Option<types::JobState>)]
     state: Option<String>,
+    /// Only jobs this person started.
     #[serde(default)]
     requested_by: Option<String>,
 }
@@ -798,6 +816,7 @@ fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+#[utoipa::path(get, path = "/api/v1/jobs", params(JobsQuery), responses((status = 200, body = types::JobPage), (status = 401, description = "Not signed in.", body = types::Problem), (status = 400, description = "`state` isn't a job state.", body = types::Problem)))]
 async fn job_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -824,12 +843,12 @@ async fn job_list(
         Ok(rows) => rows,
         Err(e) => return server_error(&e),
     };
-    let items: Vec<Value> =
+    let items: Vec<types::Job> =
         rows.iter().map(|r| job_json(&r.job, r.project_name.as_deref().unwrap_or(&r.job.project))).collect();
     let next = (rows.len() == usize::try_from(JOBS_PAGE).unwrap_or(usize::MAX))
         .then(|| rows.last().map(|r| r.job.id.to_string()))
         .flatten();
-    json_answer(&headers, &json!({ "items": items, "next": next }))
+    json_answer(&headers, &types::JobPage { items, next }.to_value())
 }
 
 /// The job and its dashboard project's name (its host project's name without one).
@@ -852,6 +871,7 @@ async fn find_job(state: &AppState, id: &str) -> Result<(JobRow, String), Box<Re
     Ok((job, project))
 }
 
+#[utoipa::path(get, path = "/api/v1/jobs/{id}", params(("id" = i64, Path, description = "The job.")), responses((status = 200, body = types::Job), (status = 401, description = "Not signed in.", body = types::Problem), (status = 404, description = "There's no such job.", body = types::Problem)))]
 async fn job(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -862,7 +882,7 @@ async fn job(
         return *r;
     }
     match find_job(&state, &id).await {
-        Ok((job, project)) => json_answer(&headers, &job_json(&job, &project)),
+        Ok((job, project)) => json_answer(&headers, &job_json(&job, &project).to_value()),
         Err(r) => *r,
     }
 }
@@ -870,9 +890,12 @@ async fn job(
 /// Output lines per page of `/jobs/{id}/log/lines`.
 pub const LOG_LINES_PAGE: i64 = 1000;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct LinesQuery {
+    /// Lines after this one (the previous call's `next_seq`); from the start without it.
     #[serde(default = "before_first")]
+    #[param(default = -1)]
     after_seq: i64,
 }
 
@@ -882,6 +905,7 @@ const fn before_first() -> i64 {
 
 /// A job's output line by line, each with its stream (`stdout` or `stderr`), after line
 /// `after_seq`; `next_seq` is the cursor for the next call.
+#[utoipa::path(get, path = "/api/v1/jobs/{id}/log/lines", params(("id" = i64, Path, description = "The job."), LinesQuery), responses((status = 200, body = types::LogLines), (status = 401, description = "Not signed in.", body = types::Problem), (status = 404, description = "There's no such job.", body = types::Problem)))]
 async fn log_lines(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -903,9 +927,11 @@ async fn log_lines(
     let next_seq = rows.last().map_or(q.after_seq, |l| l.seq);
     let full = rows.len() == usize::try_from(LOG_LINES_PAGE).unwrap_or(usize::MAX);
     let done = !unfinished(&job.state) && !full;
-    let lines: Vec<Value> =
-        rows.iter().map(|l| json!({ "seq": l.seq, "stream": l.stream, "text": l.line })).collect();
-    json_answer(&headers, &json!({ "lines": lines, "next_seq": next_seq, "done": done }))
+    let lines: Vec<types::LogLine> = rows
+        .iter()
+        .map(|l| types::LogLine { seq: l.seq, stream: l.stream.clone(), text: l.line.clone() })
+        .collect();
+    json_answer(&headers, &types::LogLines { lines, next_seq, done }.to_value())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1328,7 +1354,7 @@ async fn start_job(
             record_action(state, caller, origin, "job.start.app", &format!("job {id}"), Outcome::Ok, &detail)
                 .await;
             match jobs::get(&state.db, i64::try_from(id).unwrap_or_default()).await {
-                Ok(Some(job)) => (StatusCode::ACCEPTED, job_json(&job, &p.name)),
+                Ok(Some(job)) => (StatusCode::ACCEPTED, job_json(&job, &p.name).to_value()),
                 _ => (StatusCode::ACCEPTED, json!({ "id": id })),
             }
         }
@@ -1709,7 +1735,7 @@ async fn abandon(
                 )
                 .await;
                 match find_job(&state, &id).await {
-                    Ok((job, project)) => (StatusCode::OK, job_json(&job, &project)),
+                    Ok((job, project)) => (StatusCode::OK, job_json(&job, &project).to_value()),
                     Err(_) => (StatusCode::OK, json!({ "id": job_id })),
                 }
             }
@@ -1913,4 +1939,27 @@ mod tests {
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
         assert_eq!(bearer(&h), None);
     }
+}
+
+/// The API's read paths, described for `halite-deploy openapi` (plan section 9).
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(
+        title = "Halite Deploy API",
+        version = "1",
+        description = "Read with a bearer token, or as the web frontend: the frontend secret plus the person's session cookie."
+    ),
+    paths(me, servers, project_list, project, job_list, job, log_lines),
+    components(schemas(types::FieldError))
+)]
+struct ReadApi;
+
+/// The OpenAPI document of the API's read paths, as pretty JSON with a final newline. The web
+/// frontend's types are generated from it (`web/lib/api`).
+#[must_use]
+pub fn openapi_json() -> String {
+    use utoipa::OpenApi as _;
+    let mut json = ReadApi::openapi().to_pretty_json().unwrap_or_default();
+    json.push('\n');
+    json
 }

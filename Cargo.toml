@@ -23,6 +23,7 @@ halite-changelog = { git = "https://github.com/ensui-dev/halite-common", tag = "
 proptest = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
 thiserror = "2.0.21"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "io-util", "macros", "signal", "sync", "process"] }

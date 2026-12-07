@@ -3,6 +3,7 @@
 pub mod account_pages;
 pub mod accounts;
 pub mod api;
+pub mod api_types;
 pub mod assets;
 pub mod audit;
 pub mod auto_deploy;
