@@ -89,14 +89,40 @@ const answers = {
 };
 const calls = {};
 
+// Writes: the web needs a recent second factor ("Confirm it's you"), then the action starts job 42.
+let confirmed = false;
+function post(url, req, send) {
+  let raw = "";
+  req.on("data", (c) => (raw += c));
+  req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : {};
+    if (url === "/api/v1/session/confirm") {
+      if (body.code === "123456") {
+        confirmed = true;
+        return send(204, null);
+      }
+      return send(400, { code: "validation", detail: "Check the field.", errors: [{ field: "code", message: "That code didn't work. Enter the current one from your authenticator app." }] });
+    }
+    if (!req.headers["idempotency-key"]) return send(400, { code: "idempotency_key_required", detail: "Send an Idempotency-Key." });
+    if (!confirmed) return send(401, { code: "reauthentication_required", detail: "Confirm it's you." });
+    if (url === "/api/v1/projects/shop/deploy" || url === "/api/v1/projects/shop/rollback") return send(202, { id: 42 });
+    return send(404, { code: "not_found", detail: "There's nothing here." });
+  });
+}
+
 createServer((req, res) => {
   const send = (status, body) => {
+    if (status === 204) {
+      res.writeHead(204);
+      return res.end();
+    }
     res.writeHead(status, { "content-type": status < 400 ? "application/json" : "application/problem+json" });
     res.end(JSON.stringify(body));
   };
   if (req.headers["halite-frontend-secret"] !== secret) return send(401, { code: "invalid_frontend" });
   if (!(req.headers.cookie ?? "").split("; ").includes(cookie)) return send(401, { code: "invalid_token" });
   const url = req.url ?? "";
+  if (req.method === "POST") return post(url, req, send);
   const answer = answers[url];
   calls[url] = (calls[url] ?? 0) + 1;
   const body = typeof answer === "function" ? answer(calls[url] - 1) : answer;

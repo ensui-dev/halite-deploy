@@ -1,12 +1,14 @@
-import { Banner, ErrorPanel, Link, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
+import { Banner, Button, ErrorPanel, Link, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
+import { ActionDialog } from "@/components/action-dialog";
 import { JobRows } from "@/components/job-rows";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
-import { read, type Api } from "@/lib/api";
-import { chainLine, versionStatus } from "@/lib/jobs";
+import { deployVersion, rollBack } from "@/lib/actions";
+import { me, read, type Api } from "@/lib/api";
+import { chainLine, inProgress, majorAcknowledgement, versionStatus } from "@/lib/jobs";
 import { exact } from "@/lib/time";
 import page from "./project.module.css";
 
@@ -15,8 +17,8 @@ export const metadata: Metadata = { title: "Project" };
 type Params = Promise<{ name: string }>;
 
 /**
- * CD-4: what's live, what can be deployed and the recent jobs. Read-only for now (step 2):
- * Deploy…, Roll back… and accepting registry repositories come with the write pages.
+ * CD-4: what's live, what can be deployed and the recent jobs. Deployers get Deploy… on each
+ * version and Roll back… in the header (pattern 2). Accepting registry repositories comes later.
  */
 export default function ProjectPage({ params }: { params: Params }) {
   return (
@@ -30,9 +32,10 @@ async function ProjectView({ params }: { params: Params }) {
   const { name } = await params;
   const decoded = decodeURIComponent(name);
   if (!/^[A-Za-z0-9._-]{1,100}$/.test(decoded)) notFound();
-  const [r, servers] = await Promise.all([
+  const [r, servers, viewer] = await Promise.all([
     read<Api["Project"]>(`/api/v1/projects/${decoded}`),
     read<Api["Server"][]>("/api/v1/servers"),
+    me(),
   ]);
   if ("problem" in r) {
     if (r.problem.code === "not_found") notFound();
@@ -47,10 +50,44 @@ async function ProjectView({ params }: { params: Params }) {
   const now = Date.now();
   const server = "data" in servers ? servers.data.find((s) => s.name === p.server) : undefined;
   const chain = chainLine(p);
+  // Actions above the person's role are hidden; ones blocked by the state say why (pattern 5).
+  const deployer = "data" in viewer && viewer.data.role !== "viewer";
+  const running = p.history.find((j) => inProgress(j.state));
+  const unavailable =
+    server && !server.online
+      ? `${p.server} is offline.`
+      : running
+        ? `Deploy and roll back are off while job ${running.id} is running.`
+        : undefined;
+  const live = p.current_version;
+  const target = p.rollback_target;
   const released = p.versions.some((v) => v.published_at !== null);
   return (
     <>
-      <PageHeader title={p.display_name ?? p.name} back={{ href: "/projects", label: "Projects" }} />
+      <PageHeader
+        title={p.display_name ?? p.name}
+        back={{ href: "/projects", label: "Projects" }}
+        {...(deployer
+          ? {
+              actions: target ? (
+                <ActionDialog
+                  trigger={`Roll back to ${target}…`}
+                  unavailable={unavailable}
+                  title={`Roll back ${p.name} from ${live ?? "the live version"} to ${target}?`}
+                  confirmLabel={`Roll back to ${target}`}
+                  pendingLabel="Rolling back…"
+                  run={rollBack.bind(null, p.name, target)}
+                >
+                  <p>
+                    The server restarts {p.name} with {target}.{live ? ` You can deploy ${live} again afterwards.` : ""}
+                  </p>
+                </ActionDialog>
+              ) : (
+                <Button disabledReason="No earlier version to roll back to.">Roll back…</Button>
+              ),
+            }
+          : {})}
+      />
       <div className={page.summary}>
         <p className="body">
           {p.current_version ? `Live: ${p.current_version} on ${p.server}` : `Nothing deployed yet on ${p.server}`}
@@ -87,6 +124,7 @@ async function ProjectView({ params }: { params: Params }) {
                 <th scope="col">Version</th>
                 {released ? <th scope="col">Released</th> : null}
                 <th scope="col">Status</th>
+                {deployer ? <th scope="col"><span className={page.hidden}>Action</span></th> : null}
               </tr>
             </thead>
             <tbody>
@@ -105,6 +143,29 @@ async function ProjectView({ params }: { params: Params }) {
                         <span {...(s.hint ? { title: s.hint } : {})}>{s.word}</span>
                       ) : null}
                     </td>
+                    {deployer ? (
+                      <td>
+                        {v.version === live ? null : (
+                          <ActionDialog
+                            trigger="Deploy…"
+                            triggerVariant="quiet"
+                            unavailable={unavailable}
+                            title={`Deploy ${v.version} to ${p.name}?`}
+                            confirmLabel={`Deploy ${v.version}`}
+                            pendingLabel={`Deploying ${v.version}…`}
+                            version={v.version}
+                            acknowledgement={v.major_from_current ? majorAcknowledgement(v.version) : undefined}
+                            run={deployVersion.bind(null, p.name, v.version)}
+                          >
+                            <p>
+                              {p.name} restarts with {v.version}. Requests may fail for a few seconds.
+                              {live ? ` You can roll back to ${live} afterwards.` : ""}
+                            </p>
+                            {s?.word === "Older" || s?.word === "Previous" ? <p>{`${v.version} is older than the live ${live}.`}</p> : null}
+                          </ActionDialog>
+                        )}
+                      </td>
+                    ) : null}
                   </tr>
                 );
               })}

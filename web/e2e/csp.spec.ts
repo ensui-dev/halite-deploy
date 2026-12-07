@@ -174,3 +174,42 @@ test("the overview says what needs attention first", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Projects" }).getByText("v1.4.2 on prod")).toBeVisible();
   await expect(page.getByText("2 servers: 1 online, 1 offline.")).toBeVisible();
 });
+
+test("deploying asks once, then for the second factor inline, then opens the job", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  await signIn(page);
+  await page.goto("/projects/shop");
+  await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Deploy v1.5.0 to shop?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("shop restarts with v1.5.0. Requests may fail for a few seconds. You can roll back to v1.4.2 afterwards.");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+  await dialog.getByRole("button", { name: "Deploy v1.5.0" }).click();
+  await expect(dialog.getByText("Confirm it's you")).toBeVisible();
+  await dialog.getByLabel("The 6-digit code from your authenticator app").fill("000000");
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("That code didn't work. Enter the current one from your authenticator app.");
+  await dialog.getByLabel("The 6-digit code from your authenticator app").fill("123456");
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/42$/);
+  expect(problems).toEqual([]);
+});
+
+test("a major version needs its acknowledgement before it can be deployed", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/projects/shop");
+  await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Deploy v2.0.0 to shop?" });
+  const deploy = dialog.getByRole("button", { name: "Deploy v2.0.0" });
+  await expect(deploy).toBeDisabled();
+  await expect(dialog.getByText("Tick the box above first.")).toBeVisible();
+  await dialog.getByLabel("v2.0.0 is a new major version. I've checked its release notes and the review is done.").check();
+  await expect(deploy).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Roll back to v1.4.1…" })).toBeVisible();
+});
