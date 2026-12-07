@@ -847,6 +847,7 @@ async fn detail(
     let promoted_from = crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name);
     let promotion = promotion_card(&state, &session, &p).await;
     let data_refresh = crate::refresh_pages::card(&state, &session, &p).await;
+    let mut accept_confirm = Some(Confirm::of(&state, &session).await);
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.display_name.as_deref().unwrap_or(&p.name)) }
@@ -878,13 +879,7 @@ async fn detail(
                 div role="status" {
                     p { (p.agent_name) "'s agent config lists other images: " @for (i, img) in pending.iter().enumerate() { @if i > 0 { ", " } code { (img) } } "." }
                     p { "Versions are still read from the images above until an admin accepts these. Their tags would be visible to everyone who can see this project." }
-                    @if admin {
-                        form method="post" action=(format!("/projects/{}/images/accept", p.name)) {
-                            input type="hidden" name="_csrf" value=(session.csrf);
-                            input type="hidden" name="images" value=(pending.join("\n"));
-                            button type="submit" { "Accept these images" }
-                        }
-                    }
+                    @if admin { (accept_form(&p.name, &pending, &session.csrf, accept_confirm.take())) }
                 }
             }
         }))
@@ -1051,6 +1046,62 @@ struct AcceptImagesForm {
     #[serde(rename = "_csrf")]
     csrf: String,
     images: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// The accept form, with the second-factor step when it's needed (D98): an authenticator
+/// code field, or the link to confirm with Halite ID first.
+fn accept_form(name: &str, pending: &[String], csrf: &str, confirm: Option<Confirm>) -> Markup {
+    let back = format!("/projects/{name}");
+    let field = confirm.map_or_else(|| Ok(html! {}), |c| c.field(&back));
+    html! {
+        @match field {
+            Ok(field) => {
+                form method="post" action=(format!("/projects/{name}/images/accept")) {
+                    input type="hidden" name="_csrf" value=(csrf);
+                    input type="hidden" name="images" value=(pending.join("\n"));
+                    (field)
+                    button type="submit" { "Accept these images" }
+                }
+            }
+            Err(link) => { p { "Accepting them needs your second factor again. " (link) } }
+        }
+    }
+}
+
+/// The accept step again: after a wrong code, or when the agent's list changed meanwhile
+/// (then with the new list; a confirmation given stays valid for its 5 minutes, and
+/// `confirmed` says this request gave one).
+async fn accept_again(
+    state: &AppState,
+    session: &Session,
+    name: &str,
+    problem: &str,
+    status: StatusCode,
+    confirmed: bool,
+) -> Response {
+    let pending: Vec<String> = projects::find(&state.db, name)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.pending_images)
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let confirm = if confirmed { None } else { Some(Confirm::of(state, session).await) };
+    let body = html! {
+        h1 { "Accept images for " (name) "?" }
+        p.error role="alert" { (problem) }
+        @if pending.is_empty() {
+            p { "The agent's config no longer lists other images." }
+        } @else {
+            p { "The agent's config lists: " @for (i, img) in pending.iter().enumerate() { @if i > 0 { ", " } code { (img) } } "." }
+            p { "Their tags would be visible to everyone who can see this project." }
+            (accept_form(name, &pending, &session.csrf, confirm))
+        }
+        p { a href=(format!("/projects/{name}")) { "Back to " (name) } }
+    };
+    html_response(status, ui::app_page("Accept images", session, Nav::Projects, &body))
 }
 
 /// Accepts the image repositories the project's agent lists (epic F1, story S1): admins only.
@@ -1072,6 +1123,23 @@ async fn accept_images(
         return (StatusCode::FORBIDDEN, "Forbidden: only admins can accept a project's images.")
             .into_response();
     }
+    if !session.recently_confirmed() {
+        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
+        let code = form.code.trim();
+        let confirmed = !code.is_empty()
+            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, code).await.is_ok();
+        if !confirmed {
+            let (problem, status) = if code.is_empty() {
+                ("Accepting images needs your second factor again.", StatusCode::OK)
+            } else {
+                (
+                    "That code didn't work. Enter the current one from your authenticator.",
+                    StatusCode::FORBIDDEN,
+                )
+            };
+            return accept_again(&state, &session, &name, problem, status, false).await;
+        }
+    }
     let images: Vec<String> = form.images.lines().map(str::to_owned).collect();
     match projects::accept_images(&state.db, &name, &images).await {
         Ok(true) => {
@@ -1090,11 +1158,17 @@ async fn accept_images(
             .await;
             Redirect::to(&format!("/projects/{name}")).into_response()
         }
-        Ok(false) => (
-            StatusCode::CONFLICT,
-            "Not changed: the agent lists other images now. Go back and reload the project.",
-        )
-            .into_response(),
+        Ok(false) => {
+            accept_again(
+                &state,
+                &session,
+                &name,
+                "Not changed: the agent's config lists other images now. Check them and accept again.",
+                StatusCode::CONFLICT,
+                true,
+            )
+            .await
+        }
         Err(e) => {
             tracing::error!("accepting images: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

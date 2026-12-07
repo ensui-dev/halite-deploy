@@ -195,3 +195,62 @@ async fn the_servers_table_refreshes_live_over_server_sent_events() {
     let (status, _) = get(&s, "halite=nope", "/events").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
+    let s = site().await;
+    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let agent = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::agents::connected(&s.pool, agent, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
+        .await
+        .unwrap();
+    halite_deploy::projects::add(&s.pool, "app", agent, "app", &["ghcr.io/old/app".to_owned()])
+        .await
+        .unwrap();
+    let define = |images: &'static str| {
+        let pool = s.pool.clone();
+        async move {
+            sqlx::query("UPDATE agents SET definitions = $1 WHERE name = 'prod'")
+                .bind(format!(r#"[{{"name":"app","images":{images}}}]"#))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    define(r#"["ghcr.io/new/app"]"#).await;
+    let (cookie, csrf, secret) = user_with_secret(&s, "admin-one", Role::Admin).await;
+    let stored = || async { halite_deploy::projects::find(&s.pool, "app").await.unwrap().unwrap().images };
+    sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
+
+    let (status, page) = get(&s, &cookie, "/projects/app").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("Accept these images") && page.contains(r#"name="code""#),
+        "the code is one inline step"
+    );
+    let accept = "/projects/app/images/accept";
+    let form = format!("_csrf={csrf}&images=ghcr.io%2Fnew%2Fapp");
+    let (status, page) = post(&s, &cookie, accept, &form).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("needs your second factor again") && page.contains(r#"name="code""#), "{page}");
+    let (status, page) = post(&s, &cookie, accept, &format!("{form}&code=000000")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(page.contains("That code didn't work"), "{page}");
+    assert_eq!(stored().await, r#"["ghcr.io/old/app"]"#, "nothing accepted yet");
+
+    define(r#"["ghcr.io/newer/app"]"#).await;
+    let step =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
+    let (status, page) = post(&s, &cookie, accept, &format!("{form}&code={code}")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the list changed meanwhile");
+    assert!(
+        page.contains("ghcr.io/newer/app") && !page.contains(r#"name="code""#),
+        "still confirmed: {page}"
+    );
+    let (status, _) = post(&s, &cookie, accept, &format!("_csrf={csrf}&images=ghcr.io%2Fnewer%2Fapp")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(stored().await, r#"["ghcr.io/newer/app"]"#);
+    let audited = halite_deploy::audit::recent(&s.pool, 5).await.unwrap();
+    assert!(audited.iter().any(|e| e.actor == "admin-one" && e.action == "project.images.accept"));
+}
