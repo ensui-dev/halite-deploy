@@ -1,5 +1,5 @@
 //! Reconnect delays: exponential from a minimum to a maximum, with jitter so many
-//! agents don't reconnect in lockstep after a control-plane restart.
+//! hosts don't reconnect in lockstep after a control-plane restart.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +37,7 @@ impl Backoff {
         self.step = self.min;
     }
 
-    /// Waits the full maximum next time (e.g. after the control plane refused this agent).
+    /// Waits the full maximum next time (e.g. after the control plane refused this host).
     pub fn jump_to_max(&mut self) {
         self.step = self.max;
     }

@@ -11,7 +11,7 @@ use halite_deploy::{accounts, db, secrets};
 async fn config_at(data: &Path) -> Config {
     let mut c = Config::parse(
         "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n\
-         [agents]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
+         [hosts]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
     )
     .unwrap();
     c.data_dir = data.to_owned();
@@ -67,7 +67,7 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     assert_eq!(keys2.open("registry:ghcr.io", &row.0).unwrap(), b"token-123", "secret.key came along");
     let ca = halite_deploy::ca::Ca::load_or_create(&fresh.data_dir, "halite.test").unwrap();
     let original = halite_deploy::ca::Ca::load_or_create(&data, "halite.test").unwrap();
-    assert_eq!(ca.fingerprint, original.fingerprint, "the same CA, so enrolled agents keep working");
+    assert_eq!(ca.fingerprint, original.fingerprint, "the same CA, so enrolled hosts keep working");
 
     // Restore over existing data: the replaced database and files are kept aside.
     accounts::add(&pool, "later-user", accounts::Role::Viewer).await.unwrap();

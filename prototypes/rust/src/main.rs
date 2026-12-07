@@ -1,5 +1,5 @@
-// Benchmark prototype of the deploy agent, Rust version.
-// Same protocol as the C and Go prototypes (see ../c/agent.c).
+// Benchmark prototype of the deploy host, Rust version.
+// Same protocol as the C and Go prototypes (see ../c/host.c).
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::process::ExitStatusExt;
@@ -93,7 +93,7 @@ fn main() {
         eprintln!("usage: {} <ca.pem> <port> <script>", args[0]);
         exit(2);
     }
-    let token = match std::env::var("AGENT_TOKEN") {
+    let token = match std::env::var("HOST_TOKEN") {
         Ok(t) if !t.is_empty() && t.len() <= 1024 => t,
         _ => exit(2),
     };

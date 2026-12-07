@@ -1,5 +1,5 @@
 //! Projects: what the dashboard deploys. Each maps a dashboard name to a project an
-//! agent reports (its name in the agent's config), plus the image repositories its
+//! host reports (its name in the host's config), plus the image repositories its
 //! versions come from.
 
 use sqlx::PgPool;
@@ -9,30 +9,30 @@ use crate::ca::unix_now;
 /// Most image repositories per project.
 pub const MAX_IMAGES: usize = halite_deploy_proto::MAX_IMAGES;
 
-/// One project, with its agent's name and its last job.
+/// One project, with its host's name and its last job.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ProjectRow {
     /// Database ID.
     pub id: i64,
     /// Dashboard name.
     pub name: String,
-    /// The agent running it.
-    pub agent_id: i64,
-    /// That agent's name.
-    pub agent_name: String,
-    /// The project's name in the agent's configuration.
-    pub agent_project: String,
+    /// The host running it.
+    pub host_id: i64,
+    /// That host's name.
+    pub host_name: String,
+    /// The project's name in the host's configuration.
+    pub host_project: String,
     /// Image repositories, as a JSON array: the ones stored here, which versions are read from.
     pub images: String,
-    /// Image repositories the agent's config lists for the project that differ from the
+    /// Image repositories the host's config lists for the project that differ from the
     /// stored ones, as a JSON array, waiting for an admin to accept them (epic F1, story S1;
     /// the owner's decision of 2026-12-07): until then versions are still read from `images`.
     pub pending_images: Option<String>,
-    /// The display name the agent's config gives the project, if any.
+    /// The display name the host's config gives the project, if any.
     pub display_name: Option<String>,
-    /// The description the agent's config gives the project, if any.
+    /// The description the host's config gives the project, if any.
     pub description: Option<String>,
-    /// The deploy time limit the agent gives the project, if set (e.g. `45m`).
+    /// The deploy time limit the host gives the project, if set (e.g. `45m`).
     pub timeout: Option<String>,
     /// The settings an app changed, with who and when, as JSON (story S2b).
     pub changed: Option<String>,
@@ -52,7 +52,7 @@ pub enum ProjectError {
     /// The input is unusable.
     #[error("{0}")]
     Invalid(String),
-    /// The name, or the agent's project, is already a project.
+    /// The name, or the host's project, is already a project.
     #[error("a project with this name, or for this server's project, already exists")]
     Exists,
     /// The database failed.
@@ -66,16 +66,16 @@ pub fn valid_image(image: &str) -> bool {
     halite_deploy_proto::valid_image(image)
 }
 
-/// Adds a project for a project the agent reports.
+/// Adds a project for a project the host reports.
 ///
 /// # Errors
-/// [`ProjectError`] for bad names or images, an agent that doesn't report the project,
+/// [`ProjectError`] for bad names or images, a host that doesn't report the project,
 /// or a duplicate.
 pub async fn add(
     pool: &PgPool,
     name: &str,
-    agent_id: i64,
-    agent_project: &str,
+    host_id: i64,
+    host_project: &str,
     images: &[String],
 ) -> Result<i64, ProjectError> {
     if name.parse::<halite_deploy_proto::ProjectName>().is_err() {
@@ -92,24 +92,24 @@ pub async fn add(
         )));
     }
     let reported: Option<(String,)> =
-        sqlx::query_as("SELECT projects FROM agents WHERE id = $1 AND revoked_at IS NULL")
-            .bind(agent_id)
+        sqlx::query_as("SELECT projects FROM hosts WHERE id = $1 AND revoked_at IS NULL")
+            .bind(host_id)
             .fetch_optional(pool)
             .await?;
     let reports = reported
         .and_then(|(json,)| serde_json::from_str::<Vec<String>>(&json).ok())
-        .is_some_and(|p| p.iter().any(|x| x == agent_project));
+        .is_some_and(|p| p.iter().any(|x| x == host_project));
     if !reports {
         return Err(ProjectError::Invalid(
-            "that server doesn't report this project (is the agent connected and configured?)".into(),
+            "that server doesn't report this project (is the host connected and configured?)".into(),
         ));
     }
     let inserted: Result<(i64,), _> = sqlx::query_as(
-        "INSERT INTO projects (name, agent_id, agent_project, images, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO projects (name, host_id, host_project, images, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(name)
-    .bind(agent_id)
-    .bind(agent_project)
+    .bind(host_id)
+    .bind(host_project)
     .bind(serde_json::to_string(images).unwrap_or_else(|_| "[]".into()))
     .bind(i64::try_from(unix_now()).unwrap_or(i64::MAX))
     .fetch_one(pool)
@@ -129,7 +129,7 @@ pub async fn find(pool: &PgPool, name: &str) -> Result<Option<ProjectRow>, sqlx:
     Ok(list(pool).await?.into_iter().find(|p| p.name == name))
 }
 
-/// Makes the image repositories the project's agent lists for it the project's own, if they
+/// Makes the image repositories the project's host lists for it the project's own, if they
 /// are still exactly `expected` (what the admin saw). False if they aren't (changed since,
 /// or nothing pending).
 ///
@@ -159,13 +159,13 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
         == 1)
 }
 
-/// Every project, by name, with its agent and last job.
+/// Every project, by name, with its host and last job.
 ///
 /// # Errors
 /// The database error.
 pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
     sqlx::query_as::<_, ProjectRow>(
-        "SELECT p.id, p.name, p.agent_id, a.name AS agent_name, p.agent_project, \
+        "SELECT p.id, p.name, p.host_id, a.name AS host_name, p.host_project, \
                 p.images, \
                 CASE WHEN jsonb_array_length(COALESCE(d.def->'images', '[]'::jsonb)) > 0 AND d.def->'images' <> p.images::jsonb \
                      THEN (d.def->'images')::text END AS pending_images, \
@@ -173,31 +173,31 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
                 d.def->>'description' AS description, \
                 d.def->>'timeout' AS timeout, \
                 (d.def->'changed')::text AS changed, \
-                (SELECT j.live FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \
-                (SELECT j.state FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_state, \
-                (SELECT j.requested_by FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_by, \
-                (SELECT j.created_at FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_at \
-         FROM projects p JOIN agents a ON a.id = p.agent_id \
-         LEFT JOIN LATERAL (SELECT e.value AS def FROM jsonb_array_elements(a.definitions::jsonb) e WHERE e.value->>'name' = p.agent_project LIMIT 1) d ON true \
+                (SELECT j.live FROM jobs j WHERE j.host_id = p.host_id AND j.project = p.host_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \
+                (SELECT j.state FROM jobs j WHERE j.host_id = p.host_id AND j.project = p.host_project ORDER BY j.id DESC LIMIT 1) AS last_state, \
+                (SELECT j.requested_by FROM jobs j WHERE j.host_id = p.host_id AND j.project = p.host_project ORDER BY j.id DESC LIMIT 1) AS last_by, \
+                (SELECT j.created_at FROM jobs j WHERE j.host_id = p.host_id AND j.project = p.host_project ORDER BY j.id DESC LIMIT 1) AS last_at \
+         FROM projects p JOIN hosts a ON a.id = p.host_id \
+         LEFT JOIN LATERAL (SELECT e.value AS def FROM jsonb_array_elements(a.definitions::jsonb) e WHERE e.value->>'name' = p.host_project LIMIT 1) d ON true \
          ORDER BY p.name",
     )
     .fetch_all(pool)
     .await
 }
 
-/// The (agent id, agent name, project) pairs agents report that aren't projects yet.
+/// The (host id, host name, project) pairs hosts report that aren't projects yet.
 ///
 /// # Errors
 /// The database error.
 pub async fn unclaimed(pool: &PgPool) -> Result<Vec<(i64, String, String)>, sqlx::Error> {
-    let agents: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, name, projects FROM agents WHERE revoked_at IS NULL ORDER BY name")
+    let hosts: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, name, projects FROM hosts WHERE revoked_at IS NULL ORDER BY name")
             .fetch_all(pool)
             .await?;
     let taken: Vec<(i64, String)> =
-        sqlx::query_as("SELECT agent_id, agent_project FROM projects").fetch_all(pool).await?;
+        sqlx::query_as("SELECT host_id, host_project FROM projects").fetch_all(pool).await?;
     let mut out = Vec::new();
-    for (id, name, json) in agents {
+    for (id, name, json) in hosts {
         for project in serde_json::from_str::<Vec<String>>(&json).unwrap_or_default() {
             if !taken.contains(&(id, project.clone())) {
                 out.push((id, name.clone(), project));

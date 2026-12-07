@@ -1,6 +1,6 @@
-//! The agent's configuration file (`/etc/halite-agent/config.toml` by default).
+//! The host's configuration file (`/etc/halite-host/config.toml` by default).
 //!
-//! It is the agent's source of truth: the control plane can only ask for actions on
+//! It is the host's source of truth: the control plane can only ask for actions on
 //! the projects listed here, and each project's script, environment and flags come
 //! from here, never from the network. Unknown keys are rejected so a typo can't
 //! silently disable a setting, and [`Config::validate`] reports every problem at once.
@@ -15,9 +15,9 @@ use halite_deploy_proto::{Description, DisplayName, ImageRef, MAX_IMAGES, Projec
 use serde::Deserialize;
 
 /// Default location of the configuration file.
-pub const DEFAULT_PATH: &str = "/etc/halite-agent/config.toml";
-/// Default directory for the agent's state.
-pub const DEFAULT_STATE_DIR: &str = "/var/lib/halite-agent";
+pub const DEFAULT_PATH: &str = "/etc/halite-host/config.toml";
+/// Default directory for the host's state.
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/halite-host";
 /// Default limit for one deploy or rollback.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(30);
 
@@ -25,12 +25,12 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(30);
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where the agent keeps its state (finished jobs). Default `/var/lib/halite-agent`.
+    /// Where the host keeps its state (finished jobs). Default `/var/lib/halite-host`.
     #[serde(default = "default_state_dir")]
     pub state_dir: PathBuf,
     /// How to reach the control plane.
     pub server: ServerConfig,
-    /// The projects this agent manages.
+    /// The projects this host manages.
     #[serde(default, rename = "project")]
     pub projects: Vec<ProjectConfig>,
 }
@@ -39,19 +39,19 @@ fn default_state_dir() -> PathBuf {
     PathBuf::from(DEFAULT_STATE_DIR)
 }
 
-/// How to reach the control plane and prove who this agent is.
+/// How to reach the control plane and prove who this host is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
-    /// `host:port` of the control plane's agent listener.
+    /// `host:port` of the control plane's host listener.
     pub address: String,
     /// Name the control plane's certificate must carry (usually the host name).
     pub name: String,
     /// PEM file with the control plane's CA certificate (pinned: no other CA is trusted).
     pub ca: PathBuf,
-    /// PEM file with this agent's certificate (chain).
+    /// PEM file with this host's certificate (chain).
     pub cert: PathBuf,
-    /// PEM file with this agent's private key.
+    /// PEM file with this host's private key.
     pub key: PathBuf,
 }
 
@@ -63,7 +63,7 @@ pub enum Driver {
     Script,
 }
 
-/// One project the agent manages.
+/// One project the host manages.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
@@ -109,7 +109,7 @@ fn default_by_flag() -> String {
 }
 
 impl ProjectConfig {
-    /// What the agent reports about the project in its hello, if it defines any of it.
+    /// What the host reports about the project in its hello, if it defines any of it.
     #[must_use]
     pub fn definition(&self) -> Option<ProjectDefinition> {
         let d = self.full_definition();
@@ -232,8 +232,8 @@ impl Config {
     /// Every problem with the settings, in file order; empty when usable.
     ///
     /// Scripts must be absolute paths to executable regular files that only their
-    /// owner can modify, in a directory others can't write to: the agent runs them,
-    /// so whoever can change them could run commands as the agent.
+    /// owner can modify, in a directory others can't write to: the host runs them,
+    /// so whoever can change them could run commands as the host.
     #[must_use]
     pub fn validate(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -346,9 +346,9 @@ mod tests {
         [server]
         address = "halite.example.net:7443"
         name = "halite.example.net"
-        ca = "/etc/halite-agent/ca.pem"
-        cert = "/etc/halite-agent/agent.pem"
-        key = "/etc/halite-agent/agent.key"
+        ca = "/etc/halite-host/ca.pem"
+        cert = "/etc/halite-host/host.pem"
+        key = "/etc/halite-host/host.key"
     "#;
 
     fn script(dir: &Path, mode: u32) -> PathBuf {

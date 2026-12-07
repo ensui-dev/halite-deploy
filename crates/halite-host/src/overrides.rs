@@ -1,11 +1,11 @@
-//! Changes apps make to projects (epic F1, story S2), kept in the agent's state directory
+//! Changes apps make to projects (epic F1, story S2), kept in the host's state directory
 //! (`overrides.json`) and layered over the config file.
 //!
 //! Only the display name, description, registry repositories and timeout can change this
 //! way (the owner's decision of 2026-12-07): the script, environment, flags and the list of
 //! projects stay in the config file, changed on the server. Each change remembers the config
 //! file's value it replaced; when the file's value differs from that (a hand edit, or
-//! `halite-agent project set`), the file wins and the change is dropped.
+//! `halite-host project set`), the file wins and the change is dropped.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

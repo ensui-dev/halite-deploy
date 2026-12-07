@@ -1,8 +1,8 @@
-# halite-agent: connects out to the Halite Deploy control plane and runs deploys for the
-# projects in /etc/halite-agent/config.toml. Installed by packaging/install.sh, which
+# halite-host: connects out to the Halite Deploy control plane and runs deploys for the
+# projects in /etc/halite-host/config.toml. Installed by packaging/install.sh, which
 # sets User= to the account that owns the projects' deploy scripts and checkouts.
 [Unit]
-Description=Halite Deploy agent
+Description=Halite Deploy host
 Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md
 Wants=network-online.target
 After=network-online.target docker.service
@@ -10,26 +10,26 @@ After=network-online.target docker.service
 [Service]
 Type=exec
 User=@USER@
-ExecStartPre=/usr/local/bin/halite-agent check --config /etc/halite-agent/config.toml
-ExecStart=/usr/local/bin/halite-agent run --config /etc/halite-agent/config.toml
+ExecStartPre=/usr/local/bin/halite-host check --config /etc/halite-host/config.toml
+ExecStart=/usr/local/bin/halite-host run --config /etc/halite-host/config.toml
 # systemctl reload: checks the config first (a bad one fails the reload and changes
-# nothing), then the agent rereads its projects. [server] and state_dir need a restart.
-ExecReload=/usr/local/bin/halite-agent check --config /etc/halite-agent/config.toml
+# nothing), then the host rereads its projects. [server] and state_dir need a restart.
+ExecReload=/usr/local/bin/halite-host check --config /etc/halite-host/config.toml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
-# Stopping (or upgrading) waits for a running deploy to finish: the agent closes its
+# Stopping (or upgrading) waits for a running deploy to finish: the host closes its
 # connection on SIGTERM but exits only once its jobs are done. Longer than the default
 # 30-minute job limit; raise it if a project sets a longer timeout.
 KillMode=mixed
 TimeoutStopSec=35min
-StateDirectory=halite-agent
+StateDirectory=halite-host
 StateDirectoryMode=0700
 Environment=HALITE_LOG=info
 
-# Sandboxing. Deploy scripts run as children of the agent and need the projects'
+# Sandboxing. Deploy scripts run as children of the host and need the projects'
 # checkouts (often under /home), git and the Docker socket, so the filesystem stays
-# writable outside the system directories; tighten with `systemctl edit halite-agent`
+# writable outside the system directories; tighten with `systemctl edit halite-host`
 # (e.g. ProtectSystem=strict plus ReadWritePaths= for each project) where possible.
 NoNewPrivileges=yes
 ProtectSystem=full
@@ -51,10 +51,10 @@ SystemCallFilter=@system-service
 CapabilityBoundingSet=
 # Deploy scripts inherit this: their checkouts and generated files must stay readable by
 # other users (e.g. files bind-mounted into containers that run as non-root, like a
-# changelog served by nginx). The agent's own key, certificate and state are written with
+# changelog served by nginx). The host's own key, certificate and state are written with
 # explicit private modes in its 0700 state directory, so they don't depend on it.
 UMask=0022
-# The agent itself needs a few MB; this also covers the scripts, git and docker CLI it runs.
+# The host itself needs a few MB; this also covers the scripts, git and docker CLI it runs.
 MemoryMax=512M
 
 [Install]

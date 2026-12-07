@@ -2,7 +2,7 @@
 //!
 //! A backup is a directory `<UTC time>` (e.g. `20261201T030000Z`) holding:
 //! - `database.dump`: `pg_dump` of the control plane's database (safe while serving),
-//! - `ca/` (the agents' CA and the listener's certificate) and `secret.key` (which
+//! - `ca/` (the hosts' CA and the listener's certificate) and `secret.key` (which
 //!   seals registry credentials and webhook secrets: without it they're lost),
 //! - `MANIFEST`: the format, the program version and a SHA-256 of every file.
 //!

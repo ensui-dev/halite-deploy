@@ -10,7 +10,7 @@ use halite_auth::totp;
 use halite_core::About;
 use halite_deploy::accounts::{self, Origin, Role};
 use halite_deploy::{AppState, router};
-use halite_deploy_proto::{AgentMessage, ServerMessage};
+use halite_deploy_proto::{HostMessage, ServerMessage};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -26,7 +26,7 @@ struct Web {
     state: AppState,
 }
 
-/// Agents `qa` and `prod`, both reporting `vclubroom`; projects `app-qa` (v1.3.0 live,
+/// Hosts `qa` and `prod`, both reporting `vclubroom`; projects `app-qa` (v1.3.0 live,
 /// deployed successfully) and `app-prod` (v1.2.0 live) in chain `app`; cached versions
 /// v1.3.0 and v1.2.0 for both.
 async fn web() -> (Web, Peer, Peer) {
@@ -43,11 +43,11 @@ async fn web() -> (Web, Peer, Peer) {
     let now =
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
             .unwrap();
-    for (agent, project, live) in [("qa", "app-qa", "v1.3.0"), ("prod", "app-prod", "v1.2.0")] {
-        let agent_id = halite_deploy::agents::find(&pool, &agent.parse().unwrap()).await.unwrap().id;
-        let id = halite_deploy::projects::add(&pool, project, agent_id, "vclubroom", &[]).await.unwrap();
-        sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
-            .bind(agent_id).bind(live).bind(now - 60).execute(&pool).await.unwrap();
+    for (host, project, live) in [("qa", "app-qa", "v1.3.0"), ("prod", "app-prod", "v1.2.0")] {
+        let host_id = halite_deploy::hosts::find(&pool, &host.parse().unwrap()).await.unwrap().id;
+        let id = halite_deploy::projects::add(&pool, project, host_id, "vclubroom", &[]).await.unwrap();
+        sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
+            .bind(host_id).bind(live).bind(now - 60).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES ($1, '[\"v1.3.0\",\"v1.2.0\"]', $2)")
             .bind(id).bind(now).execute(&pool).await.unwrap();
     }
@@ -112,7 +112,7 @@ async fn post(site: &Web, cookie: &str, uri: &str, form: &str) -> (StatusCode, S
 /// Answers the next status request with this health and live version.
 async fn answer_status(peer: &mut Peer, healthy: bool, live: &str) {
     let ServerMessage::Status { project } = peer.recv().await else { panic!("expected a status request") };
-    peer.send(&AgentMessage::StatusReport {
+    peer.send(&HostMessage::StatusReport {
         project,
         live: Some(live.parse().unwrap()),
         previous: None,
@@ -221,7 +221,7 @@ async fn an_approval_counts_only_after_the_version_last_went_live() {
     assert!(get(&w, &admin, "/projects/app-qa").await.contains("Approved by"));
 
     // QA goes back to v1.2.0 and then to v1.3.0 again, later: the old approval no longer counts.
-    let qa: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-qa'")
+    let qa: i64 = sqlx::query_scalar("SELECT host_id FROM projects WHERE name = 'app-qa'")
         .fetch_one(&w.pool)
         .await
         .unwrap();
@@ -230,14 +230,14 @@ async fn an_approval_counts_only_after_the_version_last_went_live() {
             .unwrap()
             + 3600;
     for (live, at) in [("v1.2.0", later - 1), ("v1.3.0", later)] {
-        sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
+        sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', $2, 'earlier', 'succeeded', $2, $3, $3)")
             .bind(qa).bind(live).bind(at).execute(&w.pool).await.unwrap();
     }
     let page = get(&w, &admin, "/projects/app-qa").await;
     assert!(page.contains("Approval by an admin") && page.contains("/projects/app-prod/approve"), "{page}");
 
     // A failed deploy on QA can't be approved.
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'failed', 'v1.3.0', $2, $2)")
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'failed', 'v1.3.0', $2, $2)")
         .bind(qa).bind(later + 1).execute(&w.pool).await.unwrap();
     let (status, body, _) = post(&w, &admin, "/projects/app-prod/approve", &form).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -377,15 +377,15 @@ async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() 
     assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
 
     // Another major version waits for a person, and that's recorded once.
-    let qa_agent: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-qa'")
+    let qa_host: i64 = sqlx::query_scalar("SELECT host_id FROM projects WHERE name = 'app-qa'")
         .fetch_one(&w.pool)
         .await
         .unwrap();
     let now =
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
             .unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v2.0.0', 'earlier', 'succeeded', 'v2.0.0', $2, $2)")
-        .bind(qa_agent).bind(now - 1).execute(&w.pool).await.unwrap();
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v2.0.0', 'earlier', 'succeeded', 'v2.0.0', $2, $2)")
+        .bind(qa_host).bind(now - 1).execute(&w.pool).await.unwrap();
     assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
     assert_eq!(halite_deploy::auto_promote::tick(&w.state).await, 0);
     let majors: Vec<_> = audited(&w.pool, "chain.promote")
@@ -396,12 +396,12 @@ async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() 
     assert_eq!(majors.len(), 1, "{majors:?}");
 
     // With no release live on the next stage, a person promotes the first one too.
-    let prod_agent: i64 = sqlx::query_scalar("SELECT agent_id FROM projects WHERE name = 'app-prod'")
+    let prod_host: i64 = sqlx::query_scalar("SELECT host_id FROM projects WHERE name = 'app-prod'")
         .fetch_one(&w.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'main', 'earlier', 'succeeded', 'main@abc1234', $2, $2)")
-        .bind(prod_agent).bind(now - 1).execute(&w.pool).await.unwrap();
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'main', 'earlier', 'succeeded', 'main@abc1234', $2, $2)")
+        .bind(prod_host).bind(now - 1).execute(&w.pool).await.unwrap();
     let (started, asked) = tokio::join!(
         halite_deploy::auto_promote::tick(&w.state),
         tokio::time::timeout(Duration::from_millis(500), qa.recv())
@@ -426,11 +426,11 @@ async fn an_auto_promoting_chain_promotes_by_itself_but_never_a_major_version() 
     assert_eq!(toggles, ["ok off", "ok on", "denied on: no recent second factor"]);
 }
 
-/// Answers the next job this agent gets with success (and, for an export, this report).
+/// Answers the next job this host gets with success (and, for an export, this report).
 async fn finish_next_job(peer: &mut Peer, export: Option<(&str, bool)>) -> ServerMessage {
     let m = loop {
         match peer.recv().await {
-            ServerMessage::Ping {} => peer.send(&AgentMessage::Pong {}).await,
+            ServerMessage::Ping {} => peer.send(&HostMessage::Pong {}).await,
             other => break other,
         }
     };
@@ -440,12 +440,12 @@ async fn finish_next_job(peer: &mut Peer, export: Option<(&str, bool)>) -> Serve
         | ServerMessage::ImportData { job_id, .. } => *job_id,
         other => panic!("expected a job, got {other:?}"),
     };
-    // A deploy leaves its version live, as a real agent's status check would say.
+    // A deploy leaves its version live, as a real host's status check would say.
     let live = match &m {
         ServerMessage::Deploy { version, .. } => Some(version.to_string().parse().unwrap()),
         _ => None,
     };
-    peer.send(&AgentMessage::JobResult {
+    peer.send(&HostMessage::JobResult {
         job_id,
         outcome: halite_deploy_proto::Outcome::Succeeded,
         live,
@@ -494,7 +494,7 @@ async fn admins_refresh_qa_from_production_through_the_scripts() {
     let (status, body, _) = post(&w, &admin, "/projects/app-qa/data-refresh", &format!("_csrf={csrf}")).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("doesn't take data refreshes"), "{body}");
-    sqlx::query("UPDATE agents SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
+    sqlx::query("UPDATE hosts SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
 
     // QA gets production's version first, then production exports and QA imports.
     let (status, _, location) =
@@ -557,7 +557,7 @@ async fn refreshing_needs_an_admin_with_a_recent_second_factor() {
     let (w, _qa, _prod) = web().await;
     let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
     let (deployer, dcsrf) = user(&w, "deployer-one", Role::Deployer).await;
-    sqlx::query("UPDATE agents SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
+    sqlx::query("UPDATE hosts SET refresh_data = '[\"vclubroom\"]'").execute(&w.pool).await.unwrap();
     sqlx::query("UPDATE sessions SET confirmed_at = confirmed_at - 3600").execute(&w.pool).await.unwrap();
 
     let (status, _, _) =

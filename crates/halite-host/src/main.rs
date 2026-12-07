@@ -1,26 +1,26 @@
-//! Command line of halite-agent.
+//! Command line of halite-host.
 //!
-//! - `halite-agent --version`
-//! - `halite-agent check [--config PATH]`: validate the configuration and certificates,
+//! - `halite-host --version`
+//! - `halite-host check [--config PATH]`: validate the configuration and certificates,
 //!   listing every problem, without connecting.
-//! - `halite-agent run [--config PATH]`: connect to the control plane and serve it
+//! - `halite-host run [--config PATH]`: connect to the control plane and serve it
 //!   until SIGTERM or Ctrl-C; SIGHUP (`systemctl reload`) rereads the projects. Log level from `HALITE_LOG` (error, warn, info, debug).
 //!
-//! Projects, as root (each change is checked first, written atomically, then the agent
-//! reloads; see [`halite_agent::project_cli`]):
-//! - `halite-agent project list [--json]`
-//! - `halite-agent project add <name> --script PATH [--image REF]… [--display-name TEXT] [--description TEXT] [--timeout 30m]`
-//! - `halite-agent project set <name> [same options] [--clear KEY]…`
-//! - `halite-agent project remove <name> [--yes]`
+//! Projects, as root (each change is checked first, written atomically, then the host
+//! reloads; see [`halite_host::project_cli`]):
+//! - `halite-host project list [--json]`
+//! - `halite-host project add <name> --script PATH [--image REF]… [--display-name TEXT] [--description TEXT] [--timeout 30m]`
+//! - `halite-host project set <name> [same options] [--clear KEY]…`
+//! - `halite-host project remove <name> [--yes]`
 //!
-//! Joining a control plane (as root, with the command `halite-deploy agent add` printed):
-//! - `halite-agent enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
+//! Joining a control plane (as root, with the command `halite-deploy host add` printed):
+//! - `halite-host enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
 //!
 //! Break glass, for when the control plane is unavailable (same driver, same project
 //! lock as jobs from the control plane; output streams to the terminal):
-//! - `halite-agent deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]`
-//! - `halite-agent rollback <project> [--by LOGIN] [--config PATH]`
-//! - `halite-agent status [<project>] [--json] [--config PATH]`
+//! - `halite-host deploy <project> <vX.Y.Z> [--major] [--by LOGIN] [--config PATH]`
+//! - `halite-host rollback <project> [--by LOGIN] [--config PATH]`
+//! - `halite-host status [<project>] [--json] [--config PATH]`
 //!
 //! Deploy and rollback exit with the script-driver codes: 0 succeeded, 1 failed,
 //! 2 rejected, 3 busy, 4 broken.
@@ -29,12 +29,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use halite_agent::config::ProjectConfig;
-use halite_agent::lock::{LockError, ProjectLock};
-use halite_agent::script::{self, Action};
-use halite_agent::{Agent, Config, Timing, config, tls};
 use halite_core::About;
 use halite_deploy_proto::{Login, Outcome, ProjectName, Stream, Version};
+use halite_host::config::ProjectConfig;
+use halite_host::lock::{LockError, ProjectLock};
+use halite_host::script::{self, Action};
+use halite_host::{Config, Host, Timing, config, tls};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
@@ -50,7 +50,7 @@ enum Command {
     Rollback { config: PathBuf, project: ProjectName, by: Option<Login> },
     Status { config: PathBuf, project: Option<ProjectName>, json: bool },
     Enrol { config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_sha256: String },
-    Project(halite_agent::project_cli::Invocation),
+    Project(halite_host::project_cli::Invocation),
     Usage(String),
 }
 
@@ -144,7 +144,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
             };
             Ok(Command::Status { project, json: p.json, config: config(&p) })
         }
-        "project" => Ok(Command::Project(halite_agent::project_cli::parse(rest)?)),
+        "project" => Ok(Command::Project(halite_host::project_cli::parse(rest)?)),
         "enrol" => {
             let p = split(rest, &["--config", "--server", "--token", "--ca-sha256"])?;
             if !p.positional.is_empty() {
@@ -154,7 +154,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
                 (p.server.clone(), p.token.as_deref(), p.ca_sha256.clone())
             else {
                 return Err(
-                    "enrol needs --server, --token and --ca-sha256 (from `halite-deploy agent add`)".into()
+                    "enrol needs --server, --token and --ca-sha256 (from `halite-deploy host add`)".into()
                 );
             };
             let token = token.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?;
@@ -180,7 +180,7 @@ fn usage(problem: &str) -> String {
          {0} {2}\n(default config {1})",
         ABOUT.name,
         config::DEFAULT_PATH,
-        halite_agent::project_cli::USAGE.replace("{0}", ABOUT.name)
+        halite_host::project_cli::USAGE.replace("{0}", ABOUT.name)
     );
     text
 }
@@ -222,10 +222,10 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 
 /// Reloads the projects from the config file on each SIGHUP (`systemctl reload`). A
 /// config that doesn't load, or that changes `[server]` or `state_dir`, is refused with the
-/// reason logged, and the agent keeps the projects it had.
-async fn reload_on_hangup(path: PathBuf, reloader: halite_agent::connection::Reloader) {
+/// reason logged, and the host keeps the projects it had.
+async fn reload_on_hangup(path: PathBuf, reloader: halite_host::connection::Reloader) {
     let Ok(mut hangup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else {
-        warn!("cannot listen for SIGHUP: reload by restarting the agent");
+        warn!("cannot listen for SIGHUP: reload by restarting the host");
         return;
     };
     while hangup.recv().await.is_some() {
@@ -305,7 +305,7 @@ fn run(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let agent = match Agent::new(config, Timing::default(), ABOUT) {
+    let host = match Host::new(config, Timing::default(), ABOUT) {
         Ok(a) => a,
         Err(e) => {
             error!("{e}");
@@ -320,7 +320,7 @@ fn run(path: &Path) -> ExitCode {
         }
     };
     info!("{ABOUT} starting");
-    let reloader = agent.reloader();
+    let reloader = host.reloader();
     let config_path = path.to_owned();
     let result = rt.block_on(async {
         tokio::spawn(reload_on_hangup(config_path, reloader));
@@ -329,7 +329,7 @@ fn run(path: &Path) -> ExitCode {
             wait_for_signal().await;
             let _ = tx.send(true);
         });
-        agent.run(rx).await
+        host.run(rx).await
     });
     match result {
         Ok(()) => {
@@ -397,9 +397,9 @@ fn job(path: &Path, project: &ProjectName, action: &Action) -> ExitCode {
     }));
     let live = finished.live.as_ref().map_or_else(|| "unknown".to_owned(), ToString::to_string);
     match finished.outcome {
-        Outcome::Succeeded => println!("halite-agent: {project} succeeded; live: {live}"),
+        Outcome::Succeeded => println!("halite-host: {project} succeeded; live: {live}"),
         other => eprintln!(
-            "halite-agent: {project} {}{}; live: {live}",
+            "halite-host: {project} {}{}; live: {live}",
             format!("{other:?}").to_lowercase(),
             finished.message.as_ref().map_or_else(String::new, |m| format!(" ({m})"))
         ),
@@ -471,12 +471,12 @@ fn status(path: &Path, project: Option<&ProjectName>, json: bool) -> ExitCode {
 
 /// Enrols this server and updates the configuration.
 fn enrol(config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_sha256: String) -> ExitCode {
-    let request = halite_agent::enrol::Request {
+    let request = halite_host::enrol::Request {
         server,
         token,
         ca_sha256,
         config,
-        agent_version: ABOUT.version.to_owned(),
+        host_version: ABOUT.version.to_owned(),
     };
     let rt = match runtime() {
         Ok(rt) => rt,
@@ -485,11 +485,11 @@ fn enrol(config: PathBuf, server: String, token: halite_deploy_proto::Token, ca_
             return ExitCode::FAILURE;
         }
     };
-    match rt.block_on(halite_agent::enrol::enrol(&request)) {
+    match rt.block_on(halite_host::enrol::enrol(&request)) {
         Ok(r) => {
             println!(
                 "✓ enrolled as {}\n  CA:          {}\n  certificate: {}\n  key:         {}\n  {} now points at {}\n\n\
-                 Next: add projects to {}, then `halite-agent check` and `systemctl restart halite-agent`.",
+                 Next: add projects to {}, then `halite-host check` and `systemctl restart halite-host`.",
                 r.name,
                 r.ca.display(),
                 r.cert.display(),
@@ -534,9 +534,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// `halite-agent project …`: lists, or changes the config file and reloads the agent.
-fn project(invocation: &halite_agent::project_cli::Invocation) -> ExitCode {
-    use halite_agent::project_cli::{self, Op};
+/// `halite-host project …`: lists, or changes the config file and reloads the host.
+fn project(invocation: &halite_host::project_cli::Invocation) -> ExitCode {
+    use halite_host::project_cli::{self, Op};
     let path = &invocation.config;
     if let Op::List { json } = invocation.op {
         return match Config::parse(&std::fs::read_to_string(path).unwrap_or_default()) {
@@ -551,7 +551,7 @@ fn project(invocation: &halite_agent::project_cli::Invocation) -> ExitCode {
         };
     }
     if !rustix::process::geteuid().is_root() {
-        eprintln!("halite-agent needs root to change projects. Run it with sudo.");
+        eprintln!("halite-host needs root to change projects. Run it with sudo.");
         return ExitCode::FAILURE;
     }
     let text = match std::fs::read_to_string(path) {
@@ -586,7 +586,7 @@ fn project(invocation: &halite_agent::project_cli::Invocation) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let reloaded = std::process::Command::new("systemctl")
-        .args(["reload", "halite-agent"])
+        .args(["reload", "halite-host"])
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
@@ -599,7 +599,7 @@ fn project(invocation: &halite_agent::project_cli::Invocation) -> ExitCode {
         println!("{summary}{next}");
     } else {
         println!(
-            "{summary} The agent wasn't reloaded (is it running?): it applies when you run systemctl reload halite-agent or the agent starts."
+            "{summary} The host wasn't reloaded (is it running?): it applies when you run systemctl reload halite-host or the host starts."
         );
     }
     ExitCode::SUCCESS

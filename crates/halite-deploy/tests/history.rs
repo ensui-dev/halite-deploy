@@ -71,10 +71,10 @@ async fn get(site: &Site, cookie: &str, uri: &str) -> (StatusCode, String) {
     (status, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
 }
 
-async fn agent_with_jobs(s: &Site) -> i64 {
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let id = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(
+async fn host_with_jobs(s: &Site) -> i64 {
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let id = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(
         &s.pool,
         id,
         "203.0.113.5:4000",
@@ -88,19 +88,19 @@ async fn agent_with_jobs(s: &Site) -> i64 {
     id
 }
 
-async fn job(s: &Site, agent: i64, project: &str, version: &str, by: &str, state: &str, at: i64) -> i64 {
-    sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, created_at, duration_ms) VALUES ($1, $2, 'deploy', $3, $4, $5, $6, 4200) RETURNING id")
-        .bind(agent).bind(project).bind(version).bind(by).bind(state).bind(at)
+async fn job(s: &Site, host: i64, project: &str, version: &str, by: &str, state: &str, at: i64) -> i64 {
+    sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (host_id, project, action, version, requested_by, state, created_at, duration_ms) VALUES ($1, $2, 'deploy', $3, $4, $5, $6, 4200) RETURNING id")
+        .bind(host).bind(project).bind(version).bind(by).bind(state).bind(at)
         .fetch_one(&s.pool).await.unwrap().0
 }
 
 #[tokio::test]
 async fn the_history_filters_and_pages() {
     let s = site().await;
-    let agent = agent_with_jobs(&s).await;
-    job(&s, agent, "app", "v1.0.0", "alice-a", "succeeded", 10).await;
-    job(&s, agent, "web", "v2.0.0", "bob-b", "failed", 11).await;
-    job(&s, agent, "old", "v0.1.0", "alice-a", "succeeded", 12).await;
+    let host = host_with_jobs(&s).await;
+    job(&s, host, "app", "v1.0.0", "alice-a", "succeeded", 10).await;
+    job(&s, host, "web", "v2.0.0", "bob-b", "failed", 11).await;
+    job(&s, host, "old", "v0.1.0", "alice-a", "succeeded", 12).await;
     let (cookie, _) = user(&s, "viewer-one", Role::Viewer).await;
     let (status, page) = get(&s, &cookie, "/history").await;
     assert_eq!(status, StatusCode::OK);
@@ -111,7 +111,7 @@ async fn the_history_filters_and_pages() {
     );
     assert!(
         page.contains("old <span class=\"muted\">on prod</span>"),
-        "a job without a dashboard project names its agent"
+        "a job without a dashboard project names its host"
     );
     let (_, only_web) = get(&s, &cookie, "/history?project=web").await;
     assert!(only_web.contains("v2.0.0") && !only_web.contains("v1.0.0"));
@@ -123,7 +123,7 @@ async fn the_history_filters_and_pages() {
     for i in 0..55 {
         job(
             &s,
-            agent,
+            host,
             "app",
             &format!("v3.0.{i}"),
             "carol-c",
@@ -194,8 +194,8 @@ async fn only_admins_read_the_audit_log() {
 #[tokio::test]
 async fn job_output_downloads_as_text_and_projects_show_recent_jobs() {
     let s = site().await;
-    let agent = agent_with_jobs(&s).await;
-    let id = job(&s, agent, "app", "v1.0.0", "alice-a", "succeeded", 10).await;
+    let host = host_with_jobs(&s).await;
+    let id = job(&s, host, "app", "v1.0.0", "alice-a", "succeeded", 10).await;
     for (seq, stream, line) in [(1, "stdout", "pulling"), (2, "stderr", "warning: slow")] {
         sqlx::query(
             "INSERT INTO job_logs (job_id, seq, stream, line, received_at) VALUES ($1, $2, $3, $4, 1)",
@@ -236,4 +236,32 @@ async fn job_output_downloads_as_text_and_projects_show_recent_jobs() {
             && project.contains(&format!(r#"href="/jobs/{id}""#))
             && project.contains("/history?project=app")
     );
+}
+
+#[tokio::test]
+async fn entries_from_before_the_rename_read_as_hosts() {
+    let site = site().await;
+    let pool = site.pool.clone();
+    for (actor, action) in
+        [("agent:prod", "agent.images"), ("host:prod", "host.images"), ("admin-a", "project.change")]
+    {
+        halite_deploy::audit::record(
+            &pool,
+            halite_deploy::audit::Event {
+                actor,
+                action,
+                target: Some("app"),
+                outcome: halite_deploy::audit::Outcome::Ok,
+                address: None,
+                detail: None,
+            },
+        )
+        .await;
+    }
+    let filter = halite_deploy::audit::Filter { actor: Some("host:prod".into()), ..Default::default() };
+    let found = halite_deploy::audit::search(&pool, &filter, 10).await.unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|e| e.actor == "host:prod" && e.action == "host.images"));
+    let recent = halite_deploy::audit::recent(&pool, 10).await.unwrap();
+    assert!(!recent.iter().any(|e| e.actor.starts_with("agent") || e.action.starts_with("agent")));
 }

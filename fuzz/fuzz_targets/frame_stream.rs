@@ -3,7 +3,7 @@
 #![no_main]
 
 use halite_deploy_proto::frame::MAX_BUFFERED;
-use halite_deploy_proto::{AgentMessage, FrameDecoder, MAX_FRAME, decode};
+use halite_deploy_proto::{HostMessage, FrameDecoder, MAX_FRAME, decode};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
             match d.next_frame() {
                 Ok(Some(p)) => {
                     assert!(!p.is_empty() && p.len() <= MAX_FRAME);
-                    let _ = decode::<AgentMessage>(&p);
+                    let _ = decode::<HostMessage>(&p);
                 }
                 Ok(None) => break,
                 Err(_) => return,

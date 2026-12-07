@@ -7,7 +7,7 @@
 //!   `refresh-data import <reference> --by <login>`); the command always comes first,
 //!   and no shell is involved.
 //! - Its environment is cleared except for the project's configured variables (and a
-//!   default `PATH`), so the agent's own environment never leaks into it.
+//!   default `PATH`), so the host's own environment never leaks into it.
 //! - It runs in its own process group; on timeout the whole group gets SIGTERM, then
 //!   SIGKILL after [`KILL_GRACE`].
 //! - Output lines are streamed as they appear, each cut to the protocol's line limit.
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use halite_deploy_proto::types::MAX_LOG_LINE;
 use halite_deploy_proto::{
-    AgentMessage, DataExport, DataRef, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel,
+    DataExport, DataRef, HostMessage, JobId, Label, LogLine, Login, Outcome, Stream, Version, VersionLabel,
 };
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -337,7 +337,7 @@ fn outcome(
 }
 
 /// Runs a deploy or rollback to the end, passing each output line to `on_line`, then
-/// reads `status --json` so the result says what's live. Shared by the agent and the
+/// reads `status --json` so the result says what's live. Shared by the host and the
 /// break-glass command line.
 pub async fn execute(
     project: &ProjectConfig,
@@ -378,17 +378,17 @@ pub async fn execute(
     }
 }
 
-/// Why the agent refuses an action before running anything, if it does.
+/// Why the host refuses an action before running anything, if it does.
 fn refusal(project: &ProjectConfig, action: &Action) -> Option<String> {
     match action {
         Action::Deploy { version, .. } if version.is_candidate() && !project.release_candidates => {
             Some(format!(
-                "{} doesn't accept candidate versions such as {version}: release_candidates isn't set for it in the agent's configuration",
+                "{} doesn't accept candidate versions such as {version}: release_candidates isn't set for it in the host's configuration",
                 project.name
             ))
         }
         Action::ExportData { .. } | Action::ImportData { .. } if !project.refresh_data => Some(format!(
-            "{} doesn't take data refreshes: refresh_data isn't set for it in the agent's configuration",
+            "{} doesn't take data refreshes: refresh_data isn't set for it in the host's configuration",
             project.name
         )),
         _ => None,
@@ -417,17 +417,17 @@ fn read_export(last_stdout: Option<&str>, unscrubbed_allowed: bool) -> Result<Da
     Ok(DataExport { reference, scrubbed: reported.scrubbed })
 }
 
-/// [`execute`] for the agent: output lines become `JobLog` messages for the current
+/// [`execute`] for the host: output lines become `JobLog` messages for the current
 /// connection (dropped, not queued, while nobody can receive them).
 pub async fn run_job(
     job_id: JobId,
     project: ProjectConfig,
     action: Action,
-    events: mpsc::Sender<AgentMessage>,
+    events: mpsc::Sender<HostMessage>,
 ) -> Finished {
     let mut seq: u32 = 0;
     execute(&project, &action, |stream, line| {
-        let _ = events.try_send(AgentMessage::JobLog { job_id, seq, stream, line: LogLine::truncate(&line) });
+        let _ = events.try_send(HostMessage::JobLog { job_id, seq, stream, line: LogLine::truncate(&line) });
         seq = seq.wrapping_add(1);
     })
     .await
@@ -446,7 +446,7 @@ pub struct Snapshot {
     pub services: BTreeMap<Label, Label>,
 }
 
-/// The fields of `status --json` the agent uses; anything else is ignored.
+/// The fields of `status --json` the host uses; anything else is ignored.
 #[derive(Debug, Deserialize)]
 struct StatusJson {
     live: Option<String>,

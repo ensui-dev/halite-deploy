@@ -84,13 +84,13 @@ async fn a_new_version_deploys_itself_to_the_first_stage_only() {
     let plane = plane(halite_deploy::hub::HubTiming { silence: Duration::from_mins(2), ..fast() }).await;
     let pool = plane.pool.clone();
     let id = enrol(&plane, "qa").await;
-    let mut qa_agent = connect(&plane, Some(&id)).await;
-    qa_agent.hello().await; // reports "vclubroom"
-    assert!(matches!(qa_agent.recv().await, ServerMessage::Welcome { .. }));
-    let qa = halite_deploy::agents::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::add(&pool, &"prod".parse().unwrap()).await.unwrap();
-    let prod = halite_deploy::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(
+    let mut qa_host = connect(&plane, Some(&id)).await;
+    qa_host.hello().await; // reports "vclubroom"
+    assert!(matches!(qa_host.recv().await, ServerMessage::Welcome { .. }));
+    let qa = halite_deploy::hosts::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::add(&pool, &"prod".parse().unwrap()).await.unwrap();
+    let prod = halite_deploy::hosts::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(
         &pool,
         prod,
         "203.0.113.5:4000",
@@ -106,9 +106,9 @@ async fn a_new_version_deploys_itself_to_the_first_stage_only() {
         halite_deploy::projects::add(&pool, "vclubroom-qa", qa, "vclubroom", &image).await.unwrap();
     let prod_project =
         halite_deploy::projects::add(&pool, "vclubroom-prod", prod, "vclubroom", &image).await.unwrap();
-    for agent in [qa, prod] {
-        sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
-            .bind(agent).execute(&pool).await.unwrap();
+    for host in [qa, prod] {
+        sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
+            .bind(host).execute(&pool).await.unwrap();
     }
     halite_deploy::chains::add(&pool, "vclubroom", &["vclubroom-qa".into(), "vclubroom-prod".into()])
         .await
@@ -138,7 +138,7 @@ async fn a_new_version_deploys_itself_to_the_first_stage_only() {
     tags.lock().unwrap().push("v1.3.0".into());
     let hook = app.clone().oneshot(signed_hook("vclubroom-qa", &qa_secret)).await.unwrap();
     assert_eq!(hook.status(), StatusCode::ACCEPTED);
-    match qa_agent.recv().await {
+    match qa_host.recv().await {
         ServerMessage::Deploy { version, by, major, project, .. } => {
             assert_eq!(
                 (version.to_string(), by.as_str(), major, project.as_str()),
@@ -182,7 +182,7 @@ async fn a_new_version_deploys_itself_to_the_first_stage_only() {
         vec![],
         "never auto-deploys to prod"
     );
-    let prod_jobs: (i64,) = sqlx::query_as("SELECT count(*) FROM jobs WHERE agent_id = $1")
+    let prod_jobs: (i64,) = sqlx::query_as("SELECT count(*) FROM jobs WHERE host_id = $1")
         .bind(prod)
         .fetch_one(&pool)
         .await
@@ -203,9 +203,9 @@ fn the_auto_deploy_login_is_reserved() {
 async fn a_burst_of_signed_webhooks_makes_at_most_two_registry_reads() {
     let plane = plane(fast()).await;
     let pool = plane.pool.clone();
-    halite_deploy::agents::add(&pool, &"prod".parse().unwrap()).await.unwrap();
-    let prod = halite_deploy::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&pool, prod, "203.0.113.5:4000", "0.1.0", &["app".parse().unwrap()])
+    halite_deploy::hosts::add(&pool, &"prod".parse().unwrap()).await.unwrap();
+    let prod = halite_deploy::hosts::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&pool, prod, "203.0.113.5:4000", "0.1.0", &["app".parse().unwrap()])
         .await
         .unwrap();
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));

@@ -1,7 +1,7 @@
 # halite-deploy configuration: /etc/halite-deploy/config.toml (root-owned, readable by the
 # halite-deploy group). Check it with: halite-deploy check --config /etc/halite-deploy/config.toml
 
-# Holds the agents' CA and secret.key (which seals registry credentials and webhook secrets
+# Holds the hosts' CA and secret.key (which seals registry credentials and webhook secrets
 # stored in the database: the database is useless without it). With the systemd unit this
 # is managed by systemd (StateDirectory=halite-deploy). `halite-deploy backup` saves both
 # together with a dump of the database.
@@ -20,15 +20,15 @@ public_url = "https://halite.example.net"
 # Behind Cloudflare, the client's real address comes in this header.
 client_ip_header = "CF-Connecting-IP"
 
-[agents]
-# The agent port (mutual TLS), IPv4 and IPv6 ("[::]" accepts both on Linux). Open it in
-# the firewall only to your agents' addresses.
+[hosts]
+# The host port (mutual TLS), IPv4 and IPv6 ("[::]" accepts both on Linux). Open it in
+# the firewall only to your hosts' addresses.
 listen = "[::]:7443"
-# The address agents connect to; its host name goes into the listener's certificate.
+# The address hosts connect to; its host name goes into the listener's certificate.
 address = "halite.example.net:7443"
-# Other names the certificate also carries, e.g. the old address while agents move to a
-# new one (agents keep their pinned CA; change each agent's server.address, then remove).
-# aliases = ["old-agents.example.net"]
+# Other names the certificate also carries, e.g. the old address while hosts move to a
+# new one (hosts keep their pinned CA; change each host's server.address, then remove).
+# aliases = ["old-hosts.example.net"]
 
 # Signing in through Halite ID (optional). Register this dashboard at Halite ID first:
 #   halite-id client add halite-deploy --name "Halite Deploy" --redirect <web.public_url>/auth/callback --first-party

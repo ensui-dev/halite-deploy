@@ -22,8 +22,9 @@ pub struct Config {
     pub database_url: String,
     /// The web dashboard.
     pub web: WebConfig,
-    /// The listener agents connect to.
-    pub agents: AgentsConfig,
+    /// The listener hosts connect to (`[agents]` until 0.7, read until the next release).
+    #[serde(alias = "agents")]
+    pub hosts: HostsConfig,
     /// Signing in through Halite ID (optional; without it, only local accounts).
     #[serde(default)]
     pub halite_id: Option<HaliteIdConfig>,
@@ -74,29 +75,29 @@ impl HaliteIdConfig {
     }
 }
 
-/// The agent listener (mutual TLS).
+/// The host listener (mutual TLS).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentsConfig {
-    /// Address to listen on, e.g. `[::]:7443` (IPv4 and IPv6) (firewall it to the agents' addresses).
+pub struct HostsConfig {
+    /// Address to listen on, e.g. `[::]:7443` (IPv4 and IPv6) (firewall it to the hosts' addresses).
     pub listen: SocketAddr,
-    /// `host:port` agents connect to; the host goes into the listener's certificate and
+    /// `host:port` hosts connect to; the host goes into the listener's certificate and
     /// into the enrolment command.
     pub address: String,
     /// Other host names the listener's certificate also carries, e.g. the old address
-    /// while agents move to a new one (each agent keeps its pinned CA and certificate).
+    /// while hosts move to a new one (each host keeps its pinned CA and certificate).
     #[serde(default)]
     pub aliases: Vec<String>,
 }
 
-impl AgentsConfig {
-    /// The host part of [`AgentsConfig::address`]: the name on the listener's certificate.
+impl HostsConfig {
+    /// The host part of [`HostsConfig::address`]: the name on the listener's certificate.
     #[must_use]
     pub fn server_name(&self) -> &str {
         self.address.rsplit_once(':').map_or(self.address.as_str(), |(host, _)| host)
     }
 
-    /// Every name on the listener's certificate: [`AgentsConfig::server_name`], then the
+    /// Every name on the listener's certificate: [`HostsConfig::server_name`], then the
     /// aliases.
     #[must_use]
     pub fn cert_names(&self) -> Vec<String> {
@@ -216,7 +217,7 @@ impl Config {
         {
             problems.push(format!("web.client_ip_header {h:?} must be a header name like CF-Connecting-IP"));
         }
-        let address = &self.agents.address;
+        let address = &self.hosts.address;
         let valid_address = address.rsplit_once(':').is_some_and(|(host, port)| {
             !host.is_empty()
                 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
@@ -224,13 +225,13 @@ impl Config {
         });
         if !valid_address {
             problems
-                .push(format!("agents.address {address:?} must be host:port (a DNS name or IPv4 address)"));
+                .push(format!("hosts.address {address:?} must be host:port (a DNS name or IPv4 address)"));
         }
-        if self.agents.aliases.len() > 4 {
-            problems.push("agents.aliases: at most 4 other names".into());
+        if self.hosts.aliases.len() > 4 {
+            problems.push("hosts.aliases: at most 4 other names".into());
         }
-        for a in self.agents.aliases.iter().filter(|a| !is_host_name(a)) {
-            problems.push(format!("agents.aliases: {a:?} must be a host name, without a port"));
+        for a in self.hosts.aliases.iter().filter(|a| !is_host_name(a)) {
+            problems.push(format!("hosts.aliases: {a:?} must be a host name, without a port"));
         }
         if let Some(id) = &self.halite_id {
             let i = &id.issuer;
@@ -268,7 +269,7 @@ mod tests {
     use super::*;
 
     const GOOD: &str = "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n\
-                        [agents]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n";
+                        [hosts]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n";
 
     #[test]
     fn parses_with_defaults() {
@@ -276,19 +277,19 @@ mod tests {
         assert_eq!(c.data_dir, PathBuf::from("/var/lib/halite-deploy"));
         assert_eq!(c.web.listen, "127.0.0.1:8080".parse().unwrap());
         assert!(c.https());
-        assert_eq!(c.agents.server_name(), "halite.example.net");
+        assert_eq!(c.hosts.server_name(), "halite.example.net");
         assert_eq!(c.validate(), Vec::<String>::new());
     }
 
     #[test]
     fn aliases_add_names_to_the_listener_certificate() {
-        assert_eq!(Config::parse(GOOD).unwrap().agents.cert_names(), ["halite.example.net"]);
+        assert_eq!(Config::parse(GOOD).unwrap().hosts.cert_names(), ["halite.example.net"]);
         let with = GOOD.replace(
             "address = \"halite.example.net:7443\"\n",
             "address = \"halite.example.net:7443\"\naliases = [\"old.example.net\", \"halite.example.net\"]\n",
         );
         let c = Config::parse(&with).unwrap();
-        assert_eq!(c.agents.cert_names(), ["halite.example.net", "old.example.net"]);
+        assert_eq!(c.hosts.cert_names(), ["halite.example.net", "old.example.net"]);
         assert_eq!(c.validate(), Vec::<String>::new());
         for bad in ["old.example.net:7443", "", "-x.net", "a..b", "*.example.net"] {
             let c = Config::parse(&GOOD.replace(
@@ -333,7 +334,7 @@ mod tests {
         .join("\n");
         let bad_address =
             Config::parse(&GOOD.replace("halite.example.net:7443", "https://x")).unwrap().validate();
-        assert!(bad_address.join("").contains("agents.address"), "{bad_address:?}");
+        assert!(bad_address.join("").contains("hosts.address"), "{bad_address:?}");
         for e in ["data_dir rel must be an absolute path", "must be https://", "must not end with /"] {
             assert!(all.contains(e), "{e} in {all}");
         }

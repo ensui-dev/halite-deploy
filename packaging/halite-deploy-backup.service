@@ -2,7 +2,7 @@
 # database, the CA, secret.key) into /var/lib/halite-deploy/backups, keeping the newest 14. Run daily by
 # halite-deploy-backup.timer; safe while the control plane serves. Copy the backups off
 # this server as well, encrypted (e.g. restic, which encrypts by default): each one holds
-# the agents' CA key and secret.key.
+# the hosts' CA key and secret.key.
 [Unit]
 Description=Halite Deploy control plane backup
 Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md

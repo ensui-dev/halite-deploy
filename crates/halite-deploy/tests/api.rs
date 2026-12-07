@@ -118,20 +118,20 @@ async fn call(s: &Site, uri: &str, token: Option<&str>, etag: Option<&str>) -> A
     Answer { status, headers, body }
 }
 
-/// An agent `prod` (enrolled, not connected) with project `app` live at v1.2.0, and jobs.
+/// A host `prod` (enrolled, not connected) with project `app` live at v1.2.0, and jobs.
 async fn seed(s: &Site) -> (i64, i64) {
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let agent = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&s.pool, agent, "203.0.113.5:4000", "1.1.0", &["app".parse().unwrap()])
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let host = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&s.pool, host, "203.0.113.5:4000", "1.1.0", &["app".parse().unwrap()])
         .await
         .unwrap();
-    halite_deploy::projects::add(&s.pool, "app", agent, "app", &[]).await.unwrap();
+    halite_deploy::projects::add(&s.pool, "app", host, "app", &[]).await.unwrap();
     let job = |version: &str, state: &str, at: i64| {
         let pool = s.pool.clone();
         let (version, state) = (version.to_owned(), state.to_owned());
         async move {
-            sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, created_at, started_at, finished_at) VALUES ($1, 'app', 'deploy', $2, 'mario-f', $3, $4, $4, CASE WHEN $3 IN ('sent', 'running') THEN NULL ELSE $4 + 5 END) RETURNING id")
-                .bind(agent).bind(version).bind(state).bind(at)
+            sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (host_id, project, action, version, requested_by, state, created_at, started_at, finished_at) VALUES ($1, 'app', 'deploy', $2, 'mario-f', $3, $4, $4, CASE WHEN $3 IN ('sent', 'running') THEN NULL ELSE $4 + 5 END) RETURNING id")
+                .bind(host).bind(version).bind(state).bind(at)
                 .fetch_one(&pool).await.unwrap().0
         }
     };
@@ -162,7 +162,7 @@ async fn the_app_reads_servers_projects_and_jobs() {
     assert_eq!(servers.status, StatusCode::OK, "{}", servers.body);
     assert_eq!(servers.body[0]["name"], "prod");
     assert_eq!(servers.body[0]["online"], false, "no hub here");
-    assert_eq!(servers.body[0]["agent_version"], "1.1.0");
+    assert_eq!(servers.body[0]["host_version"], "1.1.0");
 
     let projects = call(&s, "/api/v1/projects", Some(&token), None).await;
     assert_eq!(projects.body[0]["name"], "app");

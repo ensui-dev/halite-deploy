@@ -1,10 +1,10 @@
 //! Changing a project's settings from an app (epic F1, story S2; D100): the display name,
-//! description, registry repositories and timeout, sent to the project's agent, which
+//! description, registry repositories and timeout, sent to the project's host, which
 //! applies them and answers. Never the script, environment, flags or the list of projects:
 //! those change on the server.
 //!
 //! Registry repositories set this way are accepted at once: an admin made the change, with
-//! the same confirmation (D97 is about lists that come from an agent's config). On the web,
+//! the same confirmation (D97 is about lists that come from a host's config). On the web,
 //! changing the timeout or the registry repositories needs a fresh second factor (D98, D99);
 //! on phones the device-key signature is the confirmation.
 
@@ -23,9 +23,9 @@ pub enum ChangeError {
     /// A field's value isn't valid: (field, message).
     #[error("{1}")]
     Invalid(&'static str, String),
-    /// The agent didn't apply it.
+    /// The host didn't apply it.
     #[error("{0}")]
-    Agent(ChangeFailure),
+    Host(ChangeFailure),
     /// The database failed.
     #[error("try again")]
     Server,
@@ -107,7 +107,7 @@ pub fn from_json(v: &Value) -> Result<ProjectChanges, ChangeError> {
     Ok(changes)
 }
 
-/// Sends the changes to the project's agent and waits for its answer.
+/// Sends the changes to the project's host and waits for its answer.
 ///
 /// # Errors
 /// [`ChangeError`].
@@ -125,16 +125,16 @@ pub async fn change(
             return Err(ChangeError::Server);
         }
     };
-    let Some(hub) = &state.hub else { return Err(ChangeError::Agent(ChangeFailure::Offline)) };
-    let (Ok(agent_project), Ok(by)) = (p.agent_project.parse::<ProjectName>(), by.parse()) else {
+    let Some(hub) = &state.hub else { return Err(ChangeError::Host(ChangeFailure::Offline)) };
+    let (Ok(host_project), Ok(by)) = (p.host_project.parse::<ProjectName>(), by.parse()) else {
         return Err(ChangeError::Server);
     };
     let set_images = matches!(changes.images, Some(Field::Set(_)));
     let definition =
-        hub.change_project(p.agent_id, &agent_project, changes, by).await.map_err(ChangeError::Agent)?;
+        hub.change_project(p.host_id, &host_project, changes, by).await.map_err(ChangeError::Host)?;
     if set_images {
         // An admin's own change, confirmed like an acceptance: no second review (D97 is
-        // about lists that come from an agent's config).
+        // about lists that come from a host's config).
         let images: Vec<String> = definition.images.iter().map(ToString::to_string).collect();
         if let Err(e) = crate::projects::accept_images(&state.db, project, &images).await {
             tracing::error!("accepting {project}'s images: {e}");

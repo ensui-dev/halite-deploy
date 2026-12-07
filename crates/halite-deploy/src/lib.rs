@@ -1,8 +1,7 @@
-//! halite-deploy: the Halite Deploy control plane: web dashboard, agent hub, jobs.
+//! halite-deploy: the Halite Deploy control plane: web dashboard, host hub, jobs.
 
 pub mod account_pages;
 pub mod accounts;
-pub mod agents;
 pub mod api;
 pub mod assets;
 pub mod audit;
@@ -17,6 +16,7 @@ pub mod deploys;
 pub mod device_keys;
 pub mod gates;
 pub mod history;
+pub mod hosts;
 pub mod hub;
 pub mod jobs;
 pub mod migrate;

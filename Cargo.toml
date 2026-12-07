@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/halite-deploy-proto", "crates/halite-agent", "crates/halite-deploy"]
+members = ["crates/halite-deploy-proto", "crates/halite-host", "crates/halite-deploy"]
 exclude = ["prototypes", "fuzz"]
 
 [workspace.package]

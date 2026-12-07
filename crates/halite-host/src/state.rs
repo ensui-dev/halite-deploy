@@ -1,10 +1,10 @@
-//! The agent's persisted state: the last finished jobs, so a job the control plane
+//! The host's persisted state: the last finished jobs, so a job the control plane
 //! sends again (for example after a reconnect) is answered from the record instead of
 //! running twice.
 //!
 //! Stored as JSON in `<state_dir>/state.json` (mode 0600), replaced atomically on
 //! every change: written to a temporary file, flushed to disk, renamed over the old
-//! file, and the directory flushed. A job that was running when the agent stopped is
+//! file, and the directory flushed. A job that was running when the host stopped is
 //! resolved as failed at the next start, with a message saying to check the project's
 //! status, because whether it finished is unknown.
 //!
@@ -18,14 +18,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use halite_deploy_proto::{AgentMessage, DataExport, JobId, LogLine, Outcome, ProjectName, VersionLabel};
+use halite_deploy_proto::{DataExport, HostMessage, JobId, LogLine, Outcome, ProjectName, VersionLabel};
 use serde::{Deserialize, Serialize};
 
 /// How many jobs are remembered.
 pub const MAX_JOBS: usize = 100;
 const FORMAT_VERSION: u32 = 1;
 const INTERRUPTED: &str =
-    "the agent stopped while this job was running; check the project's status before retrying";
+    "the host stopped while this job was running; check the project's status before retrying";
 
 /// How a job ended, as reported to the control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,8 +65,8 @@ impl Finished {
 
     /// The message that reports this result for `job_id`.
     #[must_use]
-    pub fn to_message(&self, job_id: JobId) -> AgentMessage {
-        AgentMessage::JobResult {
+    pub fn to_message(&self, job_id: JobId) -> HostMessage {
+        HostMessage::JobResult {
             job_id,
             outcome: self.outcome,
             live: self.live.clone(),
@@ -313,7 +313,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut store, _) = StateStore::open(dir.path()).unwrap();
         store.begin(3, p("vclubroom")).unwrap();
-        drop(store); // the agent stops mid-job
+        drop(store); // the host stops mid-job
 
         let (again, warnings) = StateStore::open(dir.path()).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -382,7 +382,7 @@ mod tests {
     fn results_become_job_result_messages() {
         let f = Finished::now(Outcome::Busy, "another deploy is running");
         match f.to_message(5) {
-            AgentMessage::JobResult { job_id: 5, outcome: Outcome::Busy, message: Some(m), .. } => {
+            HostMessage::JobResult { job_id: 5, outcome: Outcome::Busy, message: Some(m), .. } => {
                 assert_eq!(m.as_str(), "another deploy is running");
             }
             other => panic!("{other:?}"),

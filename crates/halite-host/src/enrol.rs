@@ -1,10 +1,10 @@
-//! `halite-agent enrol`: joins this server to a control plane with the one-time command
-//! printed by `halite-deploy agent add`.
+//! `halite-host enrol`: joins this server to a control plane with the one-time command
+//! printed by `halite-deploy host add`.
 //!
 //! 1. Generates a key here (it never leaves the server) and a certificate request.
 //! 2. Connects without a client certificate, trusting the control plane only if its
 //!    certificate chain contains the CA whose SHA-256 is `--ca-sha256` (copied by the
-//!    admin from `agent add`), and verifies the server name against that CA.
+//!    admin from `host add`), and verifies the server name against that CA.
 //! 3. Sends the token and request; on `enrolled`, checks the returned CA is the pinned
 //!    one, then saves the CA next to the configuration and the key and certificate in
 //!    the state directory, and points the configuration's `[server]` section at them
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halite_deploy_proto::{AgentMessage, FrameDecoder, ServerMessage, Token, decode, encode};
+use halite_deploy_proto::{FrameDecoder, HostMessage, ServerMessage, Token, decode, encode};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
@@ -31,7 +31,7 @@ use crate::identity::{self, IdentityError};
 /// What `enrol` needs.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// `host:port` of the control plane's agent listener.
+    /// `host:port` of the control plane's host listener.
     pub server: String,
     /// The one-time token.
     pub token: Token,
@@ -39,14 +39,14 @@ pub struct Request {
     pub ca_sha256: String,
     /// The configuration file to update.
     pub config: PathBuf,
-    /// This agent's version (sent along).
-    pub agent_version: String,
+    /// This host's version (sent along).
+    pub host_version: String,
 }
 
 /// What `enrol` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// The agent's name on the control plane.
+    /// The host's name on the control plane.
     pub name: String,
     /// Where the CA was saved.
     pub ca: PathBuf,
@@ -167,8 +167,8 @@ fn places(config: &Path) -> Result<Places, EnrolError> {
     Ok(Places {
         text,
         ca: config_dir.join("ca.pem"),
-        cert: state_dir.join("agent.pem"),
-        key: state_dir.join("agent.key"),
+        cert: state_dir.join("host.pem"),
+        key: state_dir.join("host.key"),
     })
 }
 
@@ -224,8 +224,8 @@ async fn exchange(
         .await
         .map_err(|_| connect_err("timed out".into()))?
         .map_err(|e| connect_err(e.to_string()))?;
-    let version = request.agent_version.parse().unwrap_or_else(|_| "unknown".parse().expect("valid label"));
-    let frame = encode(&AgentMessage::Enrol { token: request.token.clone(), csr, agent_version: version })
+    let version = request.host_version.parse().unwrap_or_else(|_| "unknown".parse().expect("valid label"));
+    let frame = encode(&HostMessage::Enrol { token: request.token.clone(), csr, host_version: version })
         .map_err(|e| EnrolError::Protocol(e.to_string()))?;
     tls.write_all(&frame).await.map_err(|e| EnrolError::Protocol(e.to_string()))?;
     tls.flush().await.map_err(|e| EnrolError::Protocol(e.to_string()))?;
@@ -262,7 +262,7 @@ pub async fn enrol(request: &Request) -> Result<Report, EnrolError> {
     let fingerprint = request.ca_sha256.to_lowercase();
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(EnrolError::Arguments(
-            "--ca-sha256 must be 64 hex digits (copy it from `halite-deploy agent add`)".into(),
+            "--ca-sha256 must be 64 hex digits (copy it from `halite-deploy host add`)".into(),
         ));
     }
     let request = Request { ca_sha256: fingerprint, ..request.clone() };
@@ -298,21 +298,21 @@ mod tests {
 
     #[test]
     fn the_server_section_is_set_and_everything_else_kept() {
-        let existing = "# my agent\nstate_dir = \"/var/lib/halite-agent\"\n\n[server]\n# where to connect\naddress = \"halite.example.net:7443\"\nname = \"old\"\n\n[[project]]\nname = \"vclubroom\" # production\ndriver = \"script\"\nscript = \"/x\"\n";
+        let existing = "# my host\nstate_dir = \"/var/lib/halite-host\"\n\n[server]\n# where to connect\naddress = \"halite.example.net:7443\"\nname = \"old\"\n\n[[project]]\nname = \"vclubroom\" # production\ndriver = \"script\"\nscript = \"/x\"\n";
         let out = updated_config(
             Some(existing),
             "halite.real.net:7443",
             "halite.real.net",
-            Path::new("/etc/halite-agent/ca.pem"),
-            Path::new("/var/lib/halite-agent/agent.pem"),
-            Path::new("/var/lib/halite-agent/agent.key"),
+            Path::new("/etc/halite-host/ca.pem"),
+            Path::new("/var/lib/halite-host/host.pem"),
+            Path::new("/var/lib/halite-host/host.key"),
         )
         .unwrap();
-        for kept in ["# my agent", "# where to connect", "name = \"vclubroom\" # production", "[[project]]"] {
+        for kept in ["# my host", "# where to connect", "name = \"vclubroom\" # production", "[[project]]"] {
             assert!(out.contains(kept), "{kept} kept in:\n{out}");
         }
         assert!(out.contains("address = \"halite.real.net:7443\"") && !out.contains("halite.example.net"));
-        assert!(out.contains("key = \"/var/lib/halite-agent/agent.key\""));
+        assert!(out.contains("key = \"/var/lib/halite-host/host.key\""));
         let parsed = crate::config::Config::parse(&out).unwrap();
         assert_eq!(parsed.server.name, "halite.real.net");
         assert_eq!(parsed.projects.len(), 1);

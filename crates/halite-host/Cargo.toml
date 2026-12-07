@@ -1,6 +1,6 @@
 [package]
-name = "halite-agent"
-description = "Agent that runs on each application server and deploys on the control plane's request."
+name = "halite-host"
+description = "Host that runs on each application server and deploys on the control plane's request."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

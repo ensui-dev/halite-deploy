@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use halite_core::About;
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, JobId, Label, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage,
+    FrameDecoder, HostMessage, JobId, Label, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage,
     decode, encode, is_compatible,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -31,7 +31,7 @@ use crate::tls::{self, Tls, TlsError};
 /// Timings of the connection. The defaults are for production; tests shorten them.
 #[derive(Debug, Clone)]
 pub struct Timing {
-    /// How often the agent sends a heartbeat.
+    /// How often the host sends a heartbeat.
     pub heartbeat: Duration,
     /// Silence from the control plane after which the connection counts as dead
     /// (the control plane pings every 20 s).
@@ -68,7 +68,7 @@ impl Default for Timing {
     }
 }
 
-/// Reloads an agent's projects (epic F1, story S1: `systemctl reload halite-agent`).
+/// Reloads a host's projects (epic F1, story S1: `systemctl reload halite-host`).
 #[derive(Debug, Clone)]
 pub struct Reloader {
     server: crate::config::ServerConfig,
@@ -88,12 +88,12 @@ impl Reloader {
     pub fn reload(&self, new: Config) -> Result<(), String> {
         if new.server != self.server {
             return Err(
-                "[server] changed: restart the agent to apply it (systemctl restart halite-agent)".into()
+                "[server] changed: restart the host to apply it (systemctl restart halite-host)".into()
             );
         }
         if new.state_dir != self.state_dir {
             return Err(
-                "state_dir changed: restart the agent to apply it (systemctl restart halite-agent)".into()
+                "state_dir changed: restart the host to apply it (systemctl restart halite-host)".into()
             );
         }
         self.projects.lock().unwrap_or_else(PoisonError::into_inner).set_base(new.projects);
@@ -107,7 +107,7 @@ impl Reloader {
 pub enum End {
     /// Shutdown was requested; don't reconnect.
     Shutdown,
-    /// The control plane refused this agent; retry after the longest delay.
+    /// The control plane refused this host; retry after the longest delay.
     Refused(String),
     /// Connecting failed or the connection broke; retry with backoff.
     Lost(String),
@@ -119,7 +119,7 @@ pub enum End {
 #[derive(Debug, Clone)]
 pub struct Events {
     /// Log lines and status replies on their way to the control plane.
-    pub tx: mpsc::Sender<AgentMessage>,
+    pub tx: mpsc::Sender<HostMessage>,
     /// Signalled when a job result has been recorded and should be delivered.
     pub results: Arc<Notify>,
 }
@@ -128,11 +128,11 @@ pub struct Events {
 const EVENT_QUEUE: usize = 1024;
 const READ_BUF: usize = 16 * 1024;
 
-/// The agent: configuration, state, and the jobs it's running.
+/// The host: configuration, state, and the jobs it's running.
 #[derive(Debug, Clone)]
-pub struct Agent {
-    /// The configuration loaded at start. Its projects are replaced by [`Agent::reload`];
-    /// read them with [`Agent::project_configs`].
+pub struct Host {
+    /// The configuration loaded at start. Its projects are replaced by [`Host::reload`];
+    /// read them with [`Host::project_configs`].
     pub config: Config,
     /// The projects as last loaded (epic F1, story S1: a reload replaces them).
     projects: Arc<Mutex<crate::overrides::Projects>>,
@@ -150,8 +150,8 @@ pub struct Agent {
     identity_override: Arc<Mutex<Option<(String, String)>>>,
 }
 
-impl Agent {
-    /// Opens the agent's state and logs any warnings about it (damaged file, interrupted jobs).
+impl Host {
+    /// Opens the host's state and logs any warnings about it (damaged file, interrupted jobs).
     ///
     /// # Errors
     /// [`StateError`] if the state directory or file can't be used.
@@ -223,7 +223,7 @@ impl Agent {
         let replaced = self.projects.lock().unwrap_or_else(PoisonError::into_inner).take_replaced();
         for (i, (project, changes)) in replaced.iter().enumerate() {
             let message =
-                AgentMessage::ChangesReplaced { project: project.clone(), replaced: changes.clone() };
+                HostMessage::ChangesReplaced { project: project.clone(), replaced: changes.clone() };
             if let Err(e) = send(wr, &message).await {
                 self.projects
                     .lock()
@@ -243,7 +243,7 @@ impl Agent {
 
     /// Connects, and keeps reconnecting, until `shutdown` turns true (or its sender is
     /// dropped); then waits for running jobs to finish, so stopping or upgrading the
-    /// agent never cuts a deploy short.
+    /// host never cuts a deploy short.
     ///
     /// # Errors
     /// [`TlsError`] if the configured certificates can't be loaded; nothing else is fatal.
@@ -293,7 +293,7 @@ impl Agent {
             match self.session(&tls, &mut shutdown, &mut welcomed_at, &events, &mut rx).await {
                 End::Shutdown => return Ok(()),
                 End::Refused(reason) => {
-                    warn!("control plane refused this agent: {reason}");
+                    warn!("control plane refused this host: {reason}");
                     backoff.jump_to_max();
                 }
                 End::Lost(reason) => {
@@ -317,9 +317,9 @@ impl Agent {
     }
 
     /// The hello, with the projects as last loaded.
-    fn hello(&self) -> AgentMessage {
-        AgentMessage::Hello {
-            agent_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
+    fn hello(&self) -> HostMessage {
+        HostMessage::Hello {
+            host_version: self.about.version.parse().unwrap_or_else(|_| fallback_label()),
             protocol: PROTOCOL_VERSION,
             projects: self.projects(),
             candidates: self.candidates(),
@@ -335,7 +335,7 @@ impl Agent {
         shutdown: &mut watch::Receiver<bool>,
         welcomed_at: &mut Option<Instant>,
         events: &Events,
-        rx: &mut mpsc::Receiver<AgentMessage>,
+        rx: &mut mpsc::Receiver<HostMessage>,
     ) -> End {
         let address = &self.config.server.address;
         let connect = async {
@@ -365,7 +365,7 @@ impl Agent {
             Ok(Ok(ServerMessage::Welcome { protocol })) if is_compatible(protocol) => {}
             Ok(Ok(ServerMessage::Welcome { protocol })) => {
                 return End::Lost(format!(
-                    "control plane speaks protocol {protocol}, this agent {PROTOCOL_VERSION}"
+                    "control plane speaks protocol {protocol}, this host {PROTOCOL_VERSION}"
                 ));
             }
             Ok(Ok(ServerMessage::Refused { reason })) => return End::Refused(reason.to_string()),
@@ -389,10 +389,10 @@ impl Agent {
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_heard = Instant::now();
         loop {
-            let outgoing: Option<AgentMessage> = tokio::select! {
+            let outgoing: Option<HostMessage> = tokio::select! {
                 _ = shutdown.changed() => return close(&mut wr).await,
                 () = self.reloaded.notified() => return reconnect(&mut wr).await,
-                _ = heartbeat.tick() => Some(AgentMessage::Heartbeat {
+                _ = heartbeat.tick() => Some(HostMessage::Heartbeat {
                     uptime_s: start.elapsed().as_secs(),
                     load_milli: load_milli(),
                 }),
@@ -475,12 +475,12 @@ impl Agent {
             }
         }
         // The control plane switches to the new certificate as soon as it issues it, so a
-        // renewal that couldn't be saved would lock the agent out after a restart.
+        // renewal that couldn't be saved would lock the host out after a restart.
         if !identity::can_write_next_to(&self.config.server.key)
             || !identity::can_write_next_to(&self.config.server.cert)
         {
             warn!(
-                "the certificate needs renewing but {} isn't writable by the agent; move agent.key and agent.pem to the state directory",
+                "the certificate needs renewing but {} isn't writable by the host; move host.key and host.pem to the state directory",
                 self.config.server.key.display()
             );
             return Ok(());
@@ -488,11 +488,11 @@ impl Agent {
         let (key, csr) = identity::new_key_and_csr().map_err(|e| e.to_string())?;
         *self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
         info!("the certificate has passed its renewal point; asking for a new one");
-        send(wr, &AgentMessage::Renew { csr }).await.map_err(|e| format!("cannot send renew: {e}"))
+        send(wr, &HostMessage::Renew { csr }).await.map_err(|e| format!("cannot send renew: {e}"))
     }
 
     /// Saves a renewed certificate with the pending key (or keeps them in memory if that fails).
-    fn renewed(&self, certificate: &halite_deploy_proto::Pem) -> Result<Option<AgentMessage>, String> {
+    fn renewed(&self, certificate: &halite_deploy_proto::Pem) -> Result<Option<HostMessage>, String> {
         let Some(key) = self.pending_renewal.lock().unwrap_or_else(PoisonError::into_inner).take() else {
             return Err("unexpected renewed: no renewal was asked for".into());
         };
@@ -505,7 +505,7 @@ impl Agent {
             }
             Err(e) => {
                 error!(
-                    "the renewed certificate couldn't be saved ({e}); using it from memory until restarted, re-enrol if the agent restarts"
+                    "the renewed certificate couldn't be saved ({e}); using it from memory until restarted, re-enrol if the host restarts"
                 );
                 *self.identity_override.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((certificate.as_str().to_owned(), key.serialize_pem()));
@@ -518,11 +518,11 @@ impl Agent {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The agent's immediate answer to a message received after the welcome, if any.
+    /// The host's immediate answer to a message received after the welcome, if any.
     /// Jobs and status requests run in the background and answer through `events`.
-    fn handle(&self, message: ServerMessage, events: &Events) -> Result<Option<AgentMessage>, String> {
+    fn handle(&self, message: ServerMessage, events: &Events) -> Result<Option<HostMessage>, String> {
         match message {
-            ServerMessage::Ping {} => Ok(Some(AgentMessage::Pong {})),
+            ServerMessage::Ping {} => Ok(Some(HostMessage::Pong {})),
             ServerMessage::Status { project } => Ok(self.status(project, events)),
             ServerMessage::ChangeProject { request_id, project, changes, by } => {
                 Ok(Some(self.change_project(request_id, &project, &changes, &by)))
@@ -555,7 +555,7 @@ impl Agent {
         project: &ProjectName,
         changes: &halite_deploy_proto::ProjectChanges,
         by: &halite_deploy_proto::Login,
-    ) -> AgentMessage {
+    ) -> HostMessage {
         let result =
             self.projects.lock().unwrap_or_else(PoisonError::into_inner).change(project, changes, by);
         match result {
@@ -563,18 +563,18 @@ impl Agent {
                 info!("{by} changed {project}'s settings from an app");
                 let definition =
                     self.projects.lock().unwrap_or_else(PoisonError::into_inner).definition(&now);
-                AgentMessage::ProjectChanged { request_id, definition }
+                HostMessage::ProjectChanged { request_id, definition }
             }
             Err(reason) => {
                 warn!("refused {by}'s change to {project}: {reason}");
-                AgentMessage::ChangeRefused { request_id, reason: LogLine::truncate(&reason) }
+                HostMessage::ChangeRefused { request_id, reason: LogLine::truncate(&reason) }
             }
         }
     }
 
-    fn status(&self, project: ProjectName, events: &Events) -> Option<AgentMessage> {
+    fn status(&self, project: ProjectName, events: &Events) -> Option<HostMessage> {
         let Some(config) = self.project_config(&project) else {
-            return Some(AgentMessage::StatusError {
+            return Some(HostMessage::StatusError {
                 message: LogLine::truncate(&unknown(&project)),
                 project,
             });
@@ -582,14 +582,14 @@ impl Agent {
         let tx = events.tx.clone();
         tokio::spawn(async move {
             let reply = match script::status(&config).await {
-                Ok(s) => AgentMessage::StatusReport {
+                Ok(s) => HostMessage::StatusReport {
                     project,
                     live: s.live,
                     previous: s.previous,
                     healthy: s.healthy,
                     services: s.services,
                 },
-                Err(e) => AgentMessage::StatusError { project, message: LogLine::truncate(&e) },
+                Err(e) => HostMessage::StatusError { project, message: LogLine::truncate(&e) },
             };
             let _ = tx.send(reply).await;
         });
@@ -605,7 +605,7 @@ impl Agent {
         project: ProjectName,
         action: Action,
         events: &Events,
-    ) -> Option<AgentMessage> {
+    ) -> Option<HostMessage> {
         let mut state = self.lock_state();
         if let Some(record) = state.lookup(job_id) {
             if record.project != project {
@@ -626,7 +626,7 @@ impl Agent {
         };
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if running.contains(&project) {
-            let text = format!("another deploy of {project} is running on this agent");
+            let text = format!("another deploy of {project} is running on this host");
             record(&mut state, job_id, project, Finished::now(Outcome::Busy, &text), events);
             return None;
         }
@@ -644,22 +644,22 @@ impl Agent {
         };
         if let Err(e) = state.begin(job_id, project.clone()) {
             error!("cannot record job {job_id}: {e}");
-            let text = format!("the agent can't record this job, so it won't run it: {e}");
+            let text = format!("the host can't record this job, so it won't run it: {e}");
             return Some(Finished::now(Outcome::Rejected, &text).to_message(job_id));
         }
         running.insert(project.clone());
         drop(running);
         drop(state);
         info!("job {job_id}: {} for {project}", describe(&action));
-        let (agent, events) = (self.clone(), events.clone());
+        let (host, events) = (self.clone(), events.clone());
         tokio::spawn(async move {
             let finished = script::run_job(job_id, config, action, events.tx.clone()).await;
             info!("job {job_id} for {project} ended: {:?}", finished.outcome);
             // Free the project before reporting: the server may send the next job for it the
             // moment the result arrives, and that job must not be refused as busy.
-            agent.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project);
+            host.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&project);
             drop(lock);
-            record(&mut agent.lock_state(), job_id, project, finished, &events);
+            record(&mut host.lock_state(), job_id, project, finished, &events);
         });
         None
     }
@@ -688,7 +688,7 @@ fn describe(action: &Action) -> String {
 }
 
 fn unknown(project: &ProjectName) -> String {
-    format!("project {project} isn't configured on this agent")
+    format!("project {project} isn't configured on this host")
 }
 
 fn kind(m: &ServerMessage) -> &'static str {
@@ -730,7 +730,7 @@ async fn next_message<R: AsyncRead + Unpin>(
     }
 }
 
-async fn send<W: AsyncWrite + Unpin>(wr: &mut W, message: &AgentMessage) -> std::io::Result<()> {
+async fn send<W: AsyncWrite + Unpin>(wr: &mut W, message: &HostMessage) -> std::io::Result<()> {
     let frame = encode(message).map_err(std::io::Error::other)?;
     wr.write_all(&frame).await?;
     wr.flush().await
@@ -769,16 +769,16 @@ fn load_milli() -> u32 {
 mod tests {
     use super::*;
 
-    fn agent(dir: &std::path::Path) -> Agent {
+    fn host(dir: &std::path::Path) -> Host {
         let config = Config::parse(&format!(
             "state_dir = \"{}\"\n[server]\naddress = \"127.0.0.1:1\"\nname = \"x\"\nca = \"/x\"\ncert = \"/x\"\nkey = \"/x\"",
             dir.display()
         ))
         .unwrap();
-        Agent::new(config, Timing::default(), About::new("halite-agent", "0.1.0")).unwrap()
+        Host::new(config, Timing::default(), About::new("halite-host", "0.1.0")).unwrap()
     }
 
-    fn events() -> (Events, mpsc::Receiver<AgentMessage>) {
+    fn events() -> (Events, mpsc::Receiver<HostMessage>) {
         let (tx, rx) = mpsc::channel(16);
         (Events { tx, results: Arc::new(Notify::new()) }, rx)
     }
@@ -796,16 +796,16 @@ mod tests {
     #[test]
     fn ping_gets_pong_unknown_projects_are_rejected_and_welcome_is_a_protocol_error() {
         let dir = tempfile::tempdir().unwrap();
-        let a = agent(dir.path());
+        let a = host(dir.path());
         let (ev, _rx) = events();
-        assert_eq!(a.handle(ServerMessage::Ping {}, &ev).unwrap(), Some(AgentMessage::Pong {}));
+        assert_eq!(a.handle(ServerMessage::Ping {}, &ev).unwrap(), Some(HostMessage::Pong {}));
         assert_eq!(a.handle(deploy(7, "p"), &ev).unwrap(), None, "recorded, delivered by the connection");
         let pending = a.lock_state().unreported();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].1.outcome, Outcome::Rejected);
         assert!(pending[0].1.message.as_ref().unwrap().as_str().contains("isn't configured"));
         match a.handle(ServerMessage::Status { project: "p".parse().unwrap() }, &ev).unwrap() {
-            Some(AgentMessage::StatusError { message, .. }) => {
+            Some(HostMessage::StatusError { message, .. }) => {
                 assert!(message.as_str().contains("isn't configured"));
             }
             other => panic!("{other:?}"),
@@ -817,11 +817,11 @@ mod tests {
     fn a_repeated_job_gets_its_recorded_result_even_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (ev, _rx) = events();
-        assert_eq!(agent(dir.path()).handle(deploy(11, "p"), &ev).unwrap(), None);
-        let again = agent(dir.path()).handle(deploy(11, "p"), &ev).unwrap().expect("recorded result");
-        assert!(matches!(again, AgentMessage::JobResult { job_id: 11, outcome: Outcome::Rejected, .. }));
-        match agent(dir.path()).handle(deploy(11, "other"), &ev).unwrap() {
-            Some(AgentMessage::JobResult { outcome: Outcome::Rejected, message: Some(m), .. }) => {
+        assert_eq!(host(dir.path()).handle(deploy(11, "p"), &ev).unwrap(), None);
+        let again = host(dir.path()).handle(deploy(11, "p"), &ev).unwrap().expect("recorded result");
+        assert!(matches!(again, HostMessage::JobResult { job_id: 11, outcome: Outcome::Rejected, .. }));
+        match host(dir.path()).handle(deploy(11, "other"), &ev).unwrap() {
+            Some(HostMessage::JobResult { outcome: Outcome::Rejected, message: Some(m), .. }) => {
                 assert!(m.as_str().contains("already used for project p"), "{m}");
             }
             other => panic!("{other:?}"),

@@ -1,5 +1,5 @@
 //! A per-project lock file, taken for the whole of every deploy or rollback, by the
-//! agent and by the break-glass command line alike. It keeps two deploys of the same
+//! host and by the break-glass command line alike. It keeps two deploys of the same
 //! project from overlapping even when they come from different processes, and even
 //! for scripts without a lock of their own.
 //!

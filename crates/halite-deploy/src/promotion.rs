@@ -282,11 +282,11 @@ async fn promote(
         }
     }
     let (Some(hub), Ok(project), Ok(login)) =
-        (state.hub.as_ref(), step.to.agent_project.parse::<ProjectName>(), by.parse::<Login>())
+        (state.hub.as_ref(), step.to.host_project.parse::<ProjectName>(), by.parse::<Login>())
     else {
-        return deny("This control plane has no agent connections.".into()).await;
+        return deny("This control plane has no host connections.".into()).await;
     };
-    match jobs::start(&state.db, hub, step.to.agent_id, &project, &Action::Deploy { version, major }, &login)
+    match jobs::start(&state.db, hub, step.to.host_id, &project, &Action::Deploy { version, major }, &login)
         .await
     {
         Ok(id) => {

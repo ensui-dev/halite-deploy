@@ -1,4 +1,4 @@
-//! The servers page: agents, their status (live over server-sent events), and for admins
+//! The servers page: hosts, their status (live over server-sent events), and for admins
 //! adding a server (with its one-time enrolment command), a new enrolment command, and
 //! revoking.
 
@@ -91,17 +91,17 @@ pub async fn table(state: AppState, admin_csrf: Option<String>) -> Markup {
     let connected: Vec<i64> =
         state.hub.as_ref().map_or_else(Vec::new, |h| h.connected().iter().map(|c| c.id).collect());
     let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
-    let all = match crate::agents::list(&state.db).await {
+    let all = match crate::hosts::list(&state.db).await {
         Ok(all) => all,
         Err(e) => {
-            tracing::error!("cannot list agents: {e}");
+            tracing::error!("cannot list hosts: {e}");
             return html! { p.error { "The server list couldn't be loaded." } };
         }
     };
     if all.is_empty() {
         return ui::empty("No servers yet.");
     }
-    let mut headers = vec!["Server", "Status", "Last seen", "Agent", "Projects"];
+    let mut headers = vec!["Server", "Status", "Last seen", "Host", "Projects"];
     if admin_csrf.is_some() {
         headers.push("");
     }
@@ -122,7 +122,7 @@ pub async fn table(state: AppState, admin_csrf: Option<String>) -> Markup {
                 html! { (a.name) },
                 status,
                 ui::ago(a.last_seen_at, now),
-                html! { (a.agent_version.as_deref().unwrap_or("–")) },
+                html! { (a.host_version.as_deref().unwrap_or("–")) },
                 html! { (if projects.is_empty() { "–".to_owned() } else { projects.join(", ") }) },
             ];
             if let Some(csrf) = &admin_csrf {
@@ -170,7 +170,7 @@ async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
             }))
         }
         div hx-ext="sse" sse-connect="/events" {
-            div #servers sse-swap="agents" { (table) }
+            div #servers sse-swap="hosts" { (table) }
         }
     };
     html_response(StatusCode::OK, ui::app_page("Servers", &session, Nav::Servers, &body))
@@ -178,12 +178,12 @@ async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
 
 fn enrolment_page(state: &AppState, session: &Session, name: &str, token: &str) -> Response {
     let Some(e) = &state.enrolment else {
-        let body = html! { h1 { "Enrol " (name) } p.error { "This control plane can't print enrolment commands (no agent listener configured)." } };
+        let body = html! { h1 { "Enrol " (name) } p.error { "This control plane can't print enrolment commands (no host listener configured)." } };
         return html_response(StatusCode::OK, ui::app_page("Enrol", session, Nav::Servers, &body));
     };
     let command =
-        format!("halite-agent enrol --server {} --token {token} --ca-sha256 {}", e.address, e.ca_fingerprint);
-    let minutes = crate::agents::TOKEN_LIFETIME.as_secs() / 60;
+        format!("halite-host enrol --server {} --token {token} --ca-sha256 {}", e.address, e.ca_fingerprint);
+    let minutes = crate::hosts::TOKEN_LIFETIME.as_secs() / 60;
     let body = html! {
         h1 { "Enrol " (name) }
         (ui::card("On the server, as root", &html! {
@@ -215,9 +215,9 @@ async fn add(
             ui::app_page("Servers", &session, Nav::Servers, &body),
         );
     };
-    match crate::agents::add(&state.db, &name).await {
+    match crate::hosts::add(&state.db, &name).await {
         Ok(token) => {
-            record(&state, &session, "agent.add", name.as_str(), &origin).await;
+            record(&state, &session, "host.add", name.as_str(), &origin).await;
             enrolment_page(&state, &session, name.as_str(), token.expose())
         }
         Err(e) => {
@@ -245,9 +245,9 @@ async fn token(
     let Ok(name) = name.parse::<halite_deploy_proto::ProjectName>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match crate::agents::token(&state.db, &name).await {
+    match crate::hosts::token(&state.db, &name).await {
         Ok(token) => {
-            record(&state, &session, "agent.token", name.as_str(), &origin).await;
+            record(&state, &session, "host.token", name.as_str(), &origin).await;
             enrolment_page(&state, &session, name.as_str(), token.expose())
         }
         Err(e) => {
@@ -285,8 +285,8 @@ async fn revoke(
             return confirm_revoke(&state, &session, name.as_str(), !code.is_empty()).await;
         }
     }
-    if crate::agents::revoke(&state.db, &name).await.is_ok() {
-        record(&state, &session, "agent.revoke", name.as_str(), &origin).await;
+    if crate::hosts::revoke(&state.db, &name).await.is_ok() {
+        record(&state, &session, "host.revoke", name.as_str(), &origin).await;
         if let Some(hub) = &state.hub {
             hub.notify();
         }
@@ -335,14 +335,14 @@ async fn record(
     audit::record(&state.db, e).await;
 }
 
-/// Server-sent events: an `agents` event with the re-rendered servers table whenever an
-/// agent connects, disconnects or is changed. Ends when the session does.
+/// Server-sent events: an `hosts` event with the re-rendered servers table whenever an
+/// host connects, disconnects or is changed. Ends when the session does.
 async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Ok(session) = require(&state, &headers).await else {
         return (StatusCode::UNAUTHORIZED, "Sign in again.").into_response();
     };
     let Some(hub) = state.hub.clone() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "No agent hub.").into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, "No host hub.").into_response();
     };
     let admin = session.user.role() >= Role::Admin;
     let csrf = session.csrf.clone();
@@ -355,7 +355,7 @@ async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
                 return Ok::<Event, Infallible>(Event::default().event("signed-out").data("1"));
             }
             let markup = table(state, admin.then_some(csrf)).await;
-            Ok(Event::default().event("agents").data(markup.into_string()))
+            Ok(Event::default().event("hosts").data(markup.into_string()))
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()

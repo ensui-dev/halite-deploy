@@ -1,6 +1,6 @@
 //! Framing: each message travels as a 4-byte big-endian length followed by that many
 //! bytes of JSON. No I/O here: callers feed bytes in and get messages out, so the same
-//! code serves the agent, the control plane, tests and fuzzers.
+//! code serves the host, the control plane, tests and fuzzers.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;

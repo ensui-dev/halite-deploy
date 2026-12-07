@@ -24,7 +24,7 @@ async fn an_installation_from_before_the_owner_role_gets_one() {
     lite.close().await;
     let mut config = Config::parse(
         "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n\
-         [agents]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
+         [hosts]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
     )
     .unwrap();
     config.data_dir = dir.path().join("data");
@@ -45,6 +45,7 @@ async fn an_old_installation_moves_across_with_everything() {
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("fixtures/sqlite-schema.sql")).execute(&lite).await.unwrap();
+    // The SQLite file is from before the rename to hosts (D106): its old names.
     sqlx::raw_sql(
         "UPDATE settings SET value = '2026-11-28T10:00:00Z' WHERE key = 'created_at';
          INSERT INTO agents (id, name, created_at, projects) VALUES (1, 'vclubroom-prod', 100, '[\"vclubroom\"]');
@@ -61,7 +62,7 @@ async fn an_old_installation_moves_across_with_everything() {
 
     let mut config = Config::parse(
         "[web]\nlisten = \"127.0.0.1:8080\"\npublic_url = \"https://halite.example.net\"\n\
-         [agents]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
+         [hosts]\nlisten = \"0.0.0.0:7443\"\naddress = \"halite.example.net:7443\"\n",
     )
     .unwrap();
     config.data_dir = dir.path().join("data");
@@ -82,13 +83,24 @@ async fn an_old_installation_moves_across_with_everything() {
     assert!(major);
     assert_eq!(created, "2026-11-28T10:00:00Z", "the old installation time is kept");
     let (next,): (i64,) = sqlx::query_as(
-        "INSERT INTO jobs (agent_id, project, action, requested_by, state, created_at) \
+        "INSERT INTO jobs (host_id, project, action, requested_by, state, created_at) \
          VALUES (1, 'other', 'rollback', 'ensui', 'sent', 200) RETURNING id",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(next, 8, "job ids continue, never reused");
+    let (host, project): (String, String) = sqlx::query_as(
+        "SELECT h.name, p.host_project FROM hosts h JOIN projects p ON p.host_id = h.id WHERE p.id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (host.as_str(), project.as_str()),
+        ("vclubroom-prod", "vclubroom"),
+        "under the new names (D106)"
+    );
     pool.close().await;
 
     let again = migrate::from_sqlite(&config, &file).await.unwrap_err();

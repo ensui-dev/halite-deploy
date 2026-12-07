@@ -1,10 +1,10 @@
-//! Jobs: deploys and rollbacks sent to agents, their output and how they ended.
+//! Jobs: deploys and rollbacks sent to hosts, their output and how they ended.
 //!
-//! A job is only started when its agent is connected and reports the project (nothing
-//! is queued for an offline agent), and only one unfinished job per project exists at a
-//! time (enforced by a unique index). The agent's messages move it along: the first
+//! A job is only started when its host is connected and reports the project (nothing
+//! is queued for an offline host), and only one unfinished job per project exists at a
+//! time (enforced by a unique index). The host's messages move it along: the first
 //! output line makes it `running`, the result sets its outcome. If the connection drops
-//! first, it becomes `lost` until the agent reconnects and reports the result.
+//! first, it becomes `lost` until the host reconnects and reports the result.
 
 use halite_deploy_proto::{
     DataExport, DataRef, JobId, LogLine, Login, Outcome, ProjectName, ServerMessage, Stream, Version,
@@ -46,10 +46,10 @@ pub enum Action {
 /// One job.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct JobRow {
-    /// The job ID (also the agent's).
+    /// The job ID (also the host's).
     pub id: i64,
-    /// The agent it ran on.
-    pub agent_id: i64,
+    /// The host it ran on.
+    pub host_id: i64,
     /// The project.
     pub project: String,
     /// `deploy` or `rollback`.
@@ -74,7 +74,7 @@ pub struct JobRow {
     pub started_at: Option<i64>,
     /// When its result arrived.
     pub finished_at: Option<i64>,
-    /// How long it took, as reported by the agent.
+    /// How long it took, as reported by the host.
     pub duration_ms: Option<i64>,
     /// The admin who abandoned it, if it was lost and given up on.
     pub abandoned_by: Option<String>,
@@ -91,7 +91,7 @@ impl JobRow {
 /// One output line.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct LogRow {
-    /// The agent's line number.
+    /// The host's line number.
     pub seq: i64,
     /// `stdout` or `stderr`.
     pub stream: String,
@@ -102,14 +102,14 @@ pub struct LogRow {
 /// A job couldn't be started.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    /// The agent isn't connected (jobs aren't queued for offline agents).
-    #[error("agent {0} isn't connected")]
+    /// The host isn't connected (jobs aren't queued for offline hosts).
+    #[error("host {0} isn't connected")]
     Offline(String),
-    /// The agent doesn't report this project.
-    #[error("agent {agent} doesn't manage project {project}")]
+    /// The host doesn't report this project.
+    #[error("host {host} doesn't manage project {project}")]
     UnknownProject {
-        /// The agent.
-        agent: String,
+        /// The host.
+        host: String,
         /// The project.
         project: String,
     },
@@ -117,7 +117,7 @@ pub enum StartError {
     #[error("another job for {0} hasn't finished yet")]
     Busy(String),
     /// The connection dropped before the command could be sent.
-    #[error("agent {0} disconnected before the job could be sent")]
+    #[error("host {0} disconnected before the job could be sent")]
     NotSent(String),
     /// The database failed.
     #[error("database error: {0}")]
@@ -138,16 +138,16 @@ const fn outcome_state(outcome: Outcome) -> &'static str {
     }
 }
 
-/// Starts a job on a connected agent: records it as `sent` and hands the command to the
-/// agent's connection.
+/// Starts a job on a connected host: records it as `sent` and hands the command to the
+/// host's connection.
 ///
 /// # Errors
-/// [`StartError`] if the agent is offline, doesn't manage the project, the project is
+/// [`StartError`] if the host is offline, doesn't manage the project, the project is
 /// busy, or the connection dropped meanwhile.
 pub async fn start(
     pool: &PgPool,
     hub: &Hub,
-    agent_id: i64,
+    host_id: i64,
     project: &ProjectName,
     action: &Action,
     by: &Login,
@@ -162,12 +162,10 @@ pub async fn start(
         }
         Action::Import { .. } => "data import".to_owned(),
     };
-    let result = start_inner(pool, hub, agent_id, project, action, by).await;
+    let result = start_inner(pool, hub, host_id, project, action, by).await;
     let (outcome, target, detail) = match &result {
-        Ok(id) => {
-            (AuditOutcome::Ok, format!("job {id}"), format!("{what} of {project} on agent #{agent_id}"))
-        }
-        Err(e) => (AuditOutcome::Denied, format!("{project} on agent #{agent_id}"), format!("{what}: {e}")),
+        Ok(id) => (AuditOutcome::Ok, format!("job {id}"), format!("{what} of {project} on host #{host_id}")),
+        Err(e) => (AuditOutcome::Denied, format!("{project} on host #{host_id}"), format!("{what}: {e}")),
     };
     let e = Event {
         actor: by.as_str(),
@@ -184,20 +182,18 @@ pub async fn start(
 async fn start_inner(
     pool: &PgPool,
     hub: &Hub,
-    agent_id: i64,
+    host_id: i64,
     project: &ProjectName,
     action: &Action,
     by: &Login,
 ) -> Result<JobId, StartError> {
-    let Some(agent) = hub.connected().into_iter().find(|c| c.id == agent_id) else {
-        let name: Option<(String,)> = sqlx::query_as("SELECT name FROM agents WHERE id = $1")
-            .bind(agent_id)
-            .fetch_optional(pool)
-            .await?;
-        return Err(StartError::Offline(name.map_or_else(|| format!("#{agent_id}"), |(n,)| n)));
+    let Some(host) = hub.connected().into_iter().find(|c| c.id == host_id) else {
+        let name: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM hosts WHERE id = $1").bind(host_id).fetch_optional(pool).await?;
+        return Err(StartError::Offline(name.map_or_else(|| format!("#{host_id}"), |(n,)| n)));
     };
-    if !agent.projects.contains(project) {
-        return Err(StartError::UnknownProject { agent: agent.name, project: project.to_string() });
+    if !host.projects.contains(project) {
+        return Err(StartError::UnknownProject { host: host.name, project: project.to_string() });
     }
     let (kind, version, major) = match action {
         Action::Deploy { version, major } => ("deploy", Some(version.to_string()), *major),
@@ -206,9 +202,9 @@ async fn start_inner(
         Action::Import { .. } => ("import", None, false),
     };
     let inserted: Result<(i64,), _> = sqlx::query_as(
-        "INSERT INTO jobs (agent_id, project, action, version, major, requested_by, state, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7) RETURNING id",
+        "INSERT INTO jobs (host_id, project, action, version, major, requested_by, state, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7) RETURNING id",
     )
-    .bind(agent_id)
+    .bind(host_id)
     .bind(project.as_str())
     .bind(kind)
     .bind(&version)
@@ -247,26 +243,26 @@ async fn start_inner(
             by: by.clone(),
         },
     };
-    if !hub.send(agent_id, message).await {
+    if !hub.send(host_id, message).await {
         sqlx::query("UPDATE jobs SET state = 'rejected', message = $1, finished_at = $2 WHERE id = $3")
-            .bind("the agent disconnected before the job could be sent")
+            .bind("the host disconnected before the job could be sent")
             .bind(now())
             .bind(id)
             .execute(pool)
             .await?;
-        return Err(StartError::NotSent(agent.name));
+        return Err(StartError::NotSent(host.name));
     }
     Ok(job_id)
 }
 
-/// Stores an output line of a job running on `agent_id` (ignored if the job belongs to
-/// another agent, or past [`MAX_LOG_LINES`]); the first line marks the job running.
+/// Stores an output line of a job running on `host_id` (ignored if the job belongs to
+/// another host, or past [`MAX_LOG_LINES`]); the first line marks the job running.
 ///
 /// # Errors
 /// The database error.
 pub async fn log(
     pool: &PgPool,
-    agent_id: i64,
+    host_id: i64,
     job_id: JobId,
     seq: u32,
     stream: Stream,
@@ -274,9 +270,9 @@ pub async fn log(
 ) -> Result<(), sqlx::Error> {
     let id = i64::try_from(job_id).unwrap_or(-1);
     let mut tx = pool.begin().await?;
-    let owned: Option<(String,)> = sqlx::query_as("SELECT state FROM jobs WHERE id = $1 AND agent_id = $2")
+    let owned: Option<(String,)> = sqlx::query_as("SELECT state FROM jobs WHERE id = $1 AND host_id = $2")
         .bind(id)
-        .bind(agent_id)
+        .bind(host_id)
         .fetch_optional(&mut *tx)
         .await?;
     let Some((state,)) = owned else { return Ok(()) };
@@ -310,7 +306,7 @@ pub async fn log(
     tx.commit().await
 }
 
-/// How a job ended, as the agent reported it.
+/// How a job ended, as the host reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobResult {
     /// The outcome.
@@ -327,14 +323,14 @@ pub struct JobResult {
     pub export: Option<DataExport>,
 }
 
-/// Records a job's result from `agent_id`. Only an unfinished job of that agent is
+/// Records a job's result from `host_id`. Only an unfinished job of that host is
 /// updated, so repeated or stray results change nothing.
 ///
 /// # Errors
 /// The database error.
 pub async fn finish(
     pool: &PgPool,
-    agent_id: i64,
+    host_id: i64,
     job_id: JobId,
     result: &JobResult,
 ) -> Result<(), sqlx::Error> {
@@ -342,7 +338,7 @@ pub async fn finish(
     sqlx::query(
         "UPDATE jobs SET state = $1, message = $2, live = $3, previous = $4, duration_ms = $5, finished_at = $6, \
          export_reference = $9, export_scrubbed = $10 \
-         WHERE id = $7 AND agent_id = $8 AND state IN ('sent', 'running', 'lost')",
+         WHERE id = $7 AND host_id = $8 AND state IN ('sent', 'running', 'lost')",
     )
     .bind(outcome_state(result.outcome))
     .bind(result.message.as_ref().map(LogLine::as_str))
@@ -351,7 +347,7 @@ pub async fn finish(
     .bind(i64::try_from(result.duration_ms).unwrap_or(i64::MAX))
     .bind(now())
     .bind(id)
-    .bind(agent_id)
+    .bind(host_id)
     .bind(result.export.as_ref().map_or("", |e| e.reference.as_str()))
     .bind(result.export.as_ref().is_some_and(|e| e.scrubbed))
     .execute(pool)
@@ -374,16 +370,15 @@ pub async fn export_of(pool: &PgPool, job_id: i64) -> Result<Option<DataExport>,
     Ok(row.and_then(|(r, scrubbed)| r.parse().ok().map(|reference| DataExport { reference, scrubbed })))
 }
 
-/// Marks the agent's unfinished jobs `lost` (its connection ended).
+/// Marks the host's unfinished jobs `lost` (its connection ended).
 ///
 /// # Errors
 /// The database error.
-pub async fn connection_lost(pool: &PgPool, agent_id: i64) -> Result<u64, sqlx::Error> {
-    let r =
-        sqlx::query("UPDATE jobs SET state = 'lost' WHERE agent_id = $1 AND state IN ('sent', 'running')")
-            .bind(agent_id)
-            .execute(pool)
-            .await?;
+pub async fn connection_lost(pool: &PgPool, host_id: i64) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("UPDATE jobs SET state = 'lost' WHERE host_id = $1 AND state IN ('sent', 'running')")
+        .bind(host_id)
+        .execute(pool)
+        .await?;
     Ok(r.rows_affected())
 }
 
@@ -391,7 +386,7 @@ pub async fn connection_lost(pool: &PgPool, agent_id: i64) -> Result<u64, sqlx::
 macro_rules! select_jobs {
     ($rest:literal) => {
         concat!(
-            "SELECT id, agent_id, project, action, version, major, requested_by, state, message, live, previous, ",
+            "SELECT id, host_id, project, action, version, major, requested_by, state, message, live, previous, ",
             "created_at, started_at, finished_at, duration_ms, abandoned_by FROM jobs ",
             $rest
         )
@@ -412,21 +407,19 @@ pub async fn get(pool: &PgPool, job_id: i64) -> Result<Option<JobRow>, sqlx::Err
 /// The database error.
 pub async fn history(
     pool: &PgPool,
-    agent_id: i64,
+    host_id: i64,
     project: &str,
     limit: i64,
 ) -> Result<Vec<JobRow>, sqlx::Error> {
-    sqlx::query_as::<_, JobRow>(select_jobs!(
-        "WHERE agent_id = $1 AND project = $2 ORDER BY id DESC LIMIT $3"
-    ))
-    .bind(agent_id)
-    .bind(project)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
+    sqlx::query_as::<_, JobRow>(select_jobs!("WHERE host_id = $1 AND project = $2 ORDER BY id DESC LIMIT $3"))
+        .bind(host_id)
+        .bind(project)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
 }
 
-/// A job's output, in the agent's order.
+/// A job's output, in the host's order.
 ///
 /// # Errors
 /// The database error.
@@ -457,22 +450,22 @@ pub async fn logs_after(
     .await
 }
 
-/// The project's unfinished job on this agent, if any.
+/// The project's unfinished job on this host, if any.
 ///
 /// # Errors
 /// The database error.
-pub async fn active(pool: &PgPool, agent_id: i64, project: &str) -> Result<Option<JobRow>, sqlx::Error> {
+pub async fn active(pool: &PgPool, host_id: i64, project: &str) -> Result<Option<JobRow>, sqlx::Error> {
     sqlx::query_as::<_, JobRow>(select_jobs!(
-        "WHERE agent_id = $1 AND project = $2 AND state IN ('sent', 'running', 'lost')"
+        "WHERE host_id = $1 AND project = $2 AND state IN ('sent', 'running', 'lost')"
     ))
-    .bind(agent_id)
+    .bind(host_id)
     .bind(project)
     .fetch_optional(pool)
     .await
 }
 
 /// Gives up on a lost job: it ends as `broken`, abandoned by `by`, which frees its
-/// project. Returns false unless the job was lost. A result the agent reports later is
+/// project. Returns false unless the job was lost. A result the host reports later is
 /// ignored (the job has ended).
 ///
 /// # Errors
@@ -480,7 +473,7 @@ pub async fn active(pool: &PgPool, agent_id: i64, project: &str) -> Result<Optio
 pub async fn abandon(pool: &PgPool, job_id: i64, by: &str) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
         "UPDATE jobs SET state = 'broken', abandoned_by = $1, finished_at = $2, \
-         message = coalesce(message, 'abandoned: the agent never reported a result') WHERE id = $3 AND state = 'lost'",
+         message = coalesce(message, 'abandoned: the host never reported a result') WHERE id = $3 AND state = 'lost'",
     )
     .bind(by)
     .bind(now())
@@ -498,8 +491,8 @@ pub struct HistoryRow {
     pub job: JobRow,
     /// The dashboard project it belongs to.
     pub project_name: Option<String>,
-    /// The agent's name.
-    pub agent_name: String,
+    /// The host's name.
+    pub host_name: String,
 }
 
 /// Filters for [`search`]; empty fields match everything.
@@ -521,11 +514,11 @@ pub struct Filter {
 /// The database error.
 pub async fn search(pool: &PgPool, filter: &Filter, limit: i64) -> Result<Vec<HistoryRow>, sqlx::Error> {
     sqlx::query_as::<_, HistoryRow>(
-        "SELECT j.id, j.agent_id, j.project, j.action, j.version, j.major, j.requested_by, j.state, j.message, j.live, \
+        "SELECT j.id, j.host_id, j.project, j.action, j.version, j.major, j.requested_by, j.state, j.message, j.live, \
                 j.previous, j.created_at, j.started_at, j.finished_at, j.duration_ms, j.abandoned_by, \
-                p.name AS project_name, a.name AS agent_name \
-         FROM jobs j JOIN agents a ON a.id = j.agent_id \
-         LEFT JOIN projects p ON p.agent_id = j.agent_id AND p.agent_project = j.project \
+                p.name AS project_name, a.name AS host_name \
+         FROM jobs j JOIN hosts a ON a.id = j.host_id \
+         LEFT JOIN projects p ON p.host_id = j.host_id AND p.host_project = j.project \
          WHERE ($1 IS NULL OR p.name = $1) AND ($2 IS NULL OR j.state = $2) AND ($3 IS NULL OR j.requested_by = $3) \
            AND ($4 IS NULL OR j.id < $4) \
          ORDER BY j.id DESC LIMIT $5",

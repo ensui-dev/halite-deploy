@@ -213,7 +213,7 @@ const fn label_char(c: u8) -> bool {
 }
 
 checked_string!(
-    /// A project name from the agent's config: lowercase letters, digits and dashes, 1–63 characters,
+    /// A project name from the host's config: lowercase letters, digits and dashes, 1–63 characters,
     /// starting with a letter or digit.
     ProjectName,
     "project name",
@@ -234,7 +234,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// A short machine label: service names, service states, agent versions, non-release versions
+    /// A short machine label: service names, service states, host versions, non-release versions
     /// such as `main@abc1234`. 1–64 of letters, digits and `. _ @ + -`.
     Label,
     "label",

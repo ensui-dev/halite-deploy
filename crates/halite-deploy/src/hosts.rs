@@ -1,9 +1,9 @@
-//! The agent registry: which servers may connect, their enrolment tokens and current
+//! The host registry: which servers may connect, their enrolment tokens and current
 //! certificates.
 //!
-//! An agent is recognised by its current certificate's SHA-256 fingerprint. Enrolling
+//! A host is recognised by its current certificate's SHA-256 fingerprint. Enrolling
 //! again or renewing replaces the fingerprint, so an older certificate stops working at
-//! once; revoking marks the agent so no certificate of it is accepted. Enrolment tokens
+//! once; revoking marks the host so no certificate of it is accepted. Enrolment tokens
 //! are random, single-use, valid 15 minutes, and stored only as hashes.
 
 use std::time::Duration;
@@ -16,9 +16,9 @@ use crate::ca::{Ca, CaError, Issued, hex, random_bytes, sha256_hex, unix_now};
 /// How long an enrolment token stays valid.
 pub const TOKEN_LIFETIME: Duration = Duration::from_mins(15);
 
-/// One registered agent.
+/// One registered host.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-pub struct AgentRow {
+pub struct HostRow {
     /// Database ID.
     pub id: i64,
     /// Its name (e.g. `vclubroom-prod`).
@@ -37,23 +37,23 @@ pub struct AgentRow {
     pub last_seen_at: Option<i64>,
     /// The address it last connected from.
     pub last_address: Option<String>,
-    /// The agent version it reported.
-    pub agent_version: Option<String>,
+    /// The host version it reported.
+    pub host_version: Option<String>,
     /// The projects it reported, as a JSON array.
     pub projects: String,
 }
 
 /// A registry operation failed.
 #[derive(Debug, thiserror::Error)]
-pub enum AgentError {
-    /// An agent with this name already exists.
-    #[error("an agent named {0} already exists")]
+pub enum HostError {
+    /// A host with this name already exists.
+    #[error("a host named {0} already exists")]
     Exists(String),
-    /// No agent has this name.
-    #[error("no agent named {0}")]
+    /// No host has this name.
+    #[error("no host named {0}")]
     NotFound(String),
-    /// The agent was revoked.
-    #[error("agent {0} is revoked")]
+    /// The host was revoked.
+    #[error("host {0} is revoked")]
     Revoked(String),
     /// The database failed.
     #[error("database error: {0}")]
@@ -63,8 +63,8 @@ pub enum AgentError {
 /// Enrolment or renewal was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum EnrolError {
-    /// The token doesn't exist, was used, expired, or belongs to a revoked agent. The
-    /// agent is told only this, never which.
+    /// The token doesn't exist, was used, expired, or belongs to a revoked host. The
+    /// host is told only this, never which.
     #[error("invalid or expired enrolment token")]
     Invalid,
     /// The certificate request was unusable.
@@ -75,13 +75,13 @@ pub enum EnrolError {
     Db(#[from] sqlx::Error),
 }
 
-/// `SELECT <every AgentRow column> FROM agents <rest>`, as a compile-time string (sqlx
+/// `SELECT <every HostRow column> FROM hosts <rest>`, as a compile-time string (sqlx
 /// refuses SQL built at run time).
-macro_rules! select_agents {
+macro_rules! select_hosts {
     ($rest:literal) => {
         concat!(
             "SELECT id, name, created_at, enrolled_at, cert_fingerprint, cert_not_after, revoked_at, ",
-            "last_seen_at, last_address, agent_version, projects FROM agents ",
+            "last_seen_at, last_address, host_version, projects FROM hosts ",
             $rest
         )
     };
@@ -95,19 +95,19 @@ fn new_token() -> Token {
     format!("{}{}", Token::PREFIX, hex(&random_bytes::<32>())).parse().expect("valid token format")
 }
 
-/// Adds an agent and returns its first enrolment token.
+/// Adds a host and returns its first enrolment token.
 ///
 /// # Errors
-/// [`AgentError::Exists`] if the name is taken.
-pub async fn add(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentError> {
-    let inserted = sqlx::query("INSERT INTO agents (name, created_at) VALUES ($1, $2)")
+/// [`HostError::Exists`] if the name is taken.
+pub async fn add(pool: &PgPool, name: &ProjectName) -> Result<Token, HostError> {
+    let inserted = sqlx::query("INSERT INTO hosts (name, created_at) VALUES ($1, $2)")
         .bind(name.as_str())
         .bind(now())
         .execute(pool)
         .await;
     match inserted {
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            return Err(AgentError::Exists(name.to_string()));
+            return Err(HostError::Exists(name.to_string()));
         }
         other => {
             other?;
@@ -116,28 +116,28 @@ pub async fn add(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentError>
     token(pool, name).await
 }
 
-/// Issues a new enrolment token for an existing agent (to enrol it again, e.g. after
+/// Issues a new enrolment token for an existing host (to enrol it again, e.g. after
 /// reinstalling the server). Earlier unused tokens for it stop working.
 ///
 /// # Errors
-/// [`AgentError::NotFound`] or [`AgentError::Revoked`].
-pub async fn token(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentError> {
-    let agent = find(pool, name).await?;
-    if agent.revoked_at.is_some() {
-        return Err(AgentError::Revoked(agent.name));
+/// [`HostError::NotFound`] or [`HostError::Revoked`].
+pub async fn token(pool: &PgPool, name: &ProjectName) -> Result<Token, HostError> {
+    let host = find(pool, name).await?;
+    if host.revoked_at.is_some() {
+        return Err(HostError::Revoked(host.name));
     }
     let token = new_token();
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = $1 AND used_at IS NULL")
-        .bind(agent.id)
+    sqlx::query("DELETE FROM enrolment_tokens WHERE host_id = $1 AND used_at IS NULL")
+        .bind(host.id)
         .execute(&mut *tx)
         .await?;
     let lifetime = i64::try_from(TOKEN_LIFETIME.as_secs()).unwrap_or(i64::MAX);
     sqlx::query(
-        "INSERT INTO enrolment_tokens (token_hash, agent_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO enrolment_tokens (token_hash, host_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
     )
     .bind(sha256_hex(token.expose().as_bytes()))
-    .bind(agent.id)
+    .bind(host.id)
     .bind(now())
     .bind(now() + lifetime)
     .execute(&mut *tx)
@@ -146,50 +146,50 @@ pub async fn token(pool: &PgPool, name: &ProjectName) -> Result<Token, AgentErro
     Ok(token)
 }
 
-/// The agent with this name.
+/// The host with this name.
 ///
 /// # Errors
-/// [`AgentError::NotFound`].
-pub async fn find(pool: &PgPool, name: &ProjectName) -> Result<AgentRow, AgentError> {
-    sqlx::query_as::<_, AgentRow>(select_agents!("WHERE name = $1"))
+/// [`HostError::NotFound`].
+pub async fn find(pool: &PgPool, name: &ProjectName) -> Result<HostRow, HostError> {
+    sqlx::query_as::<_, HostRow>(select_hosts!("WHERE name = $1"))
         .bind(name.as_str())
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| AgentError::NotFound(name.to_string()))
+        .ok_or_else(|| HostError::NotFound(name.to_string()))
 }
 
-/// Every agent, by name.
+/// Every host, by name.
 ///
 /// # Errors
-/// [`AgentError::Db`].
-pub async fn list(pool: &PgPool) -> Result<Vec<AgentRow>, AgentError> {
-    Ok(sqlx::query_as::<_, AgentRow>(select_agents!("ORDER BY name")).fetch_all(pool).await?)
+/// [`HostError::Db`].
+pub async fn list(pool: &PgPool) -> Result<Vec<HostRow>, HostError> {
+    Ok(sqlx::query_as::<_, HostRow>(select_hosts!("ORDER BY name")).fetch_all(pool).await?)
 }
 
-/// Revokes an agent: no certificate of it is accepted any more, and its unused
-/// tokens are deleted. A connected agent is disconnected by the hub within seconds.
+/// Revokes a host: no certificate of it is accepted any more, and its unused
+/// tokens are deleted. A connected host is disconnected by the hub within seconds.
 ///
 /// # Errors
-/// [`AgentError::NotFound`].
-pub async fn revoke(pool: &PgPool, name: &ProjectName) -> Result<(), AgentError> {
-    let agent = find(pool, name).await?;
+/// [`HostError::NotFound`].
+pub async fn revoke(pool: &PgPool, name: &ProjectName) -> Result<(), HostError> {
+    let host = find(pool, name).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE agents SET revoked_at = coalesce(revoked_at, $1) WHERE id = $2")
+    sqlx::query("UPDATE hosts SET revoked_at = coalesce(revoked_at, $1) WHERE id = $2")
         .bind(now())
-        .bind(agent.id)
+        .bind(host.id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM enrolment_tokens WHERE agent_id = $1 AND used_at IS NULL")
-        .bind(agent.id)
+    sqlx::query("DELETE FROM enrolment_tokens WHERE host_id = $1 AND used_at IS NULL")
+        .bind(host.id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Enrols an agent: checks the one-time token, signs a certificate for the request's
+/// Enrols a host: checks the one-time token, signs a certificate for the request's
 /// key, records its fingerprint (replacing any earlier one) and uses up the token,
-/// all in one transaction. Returns the agent's name and the certificate.
+/// all in one transaction. Returns the host's name and the certificate.
 ///
 /// # Errors
 /// [`EnrolError::Invalid`] for any token problem, [`EnrolError::Request`] for a bad request.
@@ -203,7 +203,7 @@ pub async fn enrol(
     let hash = sha256_hex(token.expose().as_bytes());
     let mut tx = pool.begin().await?;
     let row: Option<(i64, String, Option<i64>)> = sqlx::query_as(
-        "SELECT a.id, a.name, a.revoked_at FROM enrolment_tokens t JOIN agents a ON a.id = t.agent_id \
+        "SELECT a.id, a.name, a.revoked_at FROM enrolment_tokens t JOIN hosts a ON a.id = t.host_id \
          WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2",
     )
     .bind(&hash)
@@ -211,7 +211,7 @@ pub async fn enrol(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((id, name, None)) = row else { return Err(EnrolError::Invalid) };
-    let issued = ca.sign_agent(csr, &name)?;
+    let issued = ca.sign_host(csr, &name)?;
     let used = sqlx::query(
         "UPDATE enrolment_tokens SET used_at = $1, used_from = $2 WHERE token_hash = $3 AND used_at IS NULL",
     )
@@ -228,22 +228,22 @@ pub async fn enrol(
     Ok((name, issued))
 }
 
-/// Signs a fresh certificate for an authenticated agent (a new key is allowed: the
+/// Signs a fresh certificate for an authenticated host (a new key is allowed: the
 /// current certificate proved who it is) and makes it the only one accepted.
 ///
 /// # Errors
-/// [`EnrolError::Invalid`] if the agent was revoked meanwhile, [`EnrolError::Request`] for a bad request.
-pub async fn renew(pool: &PgPool, ca: &Ca, agent: &AgentRow, csr: &str) -> Result<Issued, EnrolError> {
+/// [`EnrolError::Invalid`] if the host was revoked meanwhile, [`EnrolError::Request`] for a bad request.
+pub async fn renew(pool: &PgPool, ca: &Ca, host: &HostRow, csr: &str) -> Result<Issued, EnrolError> {
     let mut tx = pool.begin().await?;
-    let revoked: Option<(Option<i64>,)> = sqlx::query_as("SELECT revoked_at FROM agents WHERE id = $1")
-        .bind(agent.id)
+    let revoked: Option<(Option<i64>,)> = sqlx::query_as("SELECT revoked_at FROM hosts WHERE id = $1")
+        .bind(host.id)
         .fetch_optional(&mut *tx)
         .await?;
     if !matches!(revoked, Some((None,))) {
         return Err(EnrolError::Invalid);
     }
-    let issued = ca.sign_agent(csr, &agent.name)?;
-    store_certificate(&mut tx, agent.id, &issued, false).await?;
+    let issued = ca.sign_host(csr, &host.name)?;
+    store_certificate(&mut tx, host.id, &issued, false).await?;
     tx.commit().await?;
     Ok(issued)
 }
@@ -256,9 +256,9 @@ async fn store_certificate(
 ) -> Result<(), sqlx::Error> {
     let not_after = i64::try_from(issued.not_after).unwrap_or(i64::MAX);
     let sql = if enrolling {
-        "UPDATE agents SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = $4 WHERE id = $5"
+        "UPDATE hosts SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = $4 WHERE id = $5"
     } else {
-        "UPDATE agents SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = coalesce(enrolled_at, $4) WHERE id = $5"
+        "UPDATE hosts SET cert_fingerprint = $1, cert_serial = $2, cert_not_after = $3, enrolled_at = coalesce(enrolled_at, $4) WHERE id = $5"
     };
     sqlx::query(sql)
         .bind(&issued.fingerprint)
@@ -271,32 +271,32 @@ async fn store_certificate(
     Ok(())
 }
 
-/// The agent whose current, unrevoked certificate has this fingerprint.
+/// The host whose current, unrevoked certificate has this fingerprint.
 ///
 /// # Errors
-/// [`AgentError::Db`].
-pub async fn authenticate(pool: &PgPool, fingerprint: &str) -> Result<Option<AgentRow>, AgentError> {
-    Ok(sqlx::query_as::<_, AgentRow>(select_agents!("WHERE cert_fingerprint = $1 AND revoked_at IS NULL"))
+/// [`HostError::Db`].
+pub async fn authenticate(pool: &PgPool, fingerprint: &str) -> Result<Option<HostRow>, HostError> {
+    Ok(sqlx::query_as::<_, HostRow>(select_hosts!("WHERE cert_fingerprint = $1 AND revoked_at IS NULL"))
         .bind(fingerprint)
         .fetch_optional(pool)
         .await?)
 }
 
-/// Records what an agent said in its hello and where it connected from.
+/// Records what a host said in its hello and where it connected from.
 ///
 /// # Errors
-/// [`AgentError::Db`].
+/// [`HostError::Db`].
 pub async fn connected(
     pool: &PgPool,
     id: i64,
     address: &str,
     version: &str,
     projects: &[ProjectName],
-) -> Result<(), AgentError> {
+) -> Result<(), HostError> {
     let projects = serde_json::to_string(&projects.iter().map(ProjectName::as_str).collect::<Vec<_>>())
         .unwrap_or_else(|_| "[]".into());
     sqlx::query(
-        "UPDATE agents SET last_seen_at = $1, last_address = $2, agent_version = $3, projects = $4 WHERE id = $5",
+        "UPDATE hosts SET last_seen_at = $1, last_address = $2, host_version = $3, projects = $4 WHERE id = $5",
     )
     .bind(now())
     .bind(address)
@@ -308,20 +308,20 @@ pub async fn connected(
     Ok(())
 }
 
-/// Records which of an agent's projects accept candidate versions (from its hello;
+/// Records which of a host's projects accept candidate versions (from its hello;
 /// names it doesn't also list as projects are dropped).
 ///
 /// # Errors
-/// [`AgentError::Db`].
+/// [`HostError::Db`].
 pub async fn set_candidates(
     pool: &PgPool,
     id: i64,
     projects: &[ProjectName],
     candidates: &[ProjectName],
-) -> Result<(), AgentError> {
+) -> Result<(), HostError> {
     let names: Vec<&str> =
         candidates.iter().filter(|c| projects.contains(c)).map(ProjectName::as_str).collect();
-    sqlx::query("UPDATE agents SET candidates = $1 WHERE id = $2")
+    sqlx::query("UPDATE hosts SET candidates = $1 WHERE id = $2")
         .bind(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
         .bind(id)
         .execute(pool)
@@ -329,13 +329,13 @@ pub async fn set_candidates(
     Ok(())
 }
 
-/// Whether this agent declared that this project accepts candidate versions.
+/// Whether this host declared that this project accepts candidate versions.
 ///
 /// # Errors
 /// The database error.
 pub async fn accepts_candidates(pool: &PgPool, id: i64, project: &str) -> Result<bool, sqlx::Error> {
     let row: Option<(String,)> =
-        sqlx::query_as("SELECT candidates FROM agents WHERE id = $1 AND revoked_at IS NULL")
+        sqlx::query_as("SELECT candidates FROM hosts WHERE id = $1 AND revoked_at IS NULL")
             .bind(id)
             .fetch_optional(pool)
             .await?;
@@ -344,20 +344,20 @@ pub async fn accepts_candidates(pool: &PgPool, id: i64, project: &str) -> Result
         .is_some_and(|names| names.iter().any(|n| n == project)))
 }
 
-/// Records which of the agent's projects take data refreshes (`refresh_data = true`, E7-S5),
+/// Records which of the host's projects take data refreshes (`refresh_data = true`, E7-S5),
 /// keeping only projects it reports.
 ///
 /// # Errors
-/// [`AgentError::Db`].
+/// [`HostError::Db`].
 pub async fn set_refresh_data(
     pool: &PgPool,
     id: i64,
     projects: &[ProjectName],
     declared: &[ProjectName],
-) -> Result<(), AgentError> {
+) -> Result<(), HostError> {
     let names: Vec<&str> =
         declared.iter().filter(|c| projects.contains(c)).map(ProjectName::as_str).collect();
-    sqlx::query("UPDATE agents SET refresh_data = $1 WHERE id = $2")
+    sqlx::query("UPDATE hosts SET refresh_data = $1 WHERE id = $2")
         .bind(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
         .bind(id)
         .execute(pool)
@@ -365,23 +365,23 @@ pub async fn set_refresh_data(
     Ok(())
 }
 
-/// Records the project definitions from an agent's hello (epic F1, story S1); definitions
+/// Records the project definitions from a host's hello (epic F1, story S1); definitions
 /// of projects it doesn't also list are dropped. Returns the projects whose images changed,
 /// with their old and new images, for the audit log: a server's config can change which
 /// registry repositories a project's versions are read from.
 ///
 /// # Errors
-/// [`AgentError::Db`].
+/// [`HostError::Db`].
 pub async fn set_definitions(
     pool: &PgPool,
     id: i64,
     projects: &[ProjectName],
     definitions: &[halite_deploy_proto::ProjectDefinition],
-) -> Result<Vec<String>, AgentError> {
+) -> Result<Vec<String>, HostError> {
     use halite_deploy_proto::ProjectDefinition;
     let kept: Vec<&ProjectDefinition> = definitions.iter().filter(|d| projects.contains(&d.name)).collect();
     let (before,): (String,) =
-        sqlx::query_as("SELECT definitions FROM agents WHERE id = $1").bind(id).fetch_one(pool).await?;
+        sqlx::query_as("SELECT definitions FROM hosts WHERE id = $1").bind(id).fetch_one(pool).await?;
     let before: Vec<ProjectDefinition> = serde_json::from_str(&before).unwrap_or_default();
     let images_of = |defs: &[&ProjectDefinition], name: &ProjectName| -> Vec<String> {
         defs.iter()
@@ -405,7 +405,7 @@ pub async fn set_definitions(
             })
         })
         .collect();
-    sqlx::query("UPDATE agents SET definitions = $1 WHERE id = $2")
+    sqlx::query("UPDATE hosts SET definitions = $1 WHERE id = $2")
         .bind(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()))
         .bind(id)
         .execute(pool)
@@ -417,15 +417,15 @@ pub async fn set_definitions(
 /// others. Returns the image changes, like [`set_definitions`].
 ///
 /// # Errors
-/// [`AgentError::Db`].
+/// [`HostError::Db`].
 pub async fn put_definition(
     pool: &PgPool,
     id: i64,
     definition: &halite_deploy_proto::ProjectDefinition,
-) -> Result<Vec<String>, AgentError> {
+) -> Result<Vec<String>, HostError> {
     use halite_deploy_proto::ProjectDefinition;
     let (stored,): (String,) =
-        sqlx::query_as("SELECT definitions FROM agents WHERE id = $1").bind(id).fetch_one(pool).await?;
+        sqlx::query_as("SELECT definitions FROM hosts WHERE id = $1").bind(id).fetch_one(pool).await?;
     let mut all: Vec<ProjectDefinition> = serde_json::from_str(&stored).unwrap_or_default();
     all.retain(|d| d.name != definition.name);
     all.push(definition.clone());
@@ -433,13 +433,13 @@ pub async fn put_definition(
     set_definitions(pool, id, &names, &all).await
 }
 
-/// Whether this agent declared that this project takes data refreshes.
+/// Whether this host declared that this project takes data refreshes.
 ///
 /// # Errors
 /// The database error.
 pub async fn takes_refresh_data(pool: &PgPool, id: i64, project: &str) -> Result<bool, sqlx::Error> {
     let row: Option<(String,)> =
-        sqlx::query_as("SELECT refresh_data FROM agents WHERE id = $1 AND revoked_at IS NULL")
+        sqlx::query_as("SELECT refresh_data FROM hosts WHERE id = $1 AND revoked_at IS NULL")
             .bind(id)
             .fetch_optional(pool)
             .await?;
@@ -448,12 +448,12 @@ pub async fn takes_refresh_data(pool: &PgPool, id: i64, project: &str) -> Result
         .is_some_and(|names| names.iter().any(|n| n == project)))
 }
 
-/// Records that an agent is still connected.
+/// Records that a host is still connected.
 ///
 /// # Errors
-/// [`AgentError::Db`].
-pub async fn seen(pool: &PgPool, id: i64) -> Result<(), AgentError> {
-    sqlx::query("UPDATE agents SET last_seen_at = $1 WHERE id = $2")
+/// [`HostError::Db`].
+pub async fn seen(pool: &PgPool, id: i64) -> Result<(), HostError> {
+    sqlx::query("UPDATE hosts SET last_seen_at = $1 WHERE id = $2")
         .bind(now())
         .bind(id)
         .execute(pool)
@@ -489,9 +489,9 @@ mod tests {
     async fn enrol_once_then_authenticate_by_fingerprint() {
         let (_d, pool, ca) = setup().await;
         let token = add(&pool, &name("prod")).await.unwrap();
-        assert!(matches!(add(&pool, &name("prod")).await, Err(AgentError::Exists(_))));
-        let (agent, issued) = enrol(&pool, &ca, &token, &csr(), "203.0.113.5:4000").await.unwrap();
-        assert_eq!(agent, "prod");
+        assert!(matches!(add(&pool, &name("prod")).await, Err(HostError::Exists(_))));
+        let (host, issued) = enrol(&pool, &ca, &token, &csr(), "203.0.113.5:4000").await.unwrap();
+        assert_eq!(host, "prod");
         let row = authenticate(&pool, &issued.fingerprint).await.unwrap().unwrap();
         assert_eq!(row.name, "prod");
         assert!(row.enrolled_at.is_some());
@@ -519,7 +519,7 @@ mod tests {
         let fresh = token_for(&pool, "prod").await;
         revoke(&pool, &name("prod")).await.unwrap();
         assert!(matches!(enrol(&pool, &ca, &fresh, &csr(), "x").await, Err(EnrolError::Invalid)));
-        assert!(matches!(super::token(&pool, &name("prod")).await, Err(AgentError::Revoked(_))));
+        assert!(matches!(super::token(&pool, &name("prod")).await, Err(HostError::Revoked(_))));
     }
 
     async fn token_for(pool: &PgPool, n: &str) -> Token {
@@ -567,6 +567,6 @@ mod tests {
         connected(&pool, row.id, "203.0.113.5:4000", "0.1.0", &[name("vclubroom")]).await.unwrap();
         let row = find(&pool, &name("prod")).await.unwrap();
         assert_eq!(row.projects, r#"["vclubroom"]"#);
-        assert_eq!(row.agent_version.as_deref(), Some("0.1.0"));
+        assert_eq!(row.host_version.as_deref(), Some("0.1.0"));
     }
 }

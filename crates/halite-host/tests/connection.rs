@@ -1,16 +1,15 @@
-//! The agent against a real mutual-TLS test server: hello, heartbeats, pings, refusal,
+//! The host against a real mutual-TLS test server: hello, heartbeats, pings, refusal,
 //! dead connections, reconnecting, untrusted servers and shutdown.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use halite_agent::config::ServerConfig;
-use halite_agent::{Agent, Config, Timing};
 use halite_core::About;
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage, decode,
-    encode,
+    FrameDecoder, HostMessage, LogLine, Outcome, PROTOCOL_VERSION, ProjectName, ServerMessage, decode, encode,
 };
+use halite_host::config::ServerConfig;
+use halite_host::{Config, Host, Timing};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
@@ -47,7 +46,7 @@ fn leaf(ca: &Ca, name: &str, usage: ExtendedKeyUsagePurpose) -> (String, Certifi
     (cert.pem(), cert.der().clone(), key)
 }
 
-/// A CA, a server certificate and an agent certificate; the agent's files written to a temp dir.
+/// A CA, a server certificate and a host certificate; the host's files written to a temp dir.
 struct Pki {
     _dir: tempfile::TempDir,
     server: ServerConfig,
@@ -59,10 +58,10 @@ struct Pki {
 fn pki_with_server_ca(port: u16, server_ca: Option<&Ca>) -> Pki {
     let ca = ca();
     let dir = tempfile::tempdir().unwrap();
-    let (agent_pem, _, agent_key) = leaf(&ca, "agent-1", ExtendedKeyUsagePurpose::ClientAuth);
+    let (host_pem, _, host_key) = leaf(&ca, "host-1", ExtendedKeyUsagePurpose::ClientAuth);
     std::fs::write(dir.path().join("ca.pem"), &ca.cert_pem).unwrap();
-    std::fs::write(dir.path().join("agent.pem"), agent_pem).unwrap();
-    std::fs::write(dir.path().join("agent.key"), agent_key.serialize_pem()).unwrap();
+    std::fs::write(dir.path().join("host.pem"), host_pem).unwrap();
+    std::fs::write(dir.path().join("host.key"), host_key.serialize_pem()).unwrap();
     let script = dir.path().join("deploy.sh");
     std::fs::write(&script, "#!/bin/sh\necho done \"$@\"\n").unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -90,8 +89,8 @@ fn pki_with_server_ca(port: u16, server_ca: Option<&Ca>) -> Pki {
             address: format!("127.0.0.1:{port}"),
             name: SERVER_NAME.to_owned(),
             ca: dir.path().join("ca.pem"),
-            cert: dir.path().join("agent.pem"),
-            key: dir.path().join("agent.key"),
+            cert: dir.path().join("host.pem"),
+            key: dir.path().join("host.key"),
         },
         acceptor: TlsAcceptor::from(Arc::new(config)),
         state_dir: dir.path().join("state"),
@@ -109,17 +108,17 @@ fn fast() -> Timing {
         backoff_min: Duration::from_millis(10),
         backoff_max: Duration::from_millis(100),
         stable_after: Duration::from_secs(60),
-        renew_at: halite_agent::identity::RENEW_AT,
+        renew_at: halite_host::identity::RENEW_AT,
         renew_check: Duration::from_hours(6),
     }
 }
 
-fn agent(pki: &Pki, timing: Timing) -> Agent {
+fn host(pki: &Pki, timing: Timing) -> Host {
     let config = config(pki, "");
-    Agent::new(config, timing, About::new("halite-agent", "0.1.0")).unwrap()
+    Host::new(config, timing, About::new("halite-host", "0.1.0")).unwrap()
 }
 
-/// The test agent's config, with `extra` appended (more projects, for instance).
+/// The test host's config, with `extra` appended (more projects, for instance).
 fn config(pki: &Pki, extra: &str) -> Config {
     let s = &pki.server;
     let text = format!(
@@ -140,19 +139,19 @@ fn config(pki: &Pki, extra: &str) -> Config {
 
 struct Running {
     stop: watch::Sender<bool>,
-    task: JoinHandle<Result<(), halite_agent::tls::TlsError>>,
+    task: JoinHandle<Result<(), halite_host::tls::TlsError>>,
 }
 
-fn start(agent: Agent) -> Running {
+fn start(host: Host) -> Running {
     let (stop, rx) = watch::channel(false);
-    let task = tokio::spawn(async move { agent.run(rx).await });
+    let task = tokio::spawn(async move { host.run(rx).await });
     Running { stop, task }
 }
 
 impl Running {
     async fn shutdown(self) {
         self.stop.send(true).unwrap();
-        timeout(WAIT, self.task).await.expect("agent stops promptly").unwrap().unwrap();
+        timeout(WAIT, self.task).await.expect("host stops promptly").unwrap().unwrap();
     }
 }
 
@@ -164,18 +163,18 @@ struct Peer {
 }
 
 async fn accept(listener: &TcpListener, acceptor: &TlsAcceptor) -> Peer {
-    let (tcp, _) = timeout(WAIT, listener.accept()).await.expect("agent connects").unwrap();
+    let (tcp, _) = timeout(WAIT, listener.accept()).await.expect("host connects").unwrap();
     let tls = timeout(WAIT, acceptor.accept(tcp)).await.unwrap().expect("TLS handshake succeeds");
     let (rd, wr) = tokio::io::split(tls);
     Peer { rd, wr, decoder: FrameDecoder::new() }
 }
 
 impl Peer {
-    async fn recv(&mut self) -> AgentMessage {
+    async fn recv(&mut self) -> HostMessage {
         timeout(WAIT, self.try_recv()).await.expect("a message arrives").expect("connection open")
     }
 
-    async fn try_recv(&mut self) -> Option<AgentMessage> {
+    async fn try_recv(&mut self) -> Option<HostMessage> {
         let mut buf = [0u8; 4096];
         loop {
             if let Some(frame) = self.decoder.next_frame().unwrap() {
@@ -195,10 +194,10 @@ impl Peer {
 
     async fn expect_hello(&mut self) {
         match self.recv().await {
-            AgentMessage::Hello {
+            HostMessage::Hello {
                 protocol,
                 projects,
-                agent_version,
+                host_version,
                 candidates,
                 refresh_data,
                 definitions,
@@ -207,7 +206,7 @@ impl Peer {
                 assert_eq!(definitions, vec![]);
                 assert_eq!(refresh_data, vec![]);
                 assert_eq!(protocol, PROTOCOL_VERSION);
-                assert_eq!(agent_version.as_str(), "0.1.0");
+                assert_eq!(host_version.as_str(), "0.1.0");
                 assert_eq!(projects.len(), 1);
             }
             other => panic!("expected hello, got {other:?}"),
@@ -219,10 +218,10 @@ impl Peer {
         self.send(&ServerMessage::Welcome { protocol: PROTOCOL_VERSION }).await;
     }
 
-    /// Waits until the agent closes this connection.
+    /// Waits until the host closes this connection.
     async fn expect_closed(&mut self) {
         let closed = timeout(WAIT, async { while self.try_recv().await.is_some() {} }).await;
-        assert!(closed.is_ok(), "agent closed the connection");
+        assert!(closed.is_ok(), "host closed the connection");
     }
 }
 
@@ -236,16 +235,16 @@ async fn listener() -> (TcpListener, u16) {
 async fn hello_heartbeat_ping_jobs_and_shutdown() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
 
-    assert!(matches!(peer.recv().await, AgentMessage::Heartbeat { .. }), "heartbeat after the interval");
+    assert!(matches!(peer.recv().await, HostMessage::Heartbeat { .. }), "heartbeat after the interval");
     peer.send(&ServerMessage::Ping {}).await;
     loop {
         match peer.recv().await {
-            AgentMessage::Pong {} => break,
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::Pong {} => break,
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
@@ -260,9 +259,9 @@ async fn hello_heartbeat_ping_jobs_and_shutdown() {
     let mut lines = Vec::new();
     loop {
         match peer.recv().await {
-            AgentMessage::JobLog { job_id: 9, line, .. } => lines.push(line.to_string()),
-            AgentMessage::JobResult { job_id: 9, outcome: Outcome::Succeeded, .. } => break,
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::JobLog { job_id: 9, line, .. } => lines.push(line.to_string()),
+            HostMessage::JobResult { job_id: 9, outcome: Outcome::Succeeded, .. } => break,
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
@@ -276,7 +275,7 @@ async fn connects_and_says_hello_quickly() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
     let started = Instant::now();
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.expect_hello().await;
     let elapsed = started.elapsed();
@@ -290,7 +289,7 @@ async fn connects_and_says_hello_quickly() {
 async fn reconnects_after_the_connection_drops() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     for _ in 0..3 {
         let mut peer = accept(&l, &pki.acceptor).await;
         peer.welcome().await;
@@ -303,10 +302,10 @@ async fn reconnects_after_the_connection_drops() {
 async fn retries_after_being_refused() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.expect_hello().await;
-    peer.send(&ServerMessage::Refused { reason: LogLine::truncate("agent revoked") }).await;
+    peer.send(&ServerMessage::Refused { reason: LogLine::truncate("host revoked") }).await;
     peer.expect_closed().await;
     let mut again = accept(&l, &pki.acceptor).await; // after the (short, in tests) maximum delay
     again.welcome().await;
@@ -318,7 +317,7 @@ async fn drops_a_silent_control_plane() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
     let timing = Timing { silence: Duration::from_millis(400), ..fast() };
-    let running = start(agent(&pki, timing));
+    let running = start(host(&pki, timing));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.expect_closed().await; // heartbeats keep arriving, but nothing comes back
@@ -331,7 +330,7 @@ async fn drops_a_silent_control_plane() {
 async fn refuses_an_incompatible_protocol() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.expect_hello().await;
     peer.send(&ServerMessage::Welcome { protocol: PROTOCOL_VERSION + 1 }).await;
@@ -344,11 +343,11 @@ async fn never_says_hello_to_an_untrusted_server() {
     let (l, port) = listener().await;
     let impostor_ca = ca();
     let pki = pki_with_server_ca(port, Some(&impostor_ca));
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     for _ in 0..2 {
         let (tcp, _) = timeout(WAIT, l.accept()).await.unwrap().unwrap();
         let handshake = timeout(WAIT, pki.acceptor.accept(tcp)).await.unwrap();
-        assert!(handshake.is_err(), "the agent aborts the handshake: certificate not from the pinned CA");
+        assert!(handshake.is_err(), "the host aborts the handshake: certificate not from the pinned CA");
     }
     running.shutdown().await;
 }
@@ -360,7 +359,7 @@ async fn stops_promptly_while_waiting_to_reconnect() {
     drop(l); // nothing listens: every attempt fails
     let timing =
         Timing { backoff_min: Duration::from_secs(30), backoff_max: Duration::from_secs(60), ..fast() };
-    let running = start(agent(&pki, timing));
+    let running = start(host(&pki, timing));
     tokio::time::sleep(Duration::from_millis(100)).await;
     running.shutdown().await;
 }
@@ -369,10 +368,10 @@ async fn stops_promptly_while_waiting_to_reconnect() {
 async fn missing_certificate_files_are_reported() {
     let (_l, port) = listener().await;
     let mut pki = pki_with_server_ca(port, None);
-    pki.server.cert = "/nonexistent/agent.pem".into();
+    pki.server.cert = "/nonexistent/host.pem".into();
     let (_stop, rx) = watch::channel(false);
-    let err = agent(&pki, fast()).run(rx).await.unwrap_err();
-    assert!(err.to_string().contains("/nonexistent/agent.pem"), "{err}");
+    let err = host(&pki, fast()).run(rx).await.unwrap_err();
+    assert!(err.to_string().contains("/nonexistent/host.pem"), "{err}");
 }
 
 // ---------- jobs over the connection ----------
@@ -392,10 +391,10 @@ fn deploy_message(job_id: u64) -> ServerMessage {
 }
 
 /// Waits for the result of `job_id`, ignoring heartbeats, logs and other results.
-async fn result_of(peer: &mut Peer, job_id: u64) -> AgentMessage {
+async fn result_of(peer: &mut Peer, job_id: u64) -> HostMessage {
     loop {
         let m = peer.recv().await;
-        if matches!(&m, AgentMessage::JobResult { job_id: id, .. } if *id == job_id) {
+        if matches!(&m, HostMessage::JobResult { job_id: id, .. } if *id == job_id) {
             return m;
         }
     }
@@ -406,19 +405,19 @@ async fn a_second_deploy_of_the_same_project_is_busy() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
     set_script(&pki, "#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\necho deployed\n");
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.send(&deploy_message(1)).await;
     peer.send(&deploy_message(2)).await;
     match result_of(&mut peer, 2).await {
-        AgentMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
+        HostMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
             assert!(m.as_str().contains("another deploy of vclubroom"), "{m}");
         }
         other => panic!("{other:?}"),
     }
     let result = result_of(&mut peer, 1).await;
-    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
+    assert!(matches!(result, HostMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
 
@@ -427,7 +426,7 @@ async fn a_result_finished_while_disconnected_arrives_after_reconnecting() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
     set_script(&pki, "#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\necho deployed\n");
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.send(&deploy_message(5)).await;
@@ -435,7 +434,7 @@ async fn a_result_finished_while_disconnected_arrives_after_reconnecting() {
     let mut again = accept(&l, &pki.acceptor).await;
     again.welcome().await;
     let result = result_of(&mut again, 5).await;
-    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
+    assert!(matches!(result, HostMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
 
@@ -448,16 +447,16 @@ async fn a_job_sent_again_while_running_runs_once() {
         &pki,
         &format!("#!/bin/sh\n[ \"$1\" = status ] && exit 1\necho run >> {}\nsleep 1\n", counter.display()),
     );
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.send(&deploy_message(8)).await;
     peer.send(&deploy_message(8)).await;
     let result = result_of(&mut peer, 8).await;
-    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
+    assert!(matches!(result, HostMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     peer.send(&deploy_message(8)).await; // and once more after it finished: the recorded result
     let result = result_of(&mut peer, 8).await;
-    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
+    assert!(matches!(result, HostMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "run\n", "the script ran exactly once");
     running.shutdown().await;
 }
@@ -470,19 +469,19 @@ async fn status_requests_are_answered_from_the_script() {
         &pki,
         "#!/bin/sh\necho '{\"live\":\"v9.1.1\",\"previous\":\"v9.1.0\",\"healthy\":true,\"services\":{\"backend\":\"healthy\"},\"last\":null}'\n",
     );
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.send(&ServerMessage::Status { project: "vclubroom".parse().unwrap() }).await;
     loop {
         match peer.recv().await {
-            AgentMessage::StatusReport { live, healthy, services, .. } => {
+            HostMessage::StatusReport { live, healthy, services, .. } => {
                 assert_eq!(live.unwrap().to_string(), "v9.1.1");
                 assert!(healthy);
                 assert_eq!(services.len(), 1);
                 break;
             }
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
@@ -493,14 +492,14 @@ async fn status_requests_are_answered_from_the_script() {
 async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     let held =
-        halite_agent::lock::ProjectLock::try_acquire(&pki.state_dir, &"vclubroom".parse().unwrap()).unwrap();
+        halite_host::lock::ProjectLock::try_acquire(&pki.state_dir, &"vclubroom".parse().unwrap()).unwrap();
     peer.send(&deploy_message(21)).await;
     match result_of(&mut peer, 21).await {
-        AgentMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
+        HostMessage::JobResult { outcome: Outcome::Busy, message: Some(m), .. } => {
             assert!(m.as_str().contains("already running on this server"), "{m}");
         }
         other => panic!("{other:?}"),
@@ -510,14 +509,14 @@ async fn a_break_glass_deploy_in_progress_makes_jobs_busy() {
     // until it execs, the lock file included; wait until the lock is really free.
     let project = "vclubroom".parse().unwrap();
     for _ in 0..100 {
-        if halite_agent::lock::ProjectLock::try_acquire(&pki.state_dir, &project).is_ok() {
+        if halite_host::lock::ProjectLock::try_acquire(&pki.state_dir, &project).is_ok() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     peer.send(&deploy_message(22)).await;
     let result = result_of(&mut peer, 22).await;
-    assert!(matches!(result, AgentMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
+    assert!(matches!(result, HostMessage::JobResult { outcome: Outcome::Succeeded, .. }), "{result:?}");
     running.shutdown().await;
 }
 
@@ -530,14 +529,14 @@ async fn stopping_waits_for_a_running_deploy_to_finish() {
         &pki,
         &format!("#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 1\ntouch {}\n", done.display()),
     );
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     peer.send(&deploy_message(31)).await;
-    while !matches!(peer.recv().await, AgentMessage::Heartbeat { .. }) {}
+    while !matches!(peer.recv().await, HostMessage::Heartbeat { .. }) {}
     let asked = std::time::Instant::now();
     running.shutdown().await; // returns only once the deploy is done
-    assert!(done.exists(), "the deploy finished before the agent stopped");
+    assert!(done.exists(), "the deploy finished before the host stopped");
     assert!(asked.elapsed() >= Duration::from_millis(500), "{:?}", asked.elapsed());
 }
 
@@ -545,9 +544,9 @@ async fn stopping_waits_for_a_running_deploy_to_finish() {
 async fn a_reload_says_hello_again_with_the_new_projects() {
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let agent = agent(&pki, fast());
-    let reloader = agent.reloader();
-    let running = start(agent);
+    let host = host(&pki, fast());
+    let reloader = host.reloader();
+    let running = start(host);
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
 
@@ -566,7 +565,7 @@ async fn a_reload_says_hello_again_with_the_new_projects() {
     peer.expect_closed().await;
     let mut peer = accept(&l, &pki.acceptor).await;
     match peer.recv().await {
-        AgentMessage::Hello { projects, definitions, .. } => {
+        HostMessage::Hello { projects, definitions, .. } => {
             let names: Vec<&str> = projects.iter().map(ProjectName::as_str).collect();
             assert_eq!(names, ["vclubroom", "site"]);
             assert_eq!(definitions.len(), 1);
@@ -578,11 +577,11 @@ async fn a_reload_says_hello_again_with_the_new_projects() {
 }
 
 #[tokio::test]
-async fn an_app_changes_a_projects_settings_and_the_agent_keeps_them() {
+async fn an_app_changes_a_projects_settings_and_the_host_keeps_them() {
     use halite_deploy_proto::{Field, ProjectChanges};
     let (l, port) = listener().await;
     let pki = pki_with_server_ca(port, None);
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     let changes = ProjectChanges {
@@ -599,27 +598,27 @@ async fn an_app_changes_a_projects_settings_and_the_agent_keeps_them() {
     peer.send(&change(7, "vclubroom")).await;
     loop {
         match peer.recv().await {
-            AgentMessage::ProjectChanged { request_id: 7, definition } => {
+            HostMessage::ProjectChanged { request_id: 7, definition } => {
                 assert_eq!(definition.display_name.unwrap().as_str(), "The clubroom");
                 assert_eq!(definition.timeout.unwrap().as_str(), "45m");
                 break;
             }
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
     peer.send(&change(8, "nope")).await;
     loop {
         match peer.recv().await {
-            AgentMessage::ChangeRefused { request_id: 8, reason } => {
+            HostMessage::ChangeRefused { request_id: 8, reason } => {
                 assert!(reason.as_str().contains("no project called nope"), "{reason}");
                 break;
             }
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }
-    assert!(pki.state_dir.join(halite_agent::overrides::FILE).exists(), "kept in the state directory");
+    assert!(pki.state_dir.join(halite_host::overrides::FILE).exists(), "kept in the state directory");
     running.shutdown().await;
 }
 
@@ -629,21 +628,21 @@ async fn app_changes_the_config_file_replaced_are_reported_after_the_welcome() {
     let pki = pki_with_server_ca(port, None);
     std::fs::create_dir_all(&pki.state_dir).unwrap();
     std::fs::write(
-        pki.state_dir.join(halite_agent::overrides::FILE),
+        pki.state_dir.join(halite_host::overrides::FILE),
         r#"{"vclubroom":{"timeout":{"value":"45m","base":"20m","by":"admin-a","at":1796601600}}}"#,
     )
     .unwrap();
-    let running = start(agent(&pki, fast()));
+    let running = start(host(&pki, fast()));
     let mut peer = accept(&l, &pki.acceptor).await;
     peer.welcome().await;
     loop {
         match peer.recv().await {
-            AgentMessage::ChangesReplaced { project, replaced } => {
+            HostMessage::ChangesReplaced { project, replaced } => {
                 assert_eq!(project.as_str(), "vclubroom");
                 assert_eq!(replaced[0].by.as_str(), "admin-a");
                 break;
             }
-            AgentMessage::Heartbeat { .. } => {}
+            HostMessage::Heartbeat { .. } => {}
             other => panic!("{other:?}"),
         }
     }

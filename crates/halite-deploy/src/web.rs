@@ -31,9 +31,9 @@ pub struct AppState {
     pub limits: crate::signin::SharedLimits,
     /// Password hashes computed at once (each takes 19 MiB for a moment).
     pub hash_slots: Arc<tokio::sync::Semaphore>,
-    /// The agent hub, when the agent listener runs (pages show who's connected).
+    /// The host hub, when the host listener runs (pages show who's connected).
     pub hub: Option<Arc<crate::hub::Hub>>,
-    /// What enrolment commands need: the agents' address and the CA fingerprint.
+    /// What enrolment commands need: the hosts' address and the CA fingerprint.
     pub enrolment: Option<Enrolment>,
     /// Reads version lists from container registries.
     pub registry: crate::registry::RegistryClient,
@@ -52,9 +52,9 @@ pub struct AppState {
 /// What the dashboard needs to print enrolment commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enrolment {
-    /// `host:port` agents connect to.
+    /// `host:port` hosts connect to.
     pub address: String,
-    /// SHA-256 of the agents' CA certificate.
+    /// SHA-256 of the hosts' CA certificate.
     pub ca_fingerprint: String,
 }
 
@@ -106,7 +106,7 @@ impl AppState {
         self
     }
 
-    /// The same state, with the agent hub.
+    /// The same state, with the host hub.
     #[must_use]
     pub fn with_hub(mut self, hub: Arc<crate::hub::Hub>) -> Self {
         self.hub = Some(hub);
@@ -166,7 +166,7 @@ async fn home(
         (crate::ui::card("Control plane", &html! {
             p { (crate::ui::badge(crate::ui::Tone::Good, "running")) " " span.muted { (state.about.to_string()) } }
         }))
-        (crate::ui::card("Servers", &crate::ui::hole("agents", &crate::ui::skeleton(3), lazy)))
+        (crate::ui::card("Servers", &crate::ui::hole("hosts", &crate::ui::skeleton(3), lazy)))
     };
     let page = crate::ui::app_page("Overview", &session, crate::ui::Nav::Overview, &body);
     if lazy {
@@ -174,7 +174,7 @@ async fn home(
     } else {
         crate::stream::page(
             &page,
-            vec![crate::stream::Hole::new("agents", crate::servers::table(state.clone(), None))],
+            vec![crate::stream::Hole::new("hosts", crate::servers::table(state.clone(), None))],
         )
     }
 }
@@ -190,7 +190,7 @@ async fn fragment(
         _ => return (StatusCode::UNAUTHORIZED, "Sign in again.").into_response(),
     };
     let markup = match id.as_str() {
-        "agents" => crate::servers::table(state, None).await,
+        "hosts" => crate::servers::table(state, None).await,
         other => match other.strip_prefix("versions-") {
             Some(project) => match crate::project_pages::versions_fragment(&state, &session, project).await {
                 Some(m) => m,

@@ -115,17 +115,17 @@ async fn refusal(
         )));
     }
     for p in [source, target] {
-        if !crate::agents::takes_refresh_data(&state.db, p.agent_id, &p.agent_project).await? {
+        if !crate::hosts::takes_refresh_data(&state.db, p.host_id, &p.host_project).await? {
             return Ok(Some(format!(
-                "{} doesn't take data refreshes: its server's agent must set refresh_data = true for it.",
+                "{} doesn't take data refreshes: its server's host must set refresh_data = true for it.",
                 p.name
             )));
         }
-        let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.agent_id));
+        let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.host_id));
         if !online {
             return Ok(Some(format!("{}'s server is offline.", p.name)));
         }
-        if jobs::active(&state.db, p.agent_id, &p.agent_project).await?.is_some() {
+        if jobs::active(&state.db, p.host_id, &p.host_project).await?.is_some() {
             return Ok(Some(format!("A job is still running on {}.", p.name)));
         }
     }
@@ -215,12 +215,12 @@ async fn set_step(pool: &PgPool, id: i64, step: &str, column: &str, job: i64) {
 /// Starts a job and waits for it to end; `Err` with the reason unless it succeeded.
 async fn run_job(state: &AppState, p: &ProjectRow, action: &Action, by: &str) -> Result<i64, String> {
     let (Some(hub), Ok(project), Ok(login)) =
-        (state.hub.as_ref(), p.agent_project.parse::<ProjectName>(), by.parse::<Login>())
+        (state.hub.as_ref(), p.host_project.parse::<ProjectName>(), by.parse::<Login>())
     else {
-        return Err("this control plane has no agent connections".into());
+        return Err("this control plane has no host connections".into());
     };
     let id =
-        jobs::start(&state.db, hub, p.agent_id, &project, action, &login).await.map_err(|e| e.to_string())?;
+        jobs::start(&state.db, hub, p.host_id, &project, action, &login).await.map_err(|e| e.to_string())?;
     hub.job_changed(i64::try_from(id).ok());
     let id = i64::try_from(id).unwrap_or_default();
     let deadline = tokio::time::Instant::now() + MAX_WAIT;

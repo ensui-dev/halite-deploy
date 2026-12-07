@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Measures halite-agent's footprint against its budgets (requirements §1.5) and fails
+"""Measures halite-host's footprint against its budgets (requirements §1.5) and fails
 if any budget is exceeded.
 
 It plays the control plane itself: a mutual-TLS server written with Python's ssl
-module (independent of the agent's Rust TLS stack), with a throwaway CA, server and
-agent certificate made by the openssl command. For each run it starts the agent, and
+module (independent of the host's Rust TLS stack), with a throwaway CA, server and
+host certificate made by the openssl command. For each run it starts the host, and
 measures from outside the process (/proc):
 
-  hello_ms        process start → the agent's hello received (includes TLS handshake)
+  hello_ms        process start → the host's hello received (includes TLS handshake)
   idle_private    private memory after 2 s connected and idle
   pings_private   private memory after 2,000 ping/pong round trips
   deploy_private  peak private memory while a deploy runs (the script prints 500 lines)
-  binary          size of the agent binary
+  binary          size of the host binary
 
-Usage: footprint.py <path to halite-agent> [--runs N] [--summary FILE]
+Usage: footprint.py <path to halite-host> [--runs N] [--summary FILE]
 Exit status 1 if a budget is exceeded, 2 on harness errors.
 """
 import argparse
@@ -53,7 +53,7 @@ def openssl(*args):
 def make_pki(d):
     openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"{d}/ca.key")
     openssl("req", "-x509", "-new", "-key", f"{d}/ca.key", "-sha256", "-days", "2", "-subj", "/CN=bench-ca", "-out", f"{d}/ca.pem")
-    for name, san, usage in [("server", "DNS:halite.test", "serverAuth"), ("agent", "DNS:agent-1", "clientAuth")]:
+    for name, san, usage in [("server", "DNS:halite.test", "serverAuth"), ("host", "DNS:host-1", "clientAuth")]:
         openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"{d}/{name}.raw")
         openssl("pkcs8", "-topk8", "-nocrypt", "-in", f"{d}/{name}.raw", "-out", f"{d}/{name}.key")
         with open(f"{d}/{name}.ext", "w") as f:
@@ -71,7 +71,7 @@ def recv_exact(s, n):
     while len(b) < n:
         c = s.recv(n - len(b))
         if not c:
-            raise EOFError("agent closed the connection")
+            raise EOFError("host closed the connection")
         b += c
     return b
 
@@ -95,8 +95,8 @@ def private_kb(pid):
     return total
 
 
-def one_run(agent, d, ctx):
-    # A fresh state each run: the agent would otherwise (rightly) answer job 1 from its record.
+def one_run(host, d, ctx):
+    # A fresh state each run: the host would otherwise (rightly) answer job 1 from its record.
     shutil.rmtree(f"{d}/state", ignore_errors=True)
     lsock = socket.socket()
     lsock.bind(("127.0.0.1", 0))
@@ -105,10 +105,10 @@ def one_run(agent, d, ctx):
     port = lsock.getsockname()[1]
     with open(f"{d}/config.toml", "w") as f:
         f.write(f'state_dir = "{d}/state"\n[server]\naddress = "127.0.0.1:{port}"\nname = "halite.test"\n'
-                f'ca = "{d}/ca.pem"\ncert = "{d}/agent.pem"\nkey = "{d}/agent.key"\n'
+                f'ca = "{d}/ca.pem"\ncert = "{d}/host.pem"\nkey = "{d}/host.key"\n'
                 f'[[project]]\nname = "bench"\ndriver = "script"\nscript = "{d}/deploy.sh"\n')
     t0 = time.perf_counter()
-    proc = subprocess.Popen([agent, "run", "--config", f"{d}/config.toml"], env={"HALITE_LOG": "warn", "PATH": "/usr/bin:/bin"})
+    proc = subprocess.Popen([host, "run", "--config", f"{d}/config.toml"], env={"HALITE_LOG": "warn", "PATH": "/usr/bin:/bin"})
     try:
         s = ctx.wrap_socket(lsock.accept()[0], server_side=True)
         hello = recv(s)
@@ -155,11 +155,11 @@ def one_run(agent, d, ctx):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("agent")
+    ap.add_argument("host")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--summary", help="append a Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)")
     a = ap.parse_args()
-    agent = os.path.abspath(a.agent)
+    host = os.path.abspath(a.host)
     with tempfile.TemporaryDirectory() as d:
         try:
             make_pki(d)
@@ -172,9 +172,9 @@ def main():
         ctx.load_verify_locations(f"{d}/ca.pem")
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.num_tickets = 0
-        runs = [one_run(agent, d, ctx) for _ in range(a.runs)]
+        runs = [one_run(host, d, ctx) for _ in range(a.runs)]
     median = {k: sorted(r[k] for r in runs)[len(runs) // 2] for k in runs[0]}
-    median["binary_kb"] = os.path.getsize(agent) / 1024
+    median["binary_kb"] = os.path.getsize(host) / 1024
     rows, failed = [], False
     for key, budget in BUDGETS.items():
         ok = median[key] <= budget
@@ -185,7 +185,7 @@ def main():
     print(table)
     if a.summary:
         with open(a.summary, "a") as f:
-            f.write("### halite-agent footprint\n\n" + table + "\n")
+            f.write("### halite-host footprint\n\n" + table + "\n")
     return 1 if failed else 0
 
 

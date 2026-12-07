@@ -1,6 +1,6 @@
-# halite-deploy: the Halite Deploy control plane (dashboard + agent listener). Installed by
+# halite-deploy: the Halite Deploy control plane (dashboard + host listener). Installed by
 # packaging/install-deploy.sh. Its database is in the local PostgreSQL (database_url); the
-# agents' CA and secret.key live in /var/lib/halite-deploy.
+# hosts' CA and secret.key live in /var/lib/halite-deploy.
 [Unit]
 Description=Halite Deploy control plane
 Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md

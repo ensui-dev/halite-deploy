@@ -1,6 +1,6 @@
 [package]
 name = "halite-deploy-proto"
-description = "Messages and framing between halite-agent and the halite-deploy control plane."
+description = "Messages and framing between halite-host and the halite-deploy control plane."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

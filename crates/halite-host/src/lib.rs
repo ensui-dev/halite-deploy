@@ -1,4 +1,4 @@
-//! halite-agent: runs on each application server, connects out to the Halite Deploy
+//! halite-host: runs on each application server, connects out to the Halite Deploy
 //! control plane over mutual TLS, and carries out a fixed set of actions for the
 //! projects in its local configuration.
 
@@ -15,4 +15,4 @@ pub mod state;
 pub mod tls;
 
 pub use config::Config;
-pub use connection::{Agent, End, Timing};
+pub use connection::{End, Host, Timing};

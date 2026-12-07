@@ -1,11 +1,11 @@
-//! The agent's identity: its key and certificate, and the control plane's CA.
+//! The host's identity: its key and certificate, and the control plane's CA.
 //!
 //! - Keys are ECDSA P-256, generated here; only a certificate request leaves the
 //!   server, never the key.
-//! - The key and certificate live in the agent's state directory (owned by the agent's
-//!   user), so the running agent can replace them when it renews. The CA lives next to
-//!   the configuration, root-owned and only readable by the agent, so a compromised
-//!   agent process can't change which control plane it trusts.
+//! - The key and certificate live in the host's state directory (owned by the host's
+//!   user), so the running host can replace them when it renews. The CA lives next to
+//!   the configuration, root-owned and only readable by the host, so a compromised
+//!   host process can't change which control plane it trusts.
 //! - Files are replaced atomically (temporary file, flush, rename). When run as root
 //!   (enrolment), new files take the owner of their directory.
 
@@ -153,8 +153,8 @@ pub fn save_identity(
     write_file(cert_path, cert_pem, 0o600, dir_owner(cert_path))
 }
 
-/// Whether the agent can write files in the directory of `path` (checked before
-/// renewing: a renewed certificate that can't be saved would lock the agent out).
+/// Whether the host can write files in the directory of `path` (checked before
+/// renewing: a renewed certificate that can't be saved would lock the host out).
 #[must_use]
 pub fn can_write_next_to(path: &Path) -> bool {
     let probe = path.with_extension("probe");
@@ -203,12 +203,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (key, _) = new_key_and_csr().unwrap();
-        let (kp, cp) = (dir.path().join("agent.key"), dir.path().join("agent.pem"));
+        let (kp, cp) = (dir.path().join("host.key"), dir.path().join("host.pem"));
         save_identity(&kp, &cp, &key, &cert_valid_for(1)).unwrap();
         for p in [&kp, &cp] {
             assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        assert!(!dir.path().join("agent.tmp").exists());
+        assert!(!dir.path().join("host.tmp").exists());
         assert!(can_write_next_to(&kp));
         assert!(fingerprint(&fs::read_to_string(&cp).unwrap()).is_some_and(|f| f.len() == 64));
     }
