@@ -33,6 +33,11 @@
 //!   from the project's own (`null` if none). Versions are read from the project's own
 //!   until an admin accepts them: `POST /projects/{name}/images/accept` (signed, admins)
 //!   with `{"images": [...]}` exactly as listed, else 409 `images_changed`.
+//! - **Changing a project** (epic F1, story S2, D100): `POST /projects/{name}/settings`
+//!   (signed, admins) with any of `display_name`, `description`, `images` (a list) and
+//!   `timeout` (`45m`): absent is unchanged, `null` clears. The project's agent applies it
+//!   and the answer has its `definition`; 409 `agent_offline` (changes aren't queued), 422
+//!   `rejected_by_agent`, 504 `agent_timeout`. Images set this way are accepted at once.
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
@@ -134,6 +139,7 @@ pub fn routes() -> Router<AppState> {
         .route("/nonce", post(nonce))
         .route("/projects/{name}/deploy", post(deploy))
         .route("/projects/{name}/images/accept", post(accept_images))
+        .route("/projects/{name}/settings", post(change_settings))
         .route("/projects/{name}/rollback", post(rollback))
         .route("/projects/{name}/approve", post(approve))
         .route("/projects/{name}/promote", post(promote))
@@ -389,6 +395,7 @@ async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<Jo
         "server": p.agent_name,
         "display_name": p.display_name,
         "description": p.description,
+        "timeout": p.timeout,
         "pending_images": p.pending_images.as_deref().and_then(|j| serde_json::from_str::<Value>(j).ok()),
         "current_version": p.live,
         "last_deploy": last,
@@ -575,6 +582,60 @@ async fn revoke_server(
         let detail = format!("revoked, signed by device key {}", signed.key_id);
         record_action(&state, &caller, &origin, "agent.revoke", agent.as_str(), Outcome::Ok, &detail).await;
         (StatusCode::OK, json!({ "name": agent.as_str(), "revoked": true }))
+    })
+    .await
+}
+
+/// Changes a project's settings through its agent (epic F1, story S2): admins, signed.
+async fn change_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    OriginalUri(uri): OriginalUri,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    use crate::hub::ChangeFailure;
+    use crate::project_changes::{self, ChangeError};
+    let (caller, signed) = match prepare(&state, &headers, &origin, &uri, &body, Role::Admin).await {
+        Ok(ok) => ok,
+        Err(r) => return *r,
+    };
+    once(&state, &caller, &signed, || async {
+        let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+            return field_problem_value("body", "Send a JSON object.");
+        };
+        let changes = match project_changes::from_json(&value) {
+            Ok(c) => c,
+            Err(ChangeError::Invalid(field, message)) => return field_problem_value(field, &message),
+            Err(_) => return problem_value(StatusCode::BAD_REQUEST, "validation", "Send a JSON object."),
+        };
+        let what = project_changes::describe(&changes);
+        match project_changes::change(&state, &name, changes, &caller.login).await {
+            Ok(definition) => {
+                let detail = format!("{what}, signed by device key {}", signed.key_id);
+                record_action(&state, &caller, &origin, "project.change", &name, Outcome::Ok, &detail).await;
+                (StatusCode::OK, json!({ "name": name, "definition": definition }))
+            }
+            Err(ChangeError::NotFound) => {
+                problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project.")
+            }
+            Err(ChangeError::Agent(ChangeFailure::Refused(reason))) => {
+                problem_value(StatusCode::UNPROCESSABLE_ENTITY, "rejected_by_agent", &reason)
+            }
+            Err(ChangeError::Agent(ChangeFailure::Offline)) => problem_value(
+                StatusCode::CONFLICT,
+                "agent_offline",
+                "The server's agent isn't connected. Changes aren't queued: try again when it's back.",
+            ),
+            Err(ChangeError::Agent(e)) => {
+                problem_value(StatusCode::GATEWAY_TIMEOUT, "agent_timeout", &e.to_string())
+            }
+            Err(ChangeError::Invalid(field, message)) => field_problem_value(field, &message),
+            Err(ChangeError::Server) => {
+                problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.")
+            }
+        }
     })
     .await
 }

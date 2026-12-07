@@ -271,3 +271,37 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let audited = halite_deploy::audit::recent(&s.pool, 5).await.unwrap();
     assert!(audited.iter().any(|e| e.actor == "admin-one" && e.action == "project.images.accept"));
 }
+
+#[tokio::test]
+async fn project_settings_go_to_the_agent_and_what_runs_needs_a_fresh_second_factor() {
+    let s = site().await;
+    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let agent = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::agents::connected(&s.pool, agent, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
+        .await
+        .unwrap();
+    halite_deploy::projects::add(&s.pool, "app", agent, "app", &[]).await.unwrap();
+    let (cookie, csrf, _) = user_with_secret(&s, "admin-one", Role::Admin).await;
+    let (_, page) = get(&s, &cookie, "/projects/app").await;
+    assert!(page.contains("Save settings") && page.contains(r#"name="timeout""#), "{page}");
+    let (status, page) =
+        post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&display_name=The+app")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the agent isn't connected: {page}");
+    assert!(page.contains("prod's agent isn't connected. Changes aren't queued"), "{page}");
+
+    sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
+    let (status, _) =
+        post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&display_name=The+app")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the name needs no second factor");
+    let (status, page) =
+        post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&timeout=45m")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(page.contains("needs your second factor again"), "{page}");
+    let (status, page) =
+        post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&timeout=soon")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{page}");
+    let (viewer, viewer_csrf) = user(&s, "viewer-one", Role::Viewer).await;
+    let (status, _) =
+        post(&s, &viewer, "/projects/app/settings", &format!("_csrf={viewer_csrf}&display_name=x")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

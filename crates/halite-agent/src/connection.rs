@@ -73,7 +73,7 @@ impl Default for Timing {
 pub struct Reloader {
     server: crate::config::ServerConfig,
     state_dir: std::path::PathBuf,
-    projects: Arc<Mutex<Arc<Vec<ProjectConfig>>>>,
+    projects: Arc<Mutex<crate::overrides::Projects>>,
     reloaded: Arc<Notify>,
 }
 
@@ -96,7 +96,7 @@ impl Reloader {
                 "state_dir changed: restart the agent to apply it (systemctl restart halite-agent)".into()
             );
         }
-        *self.projects.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(new.projects);
+        self.projects.lock().unwrap_or_else(PoisonError::into_inner).set_base(new.projects);
         self.reloaded.notify_one();
         Ok(())
     }
@@ -135,7 +135,7 @@ pub struct Agent {
     /// read them with [`Agent::project_configs`].
     pub config: Config,
     /// The projects as last loaded (epic F1, story S1: a reload replaces them).
-    projects: Arc<Mutex<Arc<Vec<ProjectConfig>>>>,
+    projects: Arc<Mutex<crate::overrides::Projects>>,
     /// Signalled by a reload, so the connection says hello again with the new projects.
     reloaded: Arc<Notify>,
     /// Connection timings.
@@ -161,7 +161,10 @@ impl Agent {
             warn!("{w}");
         }
         Ok(Self {
-            projects: Arc::new(Mutex::new(Arc::new(config.projects.clone()))),
+            projects: Arc::new(Mutex::new(crate::overrides::Projects::load(
+                config.projects.clone(),
+                &config.state_dir,
+            ))),
             reloaded: Arc::new(Notify::new()),
             config,
             timing,
@@ -176,7 +179,7 @@ impl Agent {
     /// The projects as last loaded.
     #[must_use]
     pub fn project_configs(&self) -> Arc<Vec<ProjectConfig>> {
-        self.projects.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.projects.lock().unwrap_or_else(PoisonError::into_inner).effective()
     }
 
     /// The project with this name, as last loaded.
@@ -499,6 +502,9 @@ impl Agent {
         match message {
             ServerMessage::Ping {} => Ok(Some(AgentMessage::Pong {})),
             ServerMessage::Status { project } => Ok(self.status(project, events)),
+            ServerMessage::ChangeProject { request_id, project, changes, by } => {
+                Ok(Some(self.change_project(request_id, &project, &changes, &by)))
+            }
             ServerMessage::Deploy { job_id, project, version, by, major } => {
                 Ok(self.job(job_id, project, Action::Deploy { version, by, major }, events))
             }
@@ -516,6 +522,27 @@ impl Agent {
             | ServerMessage::Refused { .. }
             | ServerMessage::Enrolled { .. }) => {
                 Err(format!("unexpected {} after the welcome", kind(&other)))
+            }
+        }
+    }
+
+    /// Applies an app's change to a project's settings (story S2) and answers.
+    fn change_project(
+        &self,
+        request_id: u64,
+        project: &ProjectName,
+        changes: &halite_deploy_proto::ProjectChanges,
+        by: &halite_deploy_proto::Login,
+    ) -> AgentMessage {
+        let result = self.projects.lock().unwrap_or_else(PoisonError::into_inner).change(project, changes);
+        match result {
+            Ok(now) => {
+                info!("{by} changed {project}'s settings from an app");
+                AgentMessage::ProjectChanged { request_id, definition: now.full_definition() }
+            }
+            Err(reason) => {
+                warn!("refused {by}'s change to {project}: {reason}");
+                AgentMessage::ChangeRefused { request_id, reason: LogLine::truncate(&reason) }
             }
         }
     }
@@ -648,6 +675,7 @@ fn kind(m: &ServerMessage) -> &'static str {
         ServerMessage::ExportData { .. } => "export_data",
         ServerMessage::ImportData { .. } => "import_data",
         ServerMessage::Status { .. } => "status",
+        ServerMessage::ChangeProject { .. } => "change_project",
         ServerMessage::Ping {} => "ping",
         ServerMessage::Enrolled { .. } => "enrolled",
         ServerMessage::Renewed { .. } => "renewed",

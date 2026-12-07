@@ -362,6 +362,33 @@ checked_text!(
     |s| plain_text(s, 500, true)
 );
 
+checked_text!(
+    /// A project's deploy time limit (epic F1, story S2): a whole number of seconds,
+    /// minutes or hours, e.g. `90s`, `45m`, `2h`; at most 24 hours.
+    JobTimeout,
+    "timeout",
+    "expected a number followed by s, m or h, like 45m, at most 24h",
+    |s| timeout_seconds(s).is_some()
+);
+
+/// The seconds a [`JobTimeout`] text stands for, if it's valid.
+#[must_use]
+pub fn timeout_seconds(s: &str) -> Option<u64> {
+    let i = s.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = s.split_at(i);
+    if number.is_empty() || number.len() > 5 || number.starts_with('0') {
+        return None;
+    }
+    let n: u64 = number.parse().ok()?;
+    let secs = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return None,
+    };
+    (secs <= 86_400).then_some(secs)
+}
+
 /// A one-time enrolment token: `hl1_` followed by 64 lowercase hex digits (256 random
 /// bits). It's a secret: [`fmt::Debug`] never shows it.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

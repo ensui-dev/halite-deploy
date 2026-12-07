@@ -12,11 +12,11 @@ pub mod messages;
 pub mod types;
 
 pub use frame::{DecodeError, EncodeError, FrameDecoder, FrameError, decode, encode};
-pub use messages::ProjectDefinition;
 pub use messages::{AgentMessage, DataExport, JobId, Outcome, ServerMessage, Stream};
+pub use messages::{Field, ProjectChanges, ProjectDefinition};
 pub use types::{
-    DataRef, Description, DisplayName, ImageRef, InvalidValue, Label, LogLine, Login, MAX_IMAGES, Pem,
-    ProjectName, Token, Version, VersionLabel, valid_image,
+    DataRef, Description, DisplayName, ImageRef, InvalidValue, JobTimeout, Label, LogLine, Login, MAX_IMAGES,
+    Pem, ProjectName, Token, Version, VersionLabel, timeout_seconds, valid_image,
 };
 
 /// Protocol version sent in the agent's `Hello`; the control plane refuses agents it can't speak to.

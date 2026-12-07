@@ -644,3 +644,53 @@ async fn an_admin_accepts_the_images_a_servers_config_lists() {
     let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
     assert!(audited.iter().any(|e| e.action == "project.images.accept" && e.actor == "admin-a"));
 }
+
+#[tokio::test]
+async fn an_admin_changes_a_project_from_the_phone_and_set_images_need_no_second_acceptance() {
+    let (s, mut peer) = site().await;
+    let p = &s.provider;
+    let auth_time = now() - 10;
+    let phone = Phone::new();
+    let path = "/api/v1/projects/vclubroom/settings";
+    let admin = p.access("1", "admin-a", &["admin"], auth_time);
+    let (_, key) = register(&s, &admin, &phone).await;
+    let key_id = key["key_id"].as_str().unwrap().to_owned();
+    let jti = format!("jti-1-{auth_time}");
+
+    let (status, v) =
+        signed(&s, &admin, &jti, &phone, &key_id, (path, path), r#"{"script":"/x"}"#, "c-1").await;
+    assert_eq!((status, &v["errors"][0]["field"]), (StatusCode::BAD_REQUEST, &json!("body")), "{v}");
+
+    let body = r#"{"display_name":"The clubroom","images":["ghcr.io/a/vclubroom"]}"#;
+    let answer = async {
+        loop {
+            if let ServerMessage::ChangeProject { request_id, project, changes, .. } = peer.recv().await {
+                assert!(changes.images.is_some());
+                let definition = halite_deploy_proto::ProjectDefinition {
+                    name: project,
+                    display_name: Some("The clubroom".parse().unwrap()),
+                    description: None,
+                    images: vec!["ghcr.io/a/vclubroom".parse().unwrap()],
+                    timeout: None,
+                };
+                peer.send(&AgentMessage::ProjectChanged { request_id, definition }).await;
+                break;
+            }
+        }
+    };
+    let ((status, v), ()) =
+        tokio::join!(signed(&s, &admin, &jti, &phone, &key_id, (path, path), body, "c-2"), answer);
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["definition"]["display_name"], "The clubroom");
+    let (_, project) = send(&s, get_with("/api/v1/projects/vclubroom", &admin)).await;
+    assert_eq!(project["display_name"], "The clubroom", "{project}");
+    assert_eq!(
+        project["pending_images"],
+        Value::Null,
+        "an admin's own change is accepted at once: {project}"
+    );
+    let row = halite_deploy::projects::find(&s.plane.pool, "vclubroom").await.unwrap().unwrap();
+    assert_eq!(row.images, r#"["ghcr.io/a/vclubroom"]"#);
+    let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
+    assert!(audited.iter().any(|e| e.action == "project.change" && e.actor == "admin-a"));
+}

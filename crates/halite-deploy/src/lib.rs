@@ -20,6 +20,7 @@ pub mod history;
 pub mod hub;
 pub mod jobs;
 pub mod migrate;
+pub mod project_changes;
 pub mod project_pages;
 pub mod projects;
 pub mod promotion;
