@@ -32,6 +32,8 @@ pub struct ProjectRow {
     pub display_name: Option<String>,
     /// The description the agent's config gives the project, if any.
     pub description: Option<String>,
+    /// The deploy time limit the agent gives the project, if set (e.g. `45m`).
+    pub timeout: Option<String>,
     /// What the last finished job left live, if known.
     pub live: Option<String>,
     /// The last job's state.
@@ -167,6 +169,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ProjectRow>, sqlx::Error> {
                      THEN (d.def->'images')::text END AS pending_images, \
                 d.def->>'display_name' AS display_name, \
                 d.def->>'description' AS description, \
+                d.def->>'timeout' AS timeout, \
                 (SELECT j.live FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project AND j.live IS NOT NULL ORDER BY j.id DESC LIMIT 1) AS live, \
                 (SELECT j.state FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_state, \
                 (SELECT j.requested_by FROM jobs j WHERE j.agent_id = p.agent_id AND j.project = p.agent_project ORDER BY j.id DESC LIMIT 1) AS last_by, \

@@ -122,6 +122,25 @@ pub enum StatusFailure {
 
 type StatusAnswer = Result<StatusReport, StatusFailure>;
 
+/// Why a project change (story S2) wasn't applied.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChangeFailure {
+    /// The agent isn't connected: changes aren't queued.
+    #[error("the server's agent isn't connected")]
+    Offline,
+    /// The agent refused it; nothing was changed.
+    #[error("{0}")]
+    Refused(String),
+    /// No answer in time.
+    #[error("the server's agent didn't answer within {0} s")]
+    Timeout(u64),
+    /// The agent disconnected before answering.
+    #[error("the server's agent disconnected before answering")]
+    Disconnected,
+}
+
+type ChangeAnswer = Result<halite_deploy_proto::ProjectDefinition, ChangeFailure>;
+
 /// Callers waiting for one project's status; one request is in flight for all of them.
 struct PendingStatus {
     sent: Instant,
@@ -146,6 +165,8 @@ pub struct Hub {
     changes: broadcast::Sender<()>,
     job_events: broadcast::Sender<Option<i64>>,
     statuses: Mutex<HashMap<(i64, String), PendingStatus>>,
+    project_changes: Mutex<HashMap<u64, (i64, oneshot::Sender<ChangeAnswer>)>>,
+    change_ids: AtomicU64,
 }
 
 impl std::fmt::Debug for Hub {
@@ -182,6 +203,8 @@ impl Hub {
             changes: broadcast::channel(16).0,
             job_events: broadcast::channel(1024).0,
             statuses: Mutex::new(HashMap::new()),
+            project_changes: Mutex::new(HashMap::new()),
+            change_ids: AtomicU64::new(1),
         })
     }
 
@@ -294,6 +317,79 @@ impl Hub {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(StatusFailure::Disconnected),
             Err(_) => Err(StatusFailure::Timeout(self.timing.status.as_secs())),
+        }
+    }
+
+    /// Asks a connected agent to change some of a project's settings (epic F1, story S2) and
+    /// waits for its answer: the project's definition as it is now, which is also recorded.
+    ///
+    /// # Errors
+    /// [`ChangeFailure`]: offline (changes aren't queued), refused, no answer in time, or
+    /// disconnected first.
+    pub async fn change_project(
+        &self,
+        agent_id: i64,
+        project: &ProjectName,
+        changes: halite_deploy_proto::ProjectChanges,
+        by: halite_deploy_proto::Login,
+    ) -> ChangeAnswer {
+        let request_id = self.change_ids.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.project_changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(request_id, (agent_id, tx));
+        let message = ServerMessage::ChangeProject { request_id, project: project.clone(), changes, by };
+        if !self.send(agent_id, message).await {
+            self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id);
+            return Err(ChangeFailure::Offline);
+        }
+        let answer = match timeout(self.timing.status, rx).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(ChangeFailure::Disconnected),
+            Err(_) => Err(ChangeFailure::Timeout(self.timing.status.as_secs())),
+        };
+        self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id);
+        answer
+    }
+
+    /// Records a project's definition after a change, audits image changes, and answers.
+    async fn project_changed(
+        &self,
+        agent: &AgentRow,
+        request_id: u64,
+        definition: halite_deploy_proto::ProjectDefinition,
+    ) {
+        match agents::put_definition(&self.pool, agent.id, &definition).await {
+            Ok(changes) => {
+                let actor = format!("agent:{}", agent.name);
+                for change in &changes {
+                    let e = Event {
+                        actor: &actor,
+                        action: "agent.images",
+                        target: Some(agent.name.as_str()),
+                        outcome: AuditOutcome::Ok,
+                        address: None,
+                        detail: Some(change),
+                    };
+                    audit::record(&self.pool, e).await;
+                }
+            }
+            Err(e) => warn!("agent {}: cannot record {}'s definition: {e}", agent.name, definition.name),
+        }
+        self.answer_change(agent.id, request_id, Ok(definition));
+    }
+
+    fn answer_change(&self, agent_id: i64, request_id: u64, answer: ChangeAnswer) {
+        let waiter = {
+            let mut pending = self.project_changes.lock().unwrap_or_else(PoisonError::into_inner);
+            match pending.get(&request_id) {
+                Some((a, _)) if *a == agent_id => pending.remove(&request_id),
+                _ => None,
+            }
+        };
+        if let Some((_, tx)) = waiter {
+            let _ = tx.send(answer);
         }
     }
 
@@ -699,6 +795,14 @@ impl Hub {
                 );
                 Ok(None)
             }
+            AgentMessage::ProjectChanged { request_id, definition } => {
+                self.project_changed(agent, request_id, definition).await;
+                Ok(None)
+            }
+            AgentMessage::ChangeRefused { request_id, reason } => {
+                self.answer_change(agent.id, request_id, Err(ChangeFailure::Refused(reason.to_string())));
+                Ok(None)
+            }
             AgentMessage::Hello { .. } | AgentMessage::Enrol { .. } => {
                 Err(End::Refused("unexpected hello or enrol in an established session".into()))
             }
@@ -736,6 +840,10 @@ impl Hub {
             drop(sessions);
             // Waiters see their channel close: "disconnected before answering".
             self.statuses.lock().unwrap_or_else(PoisonError::into_inner).retain(|(a, _), _| *a != agent_id);
+            self.project_changes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, (a, _)| *a != agent_id);
             self.notify();
             return true;
         }

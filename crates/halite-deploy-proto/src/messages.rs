@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    DataRef, Description, DisplayName, ImageRef, Label, LogLine, Login, Pem, ProjectName, Token, Version,
-    VersionLabel,
+    DataRef, Description, DisplayName, ImageRef, JobTimeout, Label, LogLine, Login, Pem, ProjectName, Token,
+    Version, VersionLabel,
 };
 
 /// Identifies a job (one deploy or rollback); assigned by the control plane.
@@ -74,6 +74,18 @@ pub enum ServerMessage {
         /// What the export reported.
         reference: DataRef,
         /// Who asked.
+        by: Login,
+    },
+    /// Change some of a project's settings (epic F1, story S2). The agent answers
+    /// `ProjectChanged` or `ChangeRefused` with the same `request_id`.
+    ChangeProject {
+        /// Matches the answer to the request.
+        request_id: u64,
+        /// Which project.
+        project: ProjectName,
+        /// What to change.
+        changes: ProjectChanges,
+        /// Who asked, for the agent's log.
         by: Login,
     },
     /// Report the project's current state.
@@ -154,6 +166,46 @@ pub struct ProjectDefinition {
     /// Where its images come from (at most [`crate::MAX_IMAGES`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageRef>,
+    /// Its deploy time limit, if set (story S2); the agent's default otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<JobTimeout>,
+}
+
+/// One setting in a [`ProjectChanges`]: a new value, or back to none (the default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Field<T> {
+    /// This value.
+    Set(T),
+    /// No value: the setting is removed.
+    Clear,
+}
+
+/// What an app changes in a project (epic F1, story S2; the owner's decision of 2026-12-07:
+/// only these settings, never the script or the list of projects). Absent: unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectChanges {
+    /// The display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<Field<DisplayName>>,
+    /// The description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Field<Description>>,
+    /// The registry repositories (still accepted by an admin before they're read, D97).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Field<Vec<ImageRef>>>,
+    /// The deploy time limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Field<JobTimeout>>,
+}
+
+impl ProjectChanges {
+    /// Whether nothing is changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// Agent → control plane.
@@ -255,5 +307,19 @@ pub enum AgentMessage {
         project: ProjectName,
         /// What went wrong.
         message: LogLine,
+    },
+    /// Answer to `ChangeProject`: applied; the project's definition as it is now.
+    ProjectChanged {
+        /// The request's id.
+        request_id: u64,
+        /// The project, as it is now.
+        definition: ProjectDefinition,
+    },
+    /// Answer to `ChangeProject`: nothing was changed, and why.
+    ChangeRefused {
+        /// The request's id.
+        request_id: u64,
+        /// Why, as a sentence.
+        reason: LogLine,
     },
 }

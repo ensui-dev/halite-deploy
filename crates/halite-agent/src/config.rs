@@ -112,14 +112,32 @@ impl ProjectConfig {
     /// What the agent reports about the project in its hello, if it defines any of it.
     #[must_use]
     pub fn definition(&self) -> Option<ProjectDefinition> {
-        (self.display_name.is_some() || self.description.is_some() || !self.images.is_empty()).then(|| {
-            ProjectDefinition {
-                name: self.name.clone(),
-                display_name: self.display_name.clone(),
-                description: self.description.clone(),
-                images: self.images.clone(),
-            }
-        })
+        let d = self.full_definition();
+        (d.display_name.is_some() || d.description.is_some() || !d.images.is_empty() || d.timeout.is_some())
+            .then_some(d)
+    }
+
+    /// The project's definition, even when none of it is set.
+    #[must_use]
+    pub fn full_definition(&self) -> ProjectDefinition {
+        ProjectDefinition {
+            name: self.name.clone(),
+            display_name: self.display_name.clone(),
+            description: self.description.clone(),
+            images: self.images.clone(),
+            timeout: self.timeout_text.as_deref().and_then(|t| t.parse().ok()),
+        }
+    }
+
+    /// The timeout as written, if set.
+    #[must_use]
+    pub fn timeout_text(&self) -> Option<&str> {
+        self.timeout_text.as_deref()
+    }
+
+    /// Sets the timeout text (from an app's change, story S2).
+    pub fn set_timeout_text(&mut self, text: Option<String>) {
+        self.timeout_text = text;
     }
 
     /// The deploy time limit.

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use halite_deploy_proto::frame::{HEADER_LEN, MAX_BUFFERED};
 use halite_deploy_proto::{
-    AgentMessage, DataExport, DataRef, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME, Outcome,
-    PROTOCOL_VERSION, Pem, ProjectName, ServerMessage, Stream, Token, Version, VersionLabel, decode, encode,
-    is_compatible,
+    AgentMessage, DataExport, DataRef, Field, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME,
+    Outcome, PROTOCOL_VERSION, Pem, ProjectChanges, ProjectDefinition, ProjectName, ServerMessage, Stream,
+    Token, Version, VersionLabel, decode, encode, is_compatible,
 };
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -82,6 +82,20 @@ fn server_message() -> impl Strategy<Value = ServerMessage> {
             ServerMessage::ImportData { job_id, project, reference, by }
         }),
         project().prop_map(|project| ServerMessage::Status { project }),
+        (any::<u64>(), project(), login(), any::<bool>(), any::<bool>()).prop_map(
+            |(request_id, project, by, name, clear)| {
+                let mut changes = ProjectChanges::default();
+                if name {
+                    changes.display_name = Some(Field::Set("The app".parse().unwrap()));
+                }
+                if clear {
+                    changes.timeout = Some(Field::Clear);
+                } else {
+                    changes.timeout = Some(Field::Set("45m".parse().unwrap()));
+                }
+                ServerMessage::ChangeProject { request_id, project, changes, by }
+            }
+        ),
         Just(ServerMessage::Ping {}),
         (label(), pem(), pem()).prop_map(|(name, certificate, ca)| ServerMessage::Enrolled {
             name,
@@ -150,6 +164,18 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             agent_version
         }),
         pem().prop_map(|csr| AgentMessage::Renew { csr }),
+        (any::<u64>(), project()).prop_map(|(request_id, name)| AgentMessage::ProjectChanged {
+            request_id,
+            definition: ProjectDefinition {
+                name,
+                display_name: None,
+                description: None,
+                images: vec![],
+                timeout: None
+            },
+        }),
+        (any::<u64>(), log_line())
+            .prop_map(|(request_id, reason)| AgentMessage::ChangeRefused { request_id, reason }),
     ]
 }
 
@@ -163,6 +189,7 @@ fn server_variant(m: &ServerMessage) -> &'static str {
         ServerMessage::ExportData { .. } => "export_data",
         ServerMessage::ImportData { .. } => "import_data",
         ServerMessage::Status { .. } => "status",
+        ServerMessage::ChangeProject { .. } => "change_project",
         ServerMessage::Ping {} => "ping",
         ServerMessage::Enrolled { .. } => "enrolled",
         ServerMessage::Renewed { .. } => "renewed",
@@ -179,6 +206,8 @@ fn agent_variant(m: &AgentMessage) -> &'static str {
         AgentMessage::StatusError { .. } => "status_error",
         AgentMessage::Enrol { .. } => "enrol",
         AgentMessage::Renew { .. } => "renew",
+        AgentMessage::ProjectChanged { .. } => "project_changed",
+        AgentMessage::ChangeRefused { .. } => "change_refused",
     }
 }
 
@@ -249,8 +278,8 @@ fn every_variant_is_generated() {
         server.insert(server_variant(&server_message().new_tree(&mut runner).unwrap().current()));
         agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
     }
-    assert_eq!(server.len(), 10, "{server:?}");
-    assert_eq!(agent.len(), 9, "{agent:?}");
+    assert_eq!(server.len(), 11, "{server:?}");
+    assert_eq!(agent.len(), 11, "{agent:?}");
 }
 
 // ---------- the wire format ----------
@@ -515,6 +544,7 @@ fn project_definitions_are_checked_and_leave_out_what_isnt_set() {
         display_name: Some("The app".parse().unwrap()),
         description: None,
         images: vec!["ghcr.io/a/app".parse().unwrap()],
+        timeout: None,
     };
     let text = serde_json::to_string(&d).unwrap();
     assert!(!text.contains("description"), "{text}");
@@ -524,4 +554,28 @@ fn project_definitions_are_checked_and_leave_out_what_isnt_set() {
         serde_json::from_str::<ProjectDefinition>(r#"{"name":"app","script":"/x"}"#).is_err(),
         "no scripts"
     );
+}
+
+#[test]
+fn project_changes_only_carry_the_settings_apps_may_change() {
+    use halite_deploy_proto::{JobTimeout, timeout_seconds};
+    let changes: ProjectChanges = serde_json::from_str(
+        r#"{"display_name":{"set":"The app"},"description":"clear","timeout":{"set":"2h"}}"#,
+    )
+    .unwrap();
+    assert_eq!(changes.description, Some(Field::Clear));
+    assert_eq!(serde_json::to_string(&ProjectChanges::default()).unwrap(), "{}");
+    for bad in [
+        r#"{"script":{"set":"/x"}}"#,
+        r#"{"env":{"set":{}}}"#,
+        r#"{"timeout":{"set":"25h"}}"#,
+        r#"{"timeout":"later"}"#,
+    ] {
+        assert!(serde_json::from_str::<ProjectChanges>(bad).is_err(), "{bad}");
+    }
+    assert_eq!(timeout_seconds("90s"), Some(90));
+    assert_eq!(timeout_seconds("24h"), Some(86_400));
+    for bad in ["", "0m", "05m", "45", "m", "1d", "25h", "1.5h", "999999s"] {
+        assert!(bad.parse::<JobTimeout>().is_err(), "{bad:?}");
+    }
 }

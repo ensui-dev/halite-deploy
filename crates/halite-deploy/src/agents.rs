@@ -413,6 +413,26 @@ pub async fn set_definitions(
     Ok(changes)
 }
 
+/// Records one project's definition after an app changed it (story S2), keeping the
+/// others. Returns the image changes, like [`set_definitions`].
+///
+/// # Errors
+/// [`AgentError::Db`].
+pub async fn put_definition(
+    pool: &PgPool,
+    id: i64,
+    definition: &halite_deploy_proto::ProjectDefinition,
+) -> Result<Vec<String>, AgentError> {
+    use halite_deploy_proto::ProjectDefinition;
+    let (stored,): (String,) =
+        sqlx::query_as("SELECT definitions FROM agents WHERE id = $1").bind(id).fetch_one(pool).await?;
+    let mut all: Vec<ProjectDefinition> = serde_json::from_str(&stored).unwrap_or_default();
+    all.retain(|d| d.name != definition.name);
+    all.push(definition.clone());
+    let names: Vec<ProjectName> = all.iter().map(|d| d.name.clone()).collect();
+    set_definitions(pool, id, &names, &all).await
+}
+
 /// Whether this agent declared that this project takes data refreshes.
 ///
 /// # Errors

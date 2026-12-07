@@ -740,12 +740,14 @@ async fn projects_take_their_description_from_the_agents_config_and_images_once_
                 "ghcr.io/new/app-backend".parse().unwrap(),
                 "ghcr.io/new/app-proxy".parse().unwrap(),
             ],
+            timeout: None,
         },
         ProjectDefinition {
             name: "not-listed".parse().unwrap(),
             display_name: Some("Ignored".parse().unwrap()),
             description: None,
             images: vec![],
+            timeout: None,
         },
     ]))
     .await;
@@ -793,4 +795,76 @@ async fn projects_take_their_description_from_the_agents_config_and_images_once_
         "project app: images none (Halite Deploy's own) → ghcr.io/new/app-backend, ghcr.io/new/app-proxy",
         "a server changing where versions are read from is audited"
     );
+}
+
+#[tokio::test]
+async fn an_app_changes_a_project_through_its_agent() {
+    use halite_deploy::hub::ChangeFailure;
+    use halite_deploy_proto::{Field, ProjectChanges, ProjectDefinition};
+    let p = plane(fast()).await;
+    let id = enrol(&p, "prod").await;
+    let agent = agents::find(&p.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    let project: halite_deploy_proto::ProjectName = "vclubroom".parse().unwrap();
+    let changes =
+        ProjectChanges { timeout: Some(Field::Set("45m".parse().unwrap())), ..ProjectChanges::default() };
+    let by: halite_deploy_proto::Login = "admin-a".parse().unwrap();
+    assert_eq!(
+        p.hub.change_project(agent, &project, changes.clone(), by.clone()).await,
+        Err(ChangeFailure::Offline),
+        "changes aren't queued"
+    );
+
+    let mut peer = connect(&p, Some(&id)).await;
+    peer.hello().await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    let hub = p.hub.clone();
+    let (proj, ch, who) = (project.clone(), changes.clone(), by.clone());
+    let asked = tokio::spawn(async move { hub.change_project(agent, &proj, ch, who).await });
+    let request_id = loop {
+        match peer.recv().await {
+            ServerMessage::ChangeProject { request_id, project: got, changes: c, by: b } => {
+                assert_eq!((got, c, b), (project.clone(), changes.clone(), by.clone()));
+                break request_id;
+            }
+            ServerMessage::Ping {} => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    let definition = ProjectDefinition {
+        name: project.clone(),
+        display_name: None,
+        description: None,
+        images: vec![],
+        timeout: Some("45m".parse().unwrap()),
+    };
+    peer.send(&AgentMessage::ProjectChanged {
+        request_id: request_id + 1000,
+        definition: definition.clone(),
+    })
+    .await;
+    peer.send(&AgentMessage::ProjectChanged { request_id, definition: definition.clone() }).await;
+    assert_eq!(asked.await.unwrap(), Ok(definition), "only the matching answer counts");
+    let (stored,): (String,) = sqlx::query_as("SELECT definitions FROM agents WHERE id = $1")
+        .bind(agent)
+        .fetch_one(&p.pool)
+        .await
+        .unwrap();
+    assert!(stored.contains(r#""timeout":"45m""#), "{stored}");
+
+    let hub = p.hub.clone();
+    let (proj, who) = (project.clone(), by.clone());
+    let asked = tokio::spawn(async move { hub.change_project(agent, &proj, changes, who).await });
+    let request_id = loop {
+        match peer.recv().await {
+            ServerMessage::ChangeProject { request_id, .. } => break request_id,
+            ServerMessage::Ping {} => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    peer.send(&AgentMessage::ChangeRefused {
+        request_id,
+        reason: halite_deploy_proto::LogLine::truncate("Nothing to change."),
+    })
+    .await;
+    assert_eq!(asked.await.unwrap(), Err(ChangeFailure::Refused("Nothing to change.".into())));
 }

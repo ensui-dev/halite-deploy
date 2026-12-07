@@ -576,3 +576,49 @@ async fn a_reload_says_hello_again_with_the_new_projects() {
     }
     running.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_app_changes_a_projects_settings_and_the_agent_keeps_them() {
+    use halite_deploy_proto::{Field, ProjectChanges};
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    let changes = ProjectChanges {
+        display_name: Some(Field::Set("The clubroom".parse().unwrap())),
+        timeout: Some(Field::Set("45m".parse().unwrap())),
+        ..ProjectChanges::default()
+    };
+    let change = |request_id, project: &str| ServerMessage::ChangeProject {
+        request_id,
+        project: project.parse().unwrap(),
+        changes: changes.clone(),
+        by: "admin-a".parse().unwrap(),
+    };
+    peer.send(&change(7, "vclubroom")).await;
+    loop {
+        match peer.recv().await {
+            AgentMessage::ProjectChanged { request_id: 7, definition } => {
+                assert_eq!(definition.display_name.unwrap().as_str(), "The clubroom");
+                assert_eq!(definition.timeout.unwrap().as_str(), "45m");
+                break;
+            }
+            AgentMessage::Heartbeat { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    peer.send(&change(8, "nope")).await;
+    loop {
+        match peer.recv().await {
+            AgentMessage::ChangeRefused { request_id: 8, reason } => {
+                assert!(reason.as_str().contains("no project called nope"), "{reason}");
+                break;
+            }
+            AgentMessage::Heartbeat { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(pki.state_dir.join(halite_agent::overrides::FILE).exists(), "kept in the state directory");
+    running.shutdown().await;
+}
