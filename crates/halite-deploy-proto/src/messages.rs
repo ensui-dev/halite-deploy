@@ -169,6 +169,49 @@ pub struct ProjectDefinition {
     /// Its deploy time limit, if set (story S2); the agent's default otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<JobTimeout>,
+    /// The settings an app changed, with who and when (story S2b); the rest come from the
+    /// config file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<AppChange>,
+}
+
+/// A setting an app can change (story S2, D100).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Setting {
+    /// The display name.
+    DisplayName,
+    /// The description.
+    Description,
+    /// The registry repositories.
+    Images,
+    /// The deploy time limit.
+    Timeout,
+}
+
+impl Setting {
+    /// Its name in the config file and in JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DisplayName => "display_name",
+            Self::Description => "description",
+            Self::Images => "images",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Who changed a setting from an app, and when (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppChange {
+    /// The setting.
+    pub setting: Setting,
+    /// Who changed it.
+    pub by: Login,
+    /// When.
+    pub at: u64,
 }
 
 /// One setting in a [`ProjectChanges`]: a new value, or back to none (the default).
@@ -314,6 +357,15 @@ pub enum AgentMessage {
         request_id: u64,
         /// The project, as it is now.
         definition: ProjectDefinition,
+    },
+    /// Settings an app had changed that the config file now sets differently (a hand edit
+    /// or `halite-agent project set`): the file's values apply (story S2b). Sent after the
+    /// welcome.
+    ChangesReplaced {
+        /// Which project.
+        project: ProjectName,
+        /// The app's changes that no longer apply.
+        replaced: Vec<AppChange>,
     },
     /// Answer to `ChangeProject`: nothing was changed, and why.
     ChangeRefused {

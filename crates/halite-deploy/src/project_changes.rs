@@ -143,6 +143,49 @@ pub async fn change(
     Ok(definition)
 }
 
+/// A Unix time as a UTC date, e.g. `7 December 2026`.
+#[must_use]
+pub fn date(at: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = i64::try_from(at / 86_400).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let name = MONTHS[usize::try_from(month - 1).unwrap_or(0)];
+    format!("{day} {name} {year}")
+}
+
+/// "Changed from an app · admin-a · 7 December 2026" for each setting an app changed, keyed
+/// by setting, from a definition's `changed` (JSON).
+#[must_use]
+pub fn markers(changed_json: Option<&str>) -> std::collections::BTreeMap<String, String> {
+    let changed: Vec<halite_deploy_proto::AppChange> =
+        changed_json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+    changed
+        .into_iter()
+        .map(|c| (c.setting.as_str().to_owned(), format!("Changed from an app · {} · {}", c.by, date(c.at))))
+        .collect()
+}
+
 /// A sentence describing what changed, for the audit log.
 #[must_use]
 pub fn describe(changes: &ProjectChanges) -> String {
@@ -177,6 +220,16 @@ pub fn describe(changes: &ProjectChanges) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dates_and_markers() {
+        assert_eq!(date(0), "1 January 1970");
+        assert_eq!(date(1_796_601_600), "7 December 2026");
+        assert_eq!(date(951_782_400), "29 February 2000");
+        let m = markers(Some(r#"[{"setting":"timeout","by":"admin-a","at":1796601600}]"#));
+        assert_eq!(m["timeout"], "Changed from an app · admin-a · 7 December 2026");
+        assert!(markers(None).is_empty());
+    }
 
     #[test]
     fn reads_changes_from_json() {

@@ -1063,15 +1063,20 @@ struct Updated {
 fn settings_form(p: &ProjectRow, csrf: &str, confirm: Confirm, saved: bool) -> Markup {
     let images = pending_of(p).unwrap_or_else(|| images_of(p));
     let back = format!("/projects/{}", p.name);
+    let markers = crate::project_changes::markers(p.changed.as_deref());
     html! {
         @if saved { p role="status" { "Settings saved on " (p.agent_name) "." } }
         p { "Sent to " (p.agent_name) "'s agent, which must be connected. The deploy script and its options change on the server." }
         form method="post" action=(format!("/projects/{}/settings", p.name)) {
             input type="hidden" name="_csrf" value=(csrf);
             label { "Display name" input name="display_name" maxlength="80" value=(p.display_name.as_deref().unwrap_or("")); }
+            @if let Some(m) = markers.get("display_name") { p.muted { (m) } }
             label { "Description" textarea name="description" maxlength="500" rows="3" { (p.description.as_deref().unwrap_or("")) } }
+            @if let Some(m) = markers.get("description") { p.muted { (m) } }
             label { "Deploy time limit (like 45m; empty for the default, 30m)" input name="timeout" value=(p.timeout.as_deref().unwrap_or("")); }
+            @if let Some(m) = markers.get("timeout") { p.muted { (m) } }
             label { "Registry repositories, one per line" textarea name="images" rows="3" { (images.join("\n")) } }
+            @if let Some(m) = markers.get("images") { p.muted { (m) } }
             @match confirm.field(&back) {
                 Ok(field) => {
                     @if !matches!(confirm, Confirm::Done) { p { "Changing the time limit or the registry repositories needs your second factor again." } }

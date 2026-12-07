@@ -171,11 +171,20 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
                 display_name: None,
                 description: None,
                 images: vec![],
-                timeout: None
+                timeout: None,
+                changed: vec![],
             },
         }),
         (any::<u64>(), log_line())
             .prop_map(|(request_id, reason)| AgentMessage::ChangeRefused { request_id, reason }),
+        (project(), login(), any::<u64>()).prop_map(|(project, by, at)| AgentMessage::ChangesReplaced {
+            project,
+            replaced: vec![halite_deploy_proto::AppChange {
+                setting: halite_deploy_proto::Setting::Timeout,
+                by,
+                at
+            }],
+        }),
     ]
 }
 
@@ -208,6 +217,7 @@ fn agent_variant(m: &AgentMessage) -> &'static str {
         AgentMessage::Renew { .. } => "renew",
         AgentMessage::ProjectChanged { .. } => "project_changed",
         AgentMessage::ChangeRefused { .. } => "change_refused",
+        AgentMessage::ChangesReplaced { .. } => "changes_replaced",
     }
 }
 
@@ -279,7 +289,7 @@ fn every_variant_is_generated() {
         agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
     }
     assert_eq!(server.len(), 11, "{server:?}");
-    assert_eq!(agent.len(), 11, "{agent:?}");
+    assert_eq!(agent.len(), 12, "{agent:?}");
 }
 
 // ---------- the wire format ----------
@@ -545,6 +555,7 @@ fn project_definitions_are_checked_and_leave_out_what_isnt_set() {
         description: None,
         images: vec!["ghcr.io/a/app".parse().unwrap()],
         timeout: None,
+        changed: vec![],
     };
     let text = serde_json::to_string(&d).unwrap();
     assert!(!text.contains("description"), "{text}");
