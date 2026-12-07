@@ -325,7 +325,7 @@ struct AddForm {
     images: String,
 }
 
-fn check(session: &Session, csrf: &str, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn check(session: &Session, csrf: &str, headers: &HeaderMap) -> Option<Response> {
     let given = if csrf.is_empty() {
         headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("")
     } else {
@@ -755,14 +755,14 @@ pub fn detail_routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{name}", get(detail))
         .route("/projects/{name}/refresh", post(refresh))
-        .route("/projects/{name}/settings", post(save_settings))
+        .merge(crate::project_editor::routes())
         .route("/projects/{name}/images/accept", get(accept_images_page).post(accept_images))
         .route("/projects/{name}/status", post(check_status))
         .route("/projects/{name}/webhook", post(new_webhook))
         .route("/hooks/registry/{name}", post(webhook))
 }
 
-fn images_of(p: &ProjectRow) -> Vec<String> {
+pub(crate) fn images_of(p: &ProjectRow) -> Vec<String> {
     serde_json::from_str(&p.images).unwrap_or_default()
 }
 
@@ -849,7 +849,6 @@ async fn detail(
     let promoted_from = crate::gates::step_to(&state.db, &p).await.ok().flatten().map(|s| s.from.name);
     let promotion = promotion_card(&state, &session, &p).await;
     let data_refresh = crate::refresh_pages::card(&state, &session, &p).await;
-    let settings_confirm = Confirm::of(&state, &session).await;
     let body = html! {
         p { a href="/projects" { "← Projects" } }
         h1 { (p.display_name.as_deref().unwrap_or(&p.name)) }
@@ -879,7 +878,7 @@ async fn detail(
             @if !images.is_empty() { p { "Images: " @for (i, img) in images.iter().enumerate() { @if i > 0 { ", " } code { (img) } } } }
             @if let Some(t) = &p.timeout { p { "Deploy time limit: " (t) } }
         }))
-        @if admin { (ui::card("Settings", &settings_form(&p, &session.csrf, settings_confirm, updated.settings.is_some()))) }
+        @if admin { (ui::card("Settings", &crate::project_editor::card(&state, &p, &session.csrf, updated.settings.is_some()))) }
         @if let Some(card) = &promotion { (card) }
         @if let Some(card) = &data_refresh { (card) }
         (ui::card("Health", &status_markup(last_status.as_ref(), can_deploy.then_some((p.name.as_str(), session.csrf.as_str())))))
@@ -1058,38 +1057,7 @@ struct Updated {
     settings: Option<String>,
 }
 
-/// The project's settings that apps may change (epic F1, story S2, D100), sent to its
-/// agent. The script, environment and flags change on the server only.
-fn settings_form(p: &ProjectRow, csrf: &str, confirm: Confirm, saved: bool) -> Markup {
-    let images = pending_of(p).unwrap_or_else(|| images_of(p));
-    let back = format!("/projects/{}", p.name);
-    let markers = crate::project_changes::markers(p.changed.as_deref());
-    html! {
-        @if saved { p role="status" { "Settings saved on " (p.agent_name) "." } }
-        p { "Sent to " (p.agent_name) "'s agent, which must be connected. The deploy script and its options change on the server." }
-        form method="post" action=(format!("/projects/{}/settings", p.name)) {
-            input type="hidden" name="_csrf" value=(csrf);
-            label { "Display name" input name="display_name" maxlength="80" value=(p.display_name.as_deref().unwrap_or("")); }
-            @if let Some(m) = markers.get("display_name") { p.muted { (m) } }
-            label { "Description" textarea name="description" maxlength="500" rows="3" { (p.description.as_deref().unwrap_or("")) } }
-            @if let Some(m) = markers.get("description") { p.muted { (m) } }
-            label { "Deploy time limit (like 45m; empty for the default, 30m)" input name="timeout" value=(p.timeout.as_deref().unwrap_or("")); }
-            @if let Some(m) = markers.get("timeout") { p.muted { (m) } }
-            label { "Registry repositories, one per line" textarea name="images" rows="3" { (images.join("\n")) } }
-            @if let Some(m) = markers.get("images") { p.muted { (m) } }
-            @match confirm.field(&back) {
-                Ok(field) => {
-                    @if !matches!(confirm, Confirm::Done) { p { "Changing the time limit or the registry repositories needs your second factor again." } }
-                    (field)
-                }
-                Err(link) => { p { "Changing the time limit or the registry repositories needs your second factor again: " (link) } }
-            }
-            button type="submit" { "Save settings" }
-        }
-    }
-}
-
-fn pending_of(p: &ProjectRow) -> Option<Vec<String>> {
+pub(crate) fn pending_of(p: &ProjectRow) -> Option<Vec<String>> {
     p.pending_images.as_deref().and_then(|j| serde_json::from_str(j).ok())
 }
 
@@ -1190,128 +1158,6 @@ async fn accept_images_page(
             .into_response();
     }
     accept_page(&state, &session, &name, None, StatusCode::OK, false).await
-}
-
-#[derive(Debug, Deserialize)]
-struct SettingsForm {
-    #[serde(rename = "_csrf")]
-    csrf: String,
-    #[serde(default)]
-    display_name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    timeout: String,
-    #[serde(default)]
-    images: String,
-    #[serde(default)]
-    code: String,
-}
-
-fn settings_problem(session: &Session, name: &str, message: &str, status: StatusCode) -> Response {
-    let body = html! {
-        h1 { "Settings not saved" }
-        p.error role="alert" { (message) }
-        p { a href=(format!("/projects/{name}")) { "Back to " (name) } }
-    };
-    html_response(status, ui::app_page("Settings not saved", session, Nav::Projects, &body))
-}
-
-/// Saves the settings form (story S2): admins; only what differs is sent to the agent.
-async fn save_settings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Client(origin): Client,
-    Path(name): Path<String>,
-    Form(form): Form<SettingsForm>,
-) -> Response {
-    use crate::hub::ChangeFailure;
-    use crate::project_changes::{self, ChangeError};
-    let session = match require(&state, &headers).await {
-        Ok(s) => s,
-        Err(r) => return *r,
-    };
-    if let Some(r) = check(&session, &form.csrf, &headers) {
-        return r;
-    }
-    if session.user.role() < Role::Admin {
-        return (StatusCode::FORBIDDEN, "Forbidden: only admins can change a project's settings.")
-            .into_response();
-    }
-    let Ok(Some(p)) = projects::find(&state.db, &name).await else {
-        return settings_problem(&session, &name, "There's no such project.", StatusCode::NOT_FOUND);
-    };
-    let mut wanted = serde_json::Map::new();
-    let text = |s: &str| s.replace("\r\n", "\n").trim().to_owned();
-    for (key, new, old) in [
-        ("display_name", text(&form.display_name), p.display_name.clone().unwrap_or_default()),
-        ("description", text(&form.description), p.description.clone().unwrap_or_default()),
-        ("timeout", text(&form.timeout), p.timeout.clone().unwrap_or_default()),
-    ] {
-        if new != old {
-            wanted.insert(key.to_owned(), serde_json::Value::String(new));
-        }
-    }
-    let images: Vec<String> =
-        form.images.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
-    if images != pending_of(&p).unwrap_or_else(|| images_of(&p)) {
-        wanted.insert("images".to_owned(), serde_json::json!(images));
-    }
-    if wanted.is_empty() {
-        return Redirect::to(&format!("/projects/{name}")).into_response();
-    }
-    let changes = match project_changes::from_json(&serde_json::Value::Object(wanted)) {
-        Ok(c) => c,
-        Err(e) => return settings_problem(&session, &name, &e.to_string(), StatusCode::BAD_REQUEST),
-    };
-    if project_changes::changes_what_runs(&changes) && !session.recently_confirmed() {
-        let secret = signin::cookie_value(&headers, state.https).unwrap_or_default();
-        let code = form.code.trim();
-        let confirmed = !code.is_empty()
-            && crate::accounts::confirm_with_code(&state.db, &secret, session.user.id, code).await.is_ok();
-        if !confirmed {
-            let message = if code.is_empty() {
-                "Changing the time limit or the registry repositories needs your second factor again."
-            } else {
-                "That code didn't work. Enter the current one from your authenticator."
-            };
-            return settings_problem(&session, &name, message, StatusCode::FORBIDDEN);
-        }
-    }
-    let what = project_changes::describe(&changes);
-    match project_changes::change(&state, &name, changes, &session.user.login).await {
-        Ok(_) => {
-            audit::record(
-                &state.db,
-                Event {
-                    actor: &session.user.login,
-                    action: "project.change",
-                    target: Some(&name),
-                    outcome: Outcome::Ok,
-                    address: origin.address.as_deref(),
-                    detail: Some(&what),
-                },
-            )
-            .await;
-            Redirect::to(&format!("/projects/{name}?settings=saved")).into_response()
-        }
-        Err(ChangeError::Agent(ChangeFailure::Offline)) => settings_problem(
-            &session,
-            &name,
-            &format!(
-                "{}'s agent isn't connected. Changes aren't queued: try again when it's back.",
-                p.agent_name
-            ),
-            StatusCode::CONFLICT,
-        ),
-        Err(ChangeError::Agent(ChangeFailure::Refused(reason))) => settings_problem(
-            &session,
-            &name,
-            &format!("{}'s agent refused it: {reason}", p.agent_name),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        Err(e) => settings_problem(&session, &name, &e.to_string(), StatusCode::GATEWAY_TIMEOUT),
-    }
 }
 
 /// Accepts the image repositories the project's agent lists (epic F1, story S1): admins only.

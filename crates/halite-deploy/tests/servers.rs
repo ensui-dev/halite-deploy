@@ -283,11 +283,51 @@ async fn project_settings_go_to_the_agent_and_what_runs_needs_a_fresh_second_fac
     halite_deploy::projects::add(&s.pool, "app", agent, "app", &[]).await.unwrap();
     let (cookie, csrf, _) = user_with_secret(&s, "admin-one", Role::Admin).await;
     let (_, page) = get(&s, &cookie, "/projects/app").await;
-    assert!(page.contains("Save settings") && page.contains(r#"name="timeout""#), "{page}");
+    assert!(page.contains("Review changes") && page.contains(r#"name="timeout""#), "{page}");
+    assert!(page.contains("prod's agent is offline. Changes are made on the server"), "{page}");
+    assert!(page.contains("<fieldset disabled>"), "the editor is off while the agent is offline: {page}");
+
+    let (status, page) = post(
+        &s,
+        &cookie,
+        "/projects/app/settings/review",
+        &format!("_csrf={csrf}&display_name=The+app&timeout=45m&base_display_name=&base_timeout="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Review changes to app") && page.contains("<td>Display name</td>"), "{page}");
+    assert!(page.contains("the default, 30m") && page.contains("<td>45m</td>"), "{page}");
+    assert!(!page.contains("<td>Description</td>"), "only what changes is compared: {page}");
+    assert!(page.contains("Save changes") && page.contains("Edit again"), "{page}");
+    let (status, page) =
+        post(&s, &cookie, "/projects/app/settings/review", &format!("_csrf={csrf}&base_display_name=")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "nothing changed: {page}");
+    let (status, page) = post(
+        &s,
+        &cookie,
+        "/projects/app/settings/edit",
+        &format!("_csrf={csrf}&display_name=Kept&timeout=45m"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains(r#"value="Kept""#) && page.contains(r#"value="45m""#),
+        "what was typed is kept: {page}"
+    );
+
+    let (status, page) = post(
+        &s,
+        &cookie,
+        "/projects/app/settings",
+        &format!("_csrf={csrf}&display_name=The+app&base_display_name=Old+name"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{page}");
+    assert!(page.contains("app's settings changed while you were editing"), "{page}");
     let (status, page) =
         post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&display_name=The+app")).await;
     assert_eq!(status, StatusCode::CONFLICT, "the agent isn't connected: {page}");
-    assert!(page.contains("prod's agent isn't connected. Changes aren't queued"), "{page}");
+    assert!(page.contains("prod's agent is offline. Changes are made on the server"), "{page}");
 
     sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
     let (status, _) =
