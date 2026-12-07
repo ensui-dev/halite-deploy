@@ -49,8 +49,9 @@ jobs:
           sed 's/@USER@/daemon/' packaging/halite-host.service > /tmp/halite-host.service
           # The control plane's user doesn't exist on the runner; check its unit as "daemon".
           sed 's/=halite-deploy$/=daemon/' packaging/halite-deploy.service > /tmp/halite-deploy.service
+          sed 's/=halite-deploy-web$/=daemon/' packaging/halite-deploy-web.service > /tmp/halite-deploy-web.service
           # Any finding other than the binaries not being installed on this runner fails the job.
-          for unit in /tmp/halite-host.service /tmp/halite-deploy.service; do
+          for unit in /tmp/halite-host.service /tmp/halite-deploy.service /tmp/halite-deploy-web.service; do
             out=$(systemd-analyze verify --man=no "$unit" 2>&1 || true)
             rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-' | grep -v '^$' || true)
             [ -z "$rest" ] || { printf '%s: %s\n' "$unit" "$rest"; exit 1; }

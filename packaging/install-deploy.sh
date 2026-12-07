@@ -11,6 +11,12 @@
 # Safe to run again: an upgrade replaces the binary and the unit, keeps the configuration
 # and data, and restarts the service.
 #
+# A release with the pages (web/) also installs them as halite-deploy-web, with their own
+# Node.js, on 127.0.0.1:3000 (PORT in /etc/halite-deploy/web.env). It makes the secret they
+# share with the control plane (/etc/halite-deploy/frontend-secret) and sets
+# web.frontend_secret_file in config.toml if it isn't set. Route the migrated pages to that
+# port in the Cloudflare Tunnel; everything else stays on the control plane.
+#
 # The database lives in the local PostgreSQL (install it first; Debian: apt install
 # postgresql). For the default database_url the script creates the halite-deploy role and the
 # halite_deploy database. An installation from before PostgreSQL (data in
@@ -39,7 +45,7 @@ while [ $# -gt 0 ]; do
     --admin) [ $# -ge 2 ] || die "--admin needs a login"; admin=$2; shift ;;
     --binary) [ $# -ge 2 ] || die "--binary needs a path"; binary=$2; shift ;;
     --no-start) start=0 ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -164,6 +170,70 @@ for unit in halite-deploy-backup.service halite-deploy-backup.timer; do
 done
 say "installed the daily backup timer (backups in /var/lib/halite-deploy/backups)"
 
+# The pages (Next.js, D57), when the release carries them: the app and its bundled Node.js in
+# /usr/local/lib/halite-deploy-web, a system user of their own, and the secret the control
+# plane checks when the pages read its API for someone.
+web=0
+if [ -f "$here/web/app/server.js" ] && [ -x "$here/web/node/bin/node" ]; then
+  web=1
+  web_user=halite-deploy-web
+  if ! id -u "$web_user" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$web_user"
+    say "created system user $web_user"
+  fi
+  "$here/web/node/bin/node" --version >/dev/null || die "the bundled Node.js doesn't run on this machine (wrong architecture?)"
+  lib=/usr/local/lib/halite-deploy-web
+  rm -rf "$lib.new"
+  mkdir -p "$lib.new"
+  cp -a "$here/web/app" "$here/web/node" "$lib.new/"
+  ln -s /var/cache/halite-deploy-web "$lib.new/app/.next/cache"
+  chown -R root:root "$lib.new"
+  chmod -R u=rwX,go=rX "$lib.new"
+  rm -rf "$lib.old"
+  if [ -e "$lib" ]; then mv "$lib" "$lib.old"; fi
+  mv "$lib.new" "$lib"
+  rm -rf "$lib.old"
+  say "installed $lib (Node.js $("$lib/node/bin/node" --version))"
+
+  secret=/etc/halite-deploy/frontend-secret
+  if [ ! -s "$secret" ]; then
+    (umask 0027 && head -c 36 /dev/urandom | base64 | tr -d '\n=' > "$secret")
+    say "made the pages' shared secret in $secret"
+  fi
+  chown root:"$user" "$secret"
+  chmod 0640 "$secret"
+  if ! grep -q '^ *frontend_secret_file *=' "$config"; then
+    sed -i "/^\[web\]/a frontend_secret_file = \"$secret\"" "$config"
+    say "set web.frontend_secret_file in $config"
+  fi
+
+  # The pages' settings, from the control plane's [web] section (rewritten on every install;
+  # PORT is kept if you changed it).
+  section() { awk -v want="$1" '/^\[/{in_s=($0=="["want"]")} in_s' "$config"; }
+  web_listen=$(section web | sed -n 's/^ *listen *= *"\(.*\)".*/\1/p' | head -1)
+  public_url=$(section web | sed -n 's/^ *public_url *= *"\(.*\)".*/\1/p' | head -1)
+  api_port=${web_listen##*:}
+  case $web_listen in "[::1]:"*) api_host="[::1]" ;; *) api_host=127.0.0.1 ;; esac
+  port=3000
+  if [ -f /etc/halite-deploy/web.env ]; then
+    kept=$(sed -n 's/^PORT=\([0-9]*\)$/\1/p' /etc/halite-deploy/web.env)
+    port=${kept:-3000}
+  fi
+  case $public_url in https://*) cookie=__Host-halite ;; *) cookie=halite ;; esac
+  (umask 0027 && cat > /etc/halite-deploy/web.env <<ENV
+# Written by install-deploy.sh from $config; rewritten on every install (PORT is kept).
+HALITE_API_URL=http://$api_host:$api_port
+HALITE_PUBLIC_URL=$public_url
+HALITE_SESSION_COOKIE=$cookie
+HOSTNAME=127.0.0.1
+PORT=$port
+ENV
+  )
+  install -m 0644 -o root -g root "$here/halite-deploy-web.service" /etc/systemd/system/halite-deploy-web.service.new
+  mv -f /etc/systemd/system/halite-deploy-web.service.new /etc/systemd/system/halite-deploy-web.service
+  say "installed /etc/systemd/system/halite-deploy-web.service (pages on 127.0.0.1:$port)"
+fi
+
 as_service() { runuser -u "$user" -- /usr/local/bin/halite-deploy "$@"; }
 
 if ! as_service check --config "$config"; then
@@ -206,6 +276,13 @@ if [ -d /run/systemd/system ]; then
   if [ "$start" = 1 ]; then
     if systemctl is-active --quiet halite-deploy; then systemctl restart halite-deploy; else systemctl start halite-deploy; fi
     say "halite-deploy is running: journalctl -u halite-deploy -f"
+  fi
+  if [ "$web" = 1 ]; then
+    systemctl enable halite-deploy-web >/dev/null 2>&1
+    if [ "$start" = 1 ]; then
+      if systemctl is-active --quiet halite-deploy-web; then systemctl restart halite-deploy-web; else systemctl start halite-deploy-web; fi
+      say "halite-deploy-web is running: journalctl -u halite-deploy-web -f"
+    fi
   fi
 else
   say "systemd isn't running here: not enabling or starting the service"
