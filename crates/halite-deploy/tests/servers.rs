@@ -225,8 +225,19 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let (status, page) = get(&s, &cookie, "/projects/app").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        page.contains("Accept these images") && page.contains(r#"name="code""#),
-        "the code is one inline step"
+        page.contains("prod's agent names other registry repositories. Deploy keeps reading the current ones until an admin accepts them.")
+            && page.contains("Review…")
+            && page.contains("<code>ghcr.io/new/app</code> added")
+            && page.contains("<code>ghcr.io/old/app</code> removed"),
+        "{page}"
+    );
+    let (status, page) = get(&s, &cookie, "/projects/app/images/accept").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("Accept these registry repositories for app?")
+            && page.contains("Everyone who can see app will see those versions.")
+            && page.contains(r#"name="code""#),
+        "the code is one inline step: {page}"
     );
     let accept = "/projects/app/images/accept";
     let form = format!("_csrf={csrf}&images=ghcr.io%2Fnew%2Fapp");
@@ -244,6 +255,7 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
     let (status, page) = post(&s, &cookie, accept, &format!("{form}&code={code}")).await;
     assert_eq!(status, StatusCode::CONFLICT, "the list changed meanwhile");
+    assert!(page.contains("prod's agent changed this list a moment ago. Check the new list."), "{page}");
     assert!(
         page.contains("ghcr.io/newer/app") && !page.contains(r#"name="code""#),
         "still confirmed: {page}"
@@ -251,6 +263,11 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let (status, _) = post(&s, &cookie, accept, &format!("_csrf={csrf}&images=ghcr.io%2Fnewer%2Fapp")).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(stored().await, r#"["ghcr.io/newer/app"]"#);
+    let (_, page) = get(&s, &cookie, "/projects/app?registry=updated").await;
+    assert!(
+        page.contains("Registry repositories updated.") && !page.contains("names other registry"),
+        "{page}"
+    );
     let audited = halite_deploy::audit::recent(&s.pool, 5).await.unwrap();
     assert!(audited.iter().any(|e| e.actor == "admin-one" && e.action == "project.images.accept"));
 }
