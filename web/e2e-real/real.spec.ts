@@ -72,6 +72,10 @@ test("a running job's live updates come from the real API", async ({ page }) => 
 /** Presses Tab until the control named `name` has the focus, as a keyboard user would, and checks it shows. */
 async function tabTo(page: Page, name: string, role: "link" | "button" = "link") {
   const target = page.getByRole(role, { name, exact: true });
+  // The page's content streams in after the URL changes; tab only once it's there, from the
+  // top of the page.
+  await expect(target.first()).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   for (let i = 0; i < 80; i++) {
     await page.keyboard.press("Tab");
     const shown = await target.evaluateAll((els) => {
