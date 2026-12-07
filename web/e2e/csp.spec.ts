@@ -1,12 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { SESSION_COOKIE } from "../playwright.config";
-
-// Every signed-in page, loaded with a session; each must load with no CSP violation.
-const PAGES = ["/servers"];
-
-async function signIn(page: Page) {
-  await page.context().addCookies([{ name: SESSION_COOKIE, value: "e2e-session", url: "http://127.0.0.1:13000" }]);
-}
+import { PAGES, signIn } from "./pages";
 
 /** Records CSP violations and script errors from the moment the page starts. */
 async function watch(page: Page): Promise<string[]> {
@@ -26,7 +20,7 @@ async function watch(page: Page): Promise<string[]> {
   return problems;
 }
 
-for (const path of PAGES) {
+for (const path of Object.keys(PAGES)) {
   test(`${path} loads under the strict CSP with no violation`, async ({ page }) => {
     await signIn(page);
     const problems = await watch(page);
@@ -62,7 +56,7 @@ test("the servers page shows what the API answers", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Servers" })).toBeVisible();
   await expect(page.getByRole("link", { name: "prod" })).toBeVisible();
   await expect(page.getByText("Never connected")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Account: dee" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "dee Your role: admin" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Halite Deploy" }).getByRole("link", { name: "Servers" })).toHaveAttribute("aria-current", "page");
   // An admin sees the Admin group.
   await expect(page.getByRole("link", { name: "Users" }).first()).toBeAttached();

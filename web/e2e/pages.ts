@@ -1,0 +1,15 @@
+import type { Page } from "@playwright/test";
+import { SESSION_COOKIE } from "../playwright.config";
+
+/**
+ * Every signed-in page, with its JavaScript budget: the gzip size of the script files the page
+ * loads, in bytes (plan section 10). A new page is added here, which puts it under the CSP, axe
+ * and budget tests. Raise a budget only on purpose, in the same pull request that needs it.
+ */
+export const PAGES: Record<string, { jsGzipBudget: number }> = {
+  "/servers": { jsGzipBudget: 215_000 },
+};
+
+export async function signIn(page: Page) {
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: "e2e-session", url: "http://127.0.0.1:13000" }]);
+}
