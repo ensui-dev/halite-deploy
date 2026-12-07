@@ -408,9 +408,15 @@ async fn project_of(state: &AppState, job: &JobRow) -> Option<String> {
 #[must_use]
 pub fn state_badge(job: &JobRow) -> Markup {
     match job.state.as_str() {
-        _ if job.abandoned_by.is_some() => ui::badge(Tone::Bad, "abandoned"),
-        "succeeded" => ui::badge(Tone::Good, "succeeded"),
-        s @ ("sent" | "running" | "lost" | "rejected" | "busy") => ui::badge(Tone::Warn, s),
+        _ if job.abandoned_by.is_some() => ui::badge(Tone::Bad, "Abandoned"),
+        // Pattern 6's words, as on the new pages.
+        "succeeded" => ui::badge(Tone::Good, "Succeeded"),
+        "sent" => ui::badge(Tone::Warn, "Waiting"),
+        "running" => ui::badge(Tone::Warn, "Running"),
+        "lost" => ui::badge(Tone::Warn, "Lost"),
+        "rejected" | "busy" => ui::badge(Tone::Warn, "Not started"),
+        "failed" => ui::badge(Tone::Bad, "Failed"),
+        "broken" => ui::badge(Tone::Bad, "Broken"),
         s => ui::badge(Tone::Bad, s),
     }
 }

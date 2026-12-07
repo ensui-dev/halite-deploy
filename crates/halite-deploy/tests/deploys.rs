@@ -233,7 +233,7 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
     );
     assert!(text.contains(r#"class="l err""#) && text.contains("a warning"));
     let done = text.split("event: done").nth(1).expect("a done event");
-    assert!(done.contains("succeeded") && done.contains("v1.1.0") && done.contains("2.5 s"), "{done}");
+    assert!(done.contains("Succeeded") && done.contains("v1.1.0") && done.contains("2.5 s"), "{done}");
     assert!(!done.contains("sse-connect"), "the finished region no longer listens");
 
     let (_, page) = get(&w, &cookie, &format!("/jobs/{job}")).await;
@@ -322,5 +322,26 @@ async fn deployers_check_a_projects_health_from_its_page() {
     assert!(
         !page.contains(">Healthy<") && !page.contains("Live: <code>v1.2.0</code>"),
         "no stale health or live version: {page}"
+    );
+    assert!(page.contains(">Succeeded<"), "pattern 6's words: {page}");
+}
+
+#[tokio::test]
+async fn with_no_reported_version_the_card_says_what_the_health_check_found() {
+    let (w, _peer, _) = web().await;
+    let (cookie, _) = user(&w, "viewer-one", Role::Viewer).await;
+    sqlx::query("UPDATE jobs SET live = NULL, finished_at = 10").execute(&w.pool).await.unwrap();
+    sqlx::query("INSERT INTO project_status (project_id, checked_at, healthy, live) SELECT id, 20, true, 'v0.2.0' FROM projects")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
+    assert!(page.contains("Live: <code>v0.2.0</code> (from the health check "), "{page}");
+
+    sqlx::query("UPDATE project_status SET checked_at = 5").execute(&w.pool).await.unwrap();
+    let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
+    assert!(
+        page.contains("Live: <code>unknown</code>"),
+        "a check older than the last job isn't used: {page}"
     );
 }

@@ -775,7 +775,7 @@ fn versions_markup(
     html! {
         @if let (Some(e), false) = (&v.error, images_of(p).is_empty()) { p.error role="alert" { "Couldn't read the registry: " (e) } }
         @if v.versions.is_empty() {
-            (ui::empty(if images_of(p).is_empty() { "Set this project's image repositories to list its versions." } else { "No releases (vX.Y.Z tags present in every image) yet." }))
+            (if images_of(p).is_empty() { html! { p { "Add this project's registry repositories in Settings to list its versions." } } } else { ui::empty("No releases (vX.Y.Z tags present in every image) yet.") })
         } @else {
             @if let Some(why) = ctx.and_then(crate::deploys::DeployCtx::blocked) { p.muted { (why) } }
             @if let Some(note) = ctx.and_then(|c| c.bypass_note(&p.name)) { p.muted { (note) } }
@@ -858,7 +858,7 @@ async fn detail(
         @if let Some(d) = &p.description { @for line in d.lines() { p { (line) } } }
         (ui::card("Project", &html! {
             p { "Runs on " strong { (p.host_name) } " as " code { (p.host_project) } "." }
-            p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
+            (live_line(&p, last_status.as_ref(), &recent))
             @if let Some((c, (i, before, after))) = chain.as_ref().and_then(|c| c.place(&p.name).map(|place| (c, place))) {
                 p {
                     "Stage " (i + 1) " of " (c.stages.len()) " in chain " strong { (c.name) }
@@ -945,6 +945,27 @@ async fn promotion_card(state: &AppState, session: &Session, p: &ProjectRow) -> 
     let report = crate::gates::report(&state.db, &step).await.ok()?;
     let target = crate::deploys::DeployCtx::for_session(state, session, &step.to).await;
     Some(crate::promotion::card(&step, &report, session, target.as_ref()))
+}
+
+/// The Project card's "Live:" line. With no job that reported a version, it falls back to a
+/// health check newer than the last finished job, and says so.
+fn live_line(
+    p: &ProjectRow,
+    last: Option<&crate::status::Checked>,
+    recent: &[crate::jobs::HistoryRow],
+) -> Markup {
+    let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
+    let last_finished = recent.iter().filter_map(|r| r.job.finished_at).max();
+    let checked = last
+        .filter(|c| last_finished.is_none_or(|f| c.at > f))
+        .and_then(|c| c.result.as_ref().ok().and_then(|s| s.live.as_deref()).map(|v| (v, c.at)));
+    html! {
+        @match (p.live.as_deref(), checked) {
+            (Some(live), _) => p { "Live: " code { (live) } },
+            (None, Some((live, at))) => p { "Live: " code { (live) } " (from the health check " (ui::ago(Some(at), now)) ")" },
+            (None, None) => p { "Live: " code { "unknown" } },
+        }
+    }
 }
 
 /// The health card: the last status the script reported, and a button to check now. A check

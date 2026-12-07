@@ -198,7 +198,7 @@ fn online(state: &AppState, p: &ProjectRow) -> bool {
 }
 
 fn offline_sentence(p: &ProjectRow) -> String {
-    format!("{} is offline. Changes are made on the server, so it needs to be online.", p.host_name)
+    format!("{0} is offline. Changes need {0} to be online.", p.host_name)
 }
 
 /// The editable fields, filled with `values`, with who changed each from an app. Pattern 13:
