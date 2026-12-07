@@ -31,7 +31,7 @@ export default function ProjectPage({ params }: { params: Params }) {
 async function ProjectView({ params }: { params: Params }) {
   const { name } = await params;
   const decoded = decodeURIComponent(name);
-  if (!/^[A-Za-z0-9._-]{1,100}$/.test(decoded)) notFound();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(decoded)) notFound();
   const [r, servers, viewer] = await Promise.all([
     read<Api["Project"]>(`/api/v1/projects/${decoded}`),
     read<Api["Server"][]>("/api/v1/servers"),

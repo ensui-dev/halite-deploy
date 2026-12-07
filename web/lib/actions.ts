@@ -6,8 +6,8 @@ import { redirect } from "next/navigation";
 /** What an action's dialog gets back: the job it started, or the API's problem in words. */
 export type ActionResult = { ok: true; jobId?: number } | { ok: false; code: string; detail: string };
 
-const NAME = /^[A-Za-z0-9._-]{1,100}$/;
-const VERSION = /^[A-Za-z0-9._+-]{1,100}$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 const KEY = /^[0-9a-f-]{36}$/;
 
 const refused = (detail = "That didn't work. Check what you entered."): ActionResult => ({ ok: false, code: "validation", detail });
