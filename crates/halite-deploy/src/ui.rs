@@ -19,7 +19,7 @@ pub enum Nav {
     Overview,
     /// Projects.
     Projects,
-    /// Servers (agents).
+    /// Servers (hosts).
     Servers,
     /// Job history.
     History,
@@ -144,10 +144,10 @@ mod tests {
 
     #[test]
     fn holes_are_streamed_or_lazy() {
-        let s = hole("agents", &skeleton(2), false).into_string();
-        assert!(s.contains(r#"id="agents""#) && s.contains(r#"aria-busy="true""#) && !s.contains("hx-get"));
-        let l = hole("agents", &skeleton(2), true).into_string();
-        assert!(l.contains(r#"hx-get="/fragments/agents""#) && l.contains(r#"hx-trigger="load""#));
+        let s = hole("hosts", &skeleton(2), false).into_string();
+        assert!(s.contains(r#"id="hosts""#) && s.contains(r#"aria-busy="true""#) && !s.contains("hx-get"));
+        let l = hole("hosts", &skeleton(2), true).into_string();
+        assert!(l.contains(r#"hx-get="/fragments/hosts""#) && l.contains(r#"hx-trigger="load""#));
         let page = app_page("Overview", &session(), Nav::Overview, &html! {}).into_string();
         assert!(
             page.contains(&format!(r#"<script src="{}"></script>"#, HL_FILL.path)),

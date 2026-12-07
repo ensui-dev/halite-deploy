@@ -154,14 +154,14 @@ pub async fn after_webhook(state: &AppState, p: &ProjectRow, images: &[String]) 
 
 async fn deploy(state: &AppState, p: &ProjectRow, version: Version) {
     let (Some(hub), Ok(project), Ok(by)) =
-        (state.hub.as_ref(), p.agent_project.parse::<ProjectName>(), ACTOR.parse::<Login>())
+        (state.hub.as_ref(), p.host_project.parse::<ProjectName>(), ACTOR.parse::<Login>())
     else {
-        record(state, p, Outcome::Denied, &format!("{version}: this control plane has no agent connections"))
+        record(state, p, Outcome::Denied, &format!("{version}: this control plane has no host connections"))
             .await;
         return;
     };
     let action = crate::jobs::Action::Deploy { version, major: false };
-    match crate::jobs::start(&state.db, hub, p.agent_id, &project, &action, &by).await {
+    match crate::jobs::start(&state.db, hub, p.host_id, &project, &action, &by).await {
         Ok(id) => {
             hub.job_changed(i64::try_from(id).ok());
             record(state, p, Outcome::Ok, &format!("{version}, new in the registry: job {id}")).await;

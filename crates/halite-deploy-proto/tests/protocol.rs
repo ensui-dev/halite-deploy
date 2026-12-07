@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use halite_deploy_proto::frame::{HEADER_LEN, MAX_BUFFERED};
 use halite_deploy_proto::{
-    AgentMessage, DataExport, DataRef, Field, FrameDecoder, FrameError, Label, LogLine, Login, MAX_FRAME,
+    DataExport, DataRef, Field, FrameDecoder, FrameError, HostMessage, Label, LogLine, Login, MAX_FRAME,
     Outcome, PROTOCOL_VERSION, Pem, ProjectChanges, ProjectDefinition, ProjectName, ServerMessage, Stream,
     Token, Version, VersionLabel, decode, encode, is_compatible,
 };
@@ -106,7 +106,7 @@ fn server_message() -> impl Strategy<Value = ServerMessage> {
     ]
 }
 
-fn agent_message() -> impl Strategy<Value = AgentMessage> {
+fn host_message() -> impl Strategy<Value = HostMessage> {
     prop_oneof![
         (
             label(),
@@ -115,9 +115,9 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             prop::collection::vec(project(), 0..3),
             prop::collection::vec(project(), 0..3)
         )
-            .prop_map(|(agent_version, protocol, projects, candidates, refresh_data)| {
-                AgentMessage::Hello {
-                    agent_version,
+            .prop_map(|(host_version, protocol, projects, candidates, refresh_data)| {
+                HostMessage::Hello {
+                    host_version,
                     protocol,
                     projects,
                     candidates,
@@ -126,10 +126,10 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
                 }
             }),
         (any::<u64>(), any::<u32>())
-            .prop_map(|(uptime_s, load_milli)| AgentMessage::Heartbeat { uptime_s, load_milli }),
-        Just(AgentMessage::Pong {}),
+            .prop_map(|(uptime_s, load_milli)| HostMessage::Heartbeat { uptime_s, load_milli }),
+        Just(HostMessage::Pong {}),
         (any::<u64>(), any::<u32>(), prop_oneof![Just(Stream::Stdout), Just(Stream::Stderr)], log_line())
-            .prop_map(|(job_id, seq, stream, line)| AgentMessage::JobLog { job_id, seq, stream, line }),
+            .prop_map(|(job_id, seq, stream, line)| HostMessage::JobLog { job_id, seq, stream, line }),
         (
             any::<u64>(),
             outcome(),
@@ -141,7 +141,7 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
         )
             .prop_map(|(job_id, outcome, live, previous, duration_ms, message, export)| {
                 let export = export.map(|(reference, scrubbed)| DataExport { reference, scrubbed });
-                AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export }
+                HostMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export }
             }),
         (
             project(),
@@ -150,21 +150,21 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             any::<bool>(),
             prop::collection::btree_map(label(), label(), 0..6)
         )
-            .prop_map(|(project, live, previous, healthy, services)| AgentMessage::StatusReport {
+            .prop_map(|(project, live, previous, healthy, services)| HostMessage::StatusReport {
                 project,
                 live,
                 previous,
                 healthy,
                 services
             }),
-        (project(), log_line()).prop_map(|(project, message)| AgentMessage::StatusError { project, message }),
-        (token(), pem(), label()).prop_map(|(token, csr, agent_version)| AgentMessage::Enrol {
+        (project(), log_line()).prop_map(|(project, message)| HostMessage::StatusError { project, message }),
+        (token(), pem(), label()).prop_map(|(token, csr, host_version)| HostMessage::Enrol {
             token,
             csr,
-            agent_version
+            host_version
         }),
-        pem().prop_map(|csr| AgentMessage::Renew { csr }),
-        (any::<u64>(), project()).prop_map(|(request_id, name)| AgentMessage::ProjectChanged {
+        pem().prop_map(|csr| HostMessage::Renew { csr }),
+        (any::<u64>(), project()).prop_map(|(request_id, name)| HostMessage::ProjectChanged {
             request_id,
             definition: ProjectDefinition {
                 name,
@@ -176,8 +176,8 @@ fn agent_message() -> impl Strategy<Value = AgentMessage> {
             },
         }),
         (any::<u64>(), log_line())
-            .prop_map(|(request_id, reason)| AgentMessage::ChangeRefused { request_id, reason }),
-        (project(), login(), any::<u64>()).prop_map(|(project, by, at)| AgentMessage::ChangesReplaced {
+            .prop_map(|(request_id, reason)| HostMessage::ChangeRefused { request_id, reason }),
+        (project(), login(), any::<u64>()).prop_map(|(project, by, at)| HostMessage::ChangesReplaced {
             project,
             replaced: vec![halite_deploy_proto::AppChange {
                 setting: halite_deploy_proto::Setting::Timeout,
@@ -204,20 +204,20 @@ fn server_variant(m: &ServerMessage) -> &'static str {
         ServerMessage::Renewed { .. } => "renewed",
     }
 }
-fn agent_variant(m: &AgentMessage) -> &'static str {
+fn host_variant(m: &HostMessage) -> &'static str {
     match m {
-        AgentMessage::Hello { .. } => "hello",
-        AgentMessage::Heartbeat { .. } => "heartbeat",
-        AgentMessage::Pong {} => "pong",
-        AgentMessage::JobLog { .. } => "job_log",
-        AgentMessage::JobResult { .. } => "job_result",
-        AgentMessage::StatusReport { .. } => "status_report",
-        AgentMessage::StatusError { .. } => "status_error",
-        AgentMessage::Enrol { .. } => "enrol",
-        AgentMessage::Renew { .. } => "renew",
-        AgentMessage::ProjectChanged { .. } => "project_changed",
-        AgentMessage::ChangeRefused { .. } => "change_refused",
-        AgentMessage::ChangesReplaced { .. } => "changes_replaced",
+        HostMessage::Hello { .. } => "hello",
+        HostMessage::Heartbeat { .. } => "heartbeat",
+        HostMessage::Pong {} => "pong",
+        HostMessage::JobLog { .. } => "job_log",
+        HostMessage::JobResult { .. } => "job_result",
+        HostMessage::StatusReport { .. } => "status_report",
+        HostMessage::StatusError { .. } => "status_error",
+        HostMessage::Enrol { .. } => "enrol",
+        HostMessage::Renew { .. } => "renew",
+        HostMessage::ProjectChanged { .. } => "project_changed",
+        HostMessage::ChangeRefused { .. } => "change_refused",
+        HostMessage::ChangesReplaced { .. } => "changes_replaced",
     }
 }
 
@@ -242,13 +242,13 @@ proptest! {
     }
 
     #[test]
-    fn agent_messages_round_trip(m in agent_message()) {
+    fn host_messages_round_trip(m in host_message()) {
         prop_assert_eq!(round_trip(&m), m);
     }
 
     /// Any way of splitting a stream of frames into chunks yields the same messages.
     #[test]
-    fn framing_survives_any_split(msgs in prop::collection::vec(agent_message(), 1..10), cuts in prop::collection::vec(1usize..64, 1..40)) {
+    fn framing_survives_any_split(msgs in prop::collection::vec(host_message(), 1..10), cuts in prop::collection::vec(1usize..64, 1..40)) {
         let stream: Vec<u8> = msgs.iter().flat_map(|m| encode(m).unwrap()).collect();
         let mut d = FrameDecoder::new();
         let mut got = Vec::new();
@@ -259,7 +259,7 @@ proptest! {
             pos += n;
             i += 1;
             while let Some(p) = d.next_frame().unwrap() {
-                got.push(decode::<AgentMessage>(&p).unwrap());
+                got.push(decode::<HostMessage>(&p).unwrap());
             }
         }
         prop_assert_eq!(got, msgs);
@@ -269,11 +269,11 @@ proptest! {
     #[test]
     fn arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
         let _ = decode::<ServerMessage>(&bytes);
-        let _ = decode::<AgentMessage>(&bytes);
+        let _ = decode::<HostMessage>(&bytes);
         let mut d = FrameDecoder::new();
         if d.push(&bytes).is_ok() {
             while let Ok(Some(p)) = d.next_frame() {
-                let _ = decode::<AgentMessage>(&p);
+                let _ = decode::<HostMessage>(&p);
             }
         }
     }
@@ -283,13 +283,13 @@ proptest! {
 fn every_variant_is_generated() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     let mut server = BTreeSet::new();
-    let mut agent = BTreeSet::new();
+    let mut host = BTreeSet::new();
     for _ in 0..2000 {
         server.insert(server_variant(&server_message().new_tree(&mut runner).unwrap().current()));
-        agent.insert(agent_variant(&agent_message().new_tree(&mut runner).unwrap().current()));
+        host.insert(host_variant(&host_message().new_tree(&mut runner).unwrap().current()));
     }
     assert_eq!(server.len(), 11, "{server:?}");
-    assert_eq!(agent.len(), 12, "{agent:?}");
+    assert_eq!(host.len(), 12, "{host:?}");
 }
 
 // ---------- the wire format ----------
@@ -308,7 +308,7 @@ fn wire_format_is_tagged_json() {
         r#"{"type":"deploy","job_id":42,"project":"vclubroom","version":"v1.2.3","by":"mario-f","major":false}"#
     );
     assert_eq!(serde_json::to_string(&ServerMessage::Ping {}).unwrap(), r#"{"type":"ping"}"#);
-    let status = AgentMessage::StatusReport {
+    let status = HostMessage::StatusReport {
         project: "vclubroom".parse().unwrap(),
         live: Some("v9.1.1".parse().unwrap()),
         previous: Some("main@abc1234".parse().unwrap()),
@@ -408,15 +408,15 @@ fn malformed_json_is_rejected() {
     }
     // invalid UTF-8
     assert!(decode::<ServerMessage>(b"{\"type\":\"status\",\"project\":\"\xff\"}").is_err());
-    // agent side: a log line with a line break, a refused label
+    // host side: a log line with a line break, a refused label
     assert!(
-        decode::<AgentMessage>(br#"{"type":"job_log","job_id":1,"seq":0,"stream":"stdout","line":"a\nb"}"#)
+        decode::<HostMessage>(br#"{"type":"job_log","job_id":1,"seq":0,"stream":"stdout","line":"a\nb"}"#)
             .is_err()
     );
-    assert!(decode::<AgentMessage>(br#"{"type":"heartbeat","uptime_s":1,"load_milli":1.5}"#).is_err());
+    assert!(decode::<HostMessage>(br#"{"type":"heartbeat","uptime_s":1,"load_milli":1.5}"#).is_err());
     // unit-like messages reject extra fields too (Ping and Pong are empty struct variants for this reason)
-    assert!(decode::<AgentMessage>(br#"{"type":"pong","extra":1}"#).is_err());
-    assert!(decode::<AgentMessage>(br#"{"type":"pong"}"#).is_ok());
+    assert!(decode::<HostMessage>(br#"{"type":"pong","extra":1}"#).is_err());
+    assert!(decode::<HostMessage>(br#"{"type":"pong"}"#).is_ok());
 }
 
 #[test]
@@ -480,8 +480,8 @@ fn unconsumed_bytes_are_capped() {
 #[test]
 fn oversized_messages_are_not_encoded() {
     let lines: Vec<ProjectName> = (0..2000).map(|i| format!("project-{i:0>50}").parse().unwrap()).collect();
-    let hello = AgentMessage::Hello {
-        agent_version: "0.1.0".parse().unwrap(),
+    let hello = HostMessage::Hello {
+        host_version: "0.1.0".parse().unwrap(),
         protocol: 1,
         projects: lines,
         candidates: vec![],
@@ -510,17 +510,17 @@ fn data_references_are_printable_without_spaces() {
 
 #[test]
 fn older_messages_without_the_new_fields_still_parse() {
-    let hello: AgentMessage =
-        serde_json::from_str(r#"{"type":"hello","agent_version":"0.4.0","protocol":1,"projects":["app"]}"#)
+    let hello: HostMessage =
+        serde_json::from_str(r#"{"type":"hello","host_version":"0.4.0","protocol":1,"projects":["app"]}"#)
             .unwrap();
     assert!(
-        matches!(hello, AgentMessage::Hello { refresh_data, definitions, .. } if refresh_data.is_empty() && definitions.is_empty())
+        matches!(hello, HostMessage::Hello { refresh_data, definitions, .. } if refresh_data.is_empty() && definitions.is_empty())
     );
-    let result: AgentMessage = serde_json::from_str(
+    let result: HostMessage = serde_json::from_str(
         r#"{"type":"job_result","job_id":1,"outcome":"succeeded","live":"v1.2.0","previous":null,"duration_ms":5,"message":null}"#,
     )
     .unwrap();
-    assert!(matches!(result, AgentMessage::JobResult { export: None, .. }));
+    assert!(matches!(result, HostMessage::JobResult { export: None, .. }));
     let text = serde_json::to_string(&result).unwrap();
     assert!(!text.contains("export"), "left out when absent: {text}");
 }
@@ -589,4 +589,13 @@ fn project_changes_only_carry_the_settings_apps_may_change() {
     for bad in ["", "0m", "05m", "45", "m", "1d", "25h", "1.5h", "999999s"] {
         assert!(bad.parse::<JobTimeout>().is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn hellos_from_halite_agent_0_7_are_still_read() {
+    let old = r#"{"type":"hello","protocol":1,"agent_version":"0.7.0","projects":[]}"#;
+    let HostMessage::Hello { host_version, .. } = serde_json::from_str::<HostMessage>(old).unwrap() else {
+        panic!("not a hello")
+    };
+    assert_eq!(host_version.as_str(), "0.7.0");
 }

@@ -38,7 +38,7 @@ pub enum Role {
     Viewer,
     /// Also deploy and roll back.
     Deployer,
-    /// Also manage users, agents and projects.
+    /// Also manage users, hosts and projects.
     Admin,
 }
 
@@ -71,7 +71,7 @@ impl std::str::FromStr for Role {
 pub struct UserRow {
     /// Database ID.
     pub id: i64,
-    /// Login (same rule as agent logins: a-z 0-9 -, 1-39).
+    /// Login (same rule as host logins: a-z 0-9 -, 1-39).
     pub login: String,
     /// admin, deployer or viewer.
     pub role: String,

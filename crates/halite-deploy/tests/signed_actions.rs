@@ -1,5 +1,5 @@
 //! Signed actions from the Halite app (CICD-B): device keys, nonces, signatures and
-//! idempotency, with a real agent connected over mutual TLS and access tokens from a
+//! idempotency, with a real host connected over mutual TLS and access tokens from a
 //! fake Halite ID on a local port.
 
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use axum::routing::get;
 use halite_core::About;
 use halite_deploy::config::HaliteIdConfig;
 use halite_deploy::{AppState, router};
-use halite_deploy_proto::{AgentMessage, ServerMessage};
+use halite_deploy_proto::{HostMessage, ServerMessage};
 use http_body_util::BodyExt;
 use ring::rand::SystemRandom;
 use ring::signature::{
@@ -99,7 +99,7 @@ impl Phone {
     }
 }
 
-/// Fails if the agent gets a deploy or rollback within half a second (pings are fine).
+/// Fails if the host gets a deploy or rollback within half a second (pings are fine).
 async fn no_job_sent(peer: &mut Peer) {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     while let Ok(Some(m)) = tokio::time::timeout_at(deadline, peer.try_recv()).await {
@@ -110,7 +110,7 @@ async fn no_job_sent(peer: &mut Peer) {
     }
 }
 
-/// The next deploy or rollback the agent gets (skipping pings).
+/// The next deploy or rollback the host gets (skipping pings).
 async fn next_job(peer: &mut Peer) -> ServerMessage {
     loop {
         let m = peer.recv().await;
@@ -126,7 +126,7 @@ struct Site {
     provider: Arc<Provider>,
 }
 
-/// A control plane with a connected agent `prod` reporting `vclubroom`, live at v1.2.0
+/// A control plane with a connected host `prod` reporting `vclubroom`, live at v1.2.0
 /// after a deploy from v1.1.0, with versions v2.0.0, v1.3.0, v1.2.0 cached; Halite ID on.
 async fn site() -> (Site, Peer) {
     let plane = plane(halite_deploy::hub::HubTiming { silence: Duration::from_mins(2), ..fast() }).await;
@@ -135,10 +135,10 @@ async fn site() -> (Site, Peer) {
     peer.hello().await;
     assert!(matches!(peer.recv().await, ServerMessage::Welcome { .. }));
     let pool = plane.pool.clone();
-    let agent_id = halite_deploy::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
-    let project = halite_deploy::projects::add(&pool, "vclubroom", agent_id, "vclubroom", &[]).await.unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, previous, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 'v1.1.0', 1, 2)")
-        .bind(agent_id).execute(&pool).await.unwrap();
+    let host_id = halite_deploy::hosts::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
+    let project = halite_deploy::projects::add(&pool, "vclubroom", host_id, "vclubroom", &[]).await.unwrap();
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, previous, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 'v1.1.0', 1, 2)")
+        .bind(host_id).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO version_cache (project_id, versions, fetched_at) VALUES ($1, '[\"v2.0.0\",\"v1.3.0\",\"v1.2.0\"]', $2)")
         .bind(project).bind(i64::try_from(now()).unwrap()).execute(&pool).await.unwrap();
     let provider = provider().await;
@@ -275,7 +275,7 @@ async fn a_registered_phone_deploys_once_per_idempotency_key() {
     assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("major_confirmation_required")));
     no_job_sent(&mut peer).await;
 
-    // Signed: the agent gets the deploy.
+    // Signed: the host gets the deploy.
     let (status, job) = signed(&s, &token, &jti, &phone, &key_id, (deploy, deploy), body, "k-1").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{job}");
     assert_eq!(
@@ -411,9 +411,9 @@ async fn an_idempotency_key_runs_one_request_at_a_time() {
 async fn a_later_chain_stage_takes_deploys_only_by_promotion_or_an_admins_bypass() {
     let (s, mut peer) = site().await;
     let pool = s.plane.pool.clone();
-    halite_deploy::agents::add(&pool, &"qa".parse().unwrap()).await.unwrap();
-    let qa = halite_deploy::agents::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&pool, qa, "203.0.113.5:4000", "0.1.0", &["vclubroom".parse().unwrap()])
+    halite_deploy::hosts::add(&pool, &"qa".parse().unwrap()).await.unwrap();
+    let qa = halite_deploy::hosts::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&pool, qa, "203.0.113.5:4000", "0.1.0", &["vclubroom".parse().unwrap()])
         .await
         .unwrap();
     halite_deploy::projects::add(&pool, "vclubroom-qa", qa, "vclubroom", &[]).await.unwrap();
@@ -475,10 +475,10 @@ async fn a_phone_approves_and_promotes_through_the_gates() {
     let mut qa = connect(&s.plane, Some(&id)).await;
     qa.hello().await;
     assert!(matches!(qa.recv().await, ServerMessage::Welcome { .. }));
-    let qa_id = halite_deploy::agents::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
+    let qa_id = halite_deploy::hosts::find(&pool, &"qa".parse().unwrap()).await.unwrap().id;
     halite_deploy::projects::add(&pool, "vclubroom-qa", qa_id, "vclubroom", &[]).await.unwrap();
     let at = i64::try_from(now()).unwrap() - 60;
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'succeeded', 'v1.3.0', $2, $2)")
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'earlier', 'succeeded', 'v1.3.0', $2, $2)")
         .bind(qa_id).bind(at).execute(&pool).await.unwrap();
     halite_deploy::chains::add(&pool, "vclubroom", &["vclubroom-qa".into(), "vclubroom".into()])
         .await
@@ -542,7 +542,7 @@ async fn a_phone_approves_and_promotes_through_the_gates() {
 
     let answer = async {
         let ServerMessage::Status { project } = qa.recv().await else { panic!("expected a status request") };
-        qa.send(&AgentMessage::StatusReport {
+        qa.send(&HostMessage::StatusReport {
             project,
             live: Some("v1.3.0".parse().unwrap()),
             previous: None,
@@ -602,12 +602,12 @@ async fn an_admin_revokes_a_server_from_the_phone() {
     let (status, v) = signed(&s, &admin, &jti, &phone, &admin_key, (revoke, revoke), "", "v-3").await;
     assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("conflict")), "already revoked");
 
-    let agent = halite_deploy::agents::find(&s.plane.pool, &"prod".parse().unwrap()).await.unwrap();
-    assert!(agent.revoked_at.is_some());
+    let host = halite_deploy::hosts::find(&s.plane.pool, &"prod".parse().unwrap()).await.unwrap();
+    assert!(host.revoked_at.is_some());
     let (_, servers) = send(&s, get_with("/api/v1/servers", &admin)).await;
     assert!(servers.as_array().unwrap().is_empty(), "revoked servers aren't listed: {servers}");
     let audited = halite_audit::recent(&s.plane.pool, 20).await.unwrap();
-    assert!(audited.iter().any(|e| e.action == "agent.revoke" && e.actor == "admin-a"));
+    assert!(audited.iter().any(|e| e.action == "host.revoke" && e.actor == "admin-a"));
 }
 
 #[tokio::test]
@@ -626,7 +626,7 @@ async fn an_admin_accepts_the_images_a_servers_config_lists() {
     let (status, v) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), wanted, "i-1").await;
     assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("images_changed")), "nothing pending yet");
 
-    sqlx::query("UPDATE agents SET definitions = $1 WHERE name = 'prod'")
+    sqlx::query("UPDATE hosts SET definitions = $1 WHERE name = 'prod'")
         .bind(r#"[{"name":"vclubroom","images":["ghcr.io/a/vclubroom"]}]"#)
         .execute(&s.plane.pool)
         .await
@@ -635,7 +635,7 @@ async fn an_admin_accepts_the_images_a_servers_config_lists() {
     assert_eq!(project["pending_images"], json!(["ghcr.io/a/vclubroom"]), "{project}");
     let other = r#"{"images":["ghcr.io/a/other"]}"#;
     let (status, _) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), other, "i-2").await;
-    assert_eq!(status, StatusCode::CONFLICT, "only exactly what the agent lists");
+    assert_eq!(status, StatusCode::CONFLICT, "only exactly what the host lists");
 
     let (status, v) = signed(&s, &admin, &jti, &phone, &key_id, (accept, accept), wanted, "i-3").await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -674,7 +674,7 @@ async fn an_admin_changes_a_project_from_the_phone_and_set_images_need_no_second
                     timeout: None,
                     changed: vec![],
                 };
-                peer.send(&AgentMessage::ProjectChanged { request_id, definition }).await;
+                peer.send(&HostMessage::ProjectChanged { request_id, definition }).await;
                 break;
             }
         }

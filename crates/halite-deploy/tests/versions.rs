@@ -174,9 +174,9 @@ async fn fake_registry(private: Option<(&'static str, &'static str)>) -> Fake {
 }
 
 async fn project(s: &Site, fake: &Fake, images: &[&str]) -> i64 {
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let id = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&s.pool, id, "203.0.113.5:4000", "0.1.0", &["app".parse().unwrap()])
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let id = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&s.pool, id, "203.0.113.5:4000", "0.1.0", &["app".parse().unwrap()])
         .await
         .unwrap();
     let images: Vec<String> = images.iter().map(|i| format!("{}/{i}", fake.base)).collect();
@@ -309,15 +309,15 @@ async fn signed_webhooks_refresh_the_versions() {
 }
 
 #[tokio::test]
-async fn candidate_versions_are_offered_only_to_a_qa_stage_whose_agent_accepts_them() {
+async fn candidate_versions_are_offered_only_to_a_qa_stage_whose_host_accepts_them() {
     let s = site().await;
     let fake = fake_registry(None).await;
     project(&s, &fake, &["team/candidates"]).await;
-    let prod = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::add(&s.pool, &"qa".parse().unwrap()).await.unwrap();
-    let qa = halite_deploy::agents::find(&s.pool, &"qa".parse().unwrap()).await.unwrap().id;
+    let prod = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::add(&s.pool, &"qa".parse().unwrap()).await.unwrap();
+    let qa = halite_deploy::hosts::find(&s.pool, &"qa".parse().unwrap()).await.unwrap().id;
     let app: Vec<halite_deploy_proto::ProjectName> = vec!["app".parse().unwrap()];
-    halite_deploy::agents::connected(&s.pool, qa, "203.0.113.6:4000", "0.1.0", &app).await.unwrap();
+    halite_deploy::hosts::connected(&s.pool, qa, "203.0.113.6:4000", "0.1.0", &app).await.unwrap();
     let image = vec![format!("{}/team/candidates", fake.base)];
     halite_deploy::projects::add(&s.pool, "app-qa", qa, "app", &image).await.unwrap();
     let (cookie, csrf) = user(&s, "deployer-one", Role::Deployer).await;
@@ -328,14 +328,14 @@ async fn candidate_versions_are_offered_only_to_a_qa_stage_whose_agent_accepts_t
 
     halite_deploy::chains::add(&s.pool, "app", &["app-qa".into(), "app".into()]).await.unwrap();
     let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
-    assert!(!page.contains("-rc."), "the QA agent hasn't declared release_candidates");
+    assert!(!page.contains("-rc."), "the QA host hasn't declared release_candidates");
     let (status, body) =
         post(&s, &cookie, "/projects/app-qa/deploy", &format!("_csrf={csrf}&version=v1.3.0-rc.2")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("Candidate versions deploy only to a chain"), "{body}");
 
-    halite_deploy::agents::set_candidates(&s.pool, qa, &app, &app).await.unwrap();
-    halite_deploy::agents::set_candidates(&s.pool, prod, &app, &app).await.unwrap();
+    halite_deploy::hosts::set_candidates(&s.pool, qa, &app, &app).await.unwrap();
+    halite_deploy::hosts::set_candidates(&s.pool, prod, &app, &app).await.unwrap();
     let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
     assert!(page.contains(candidate) && page.contains("Candidate · <code>v1.3.0-rc.1</code>"), "{page}");
     assert!(!page.contains("v1.3.0-rc1"), "a tag that isn't -rc.N is ignored");
@@ -344,14 +344,14 @@ async fn candidate_versions_are_offered_only_to_a_qa_stage_whose_agent_accepts_t
     let (_, page) = get(&s, &cookie, "/projects/app").await;
     assert!(
         page.contains("<code>v1.2.0</code>") && !page.contains("-rc."),
-        "the last stage is production: never candidates, whatever its agent declares"
+        "the last stage is production: never candidates, whatever its host declares"
     );
     let (status, body) =
         post(&s, &cookie, "/projects/app/deploy", &format!("_csrf={csrf}&version=v1.3.0-rc.2")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("Candidate versions deploy only to a chain"));
 
-    halite_deploy::agents::set_candidates(&s.pool, qa, &app, &[]).await.unwrap();
+    halite_deploy::hosts::set_candidates(&s.pool, qa, &app, &[]).await.unwrap();
     let (_, page) = get(&s, &cookie, "/projects/app-qa").await;
-    assert!(!page.contains("-rc."), "an agent that stops declaring it stops getting them");
+    assert!(!page.contains("-rc."), "a host that stops declaring it stops getting them");
 }

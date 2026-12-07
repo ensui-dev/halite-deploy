@@ -1,10 +1,10 @@
 /*
- * Benchmark prototype of the deploy agent, C version.
+ * Benchmark prototype of the deploy host, C version.
  * Build with OpenSSL (default) or with -DUSE_MBEDTLS.
  *
  * Protocol (identical in the C, Go and Rust prototypes):
  *   frame   = 4-byte big-endian length (1..65536) + payload
- *   on connect the agent sends "hello <AGENT_TOKEN>"
+ *   on connect the host sends "hello <HOST_TOKEN>"
  *   commands: "ping" -> "pong"
  *             "status" | "rollback" | "deploy vX.Y.Z" (1-4 digits each)
  *                 -> runs <script> <action> [version], replies "ok <exit>\n<stdout>"
@@ -239,7 +239,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s <ca.pem> <port> <script>\n", argv[0]);
         return 2;
     }
-    const char *token = getenv("AGENT_TOKEN");
+    const char *token = getenv("HOST_TOKEN");
     if (!token || !*token || strlen(token) > 1024) return 2;
     if (tls_connect(argv[1], argv[2]) != 0) {
         fprintf(stderr, "tls connect failed\n");

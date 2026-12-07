@@ -100,10 +100,10 @@ async fn consider(state: &AppState, step: &Step) -> bool {
     }
     // One attempt per arrival on the stage before: a failed promotion isn't retried.
     let tried: Option<(i64,)> = sqlx::query_as(
-        "SELECT id FROM jobs WHERE agent_id = $1 AND project = $2 AND version = $3 AND requested_by = $4 AND created_at >= $5 LIMIT 1",
+        "SELECT id FROM jobs WHERE host_id = $1 AND project = $2 AND version = $3 AND requested_by = $4 AND created_at >= $5 LIMIT 1",
     )
-    .bind(to.agent_id)
-    .bind(&to.agent_project)
+    .bind(to.host_id)
+    .bind(&to.host_project)
     .bind(v.to_string())
     .bind(ACTOR)
     .bind(since)
@@ -112,8 +112,8 @@ async fn consider(state: &AppState, step: &Step) -> bool {
     .ok()
     .flatten();
     let Some(hub) = state.hub.as_ref() else { return false };
-    let online = hub.connected().iter().any(|c| c.id == to.agent_id);
-    let busy = jobs::active(&state.db, to.agent_id, &to.agent_project).await.ok().flatten().is_some();
+    let online = hub.connected().iter().any(|c| c.id == to.host_id);
+    let busy = jobs::active(&state.db, to.host_id, &to.host_project).await.ok().flatten().is_some();
     if tried.is_some() || !online || busy {
         return false;
     }
@@ -130,18 +130,11 @@ async fn consider(state: &AppState, step: &Step) -> bool {
             return false;
         }
     }
-    let (Ok(project), Ok(by)) = (to.agent_project.parse::<ProjectName>(), ACTOR.parse::<Login>()) else {
+    let (Ok(project), Ok(by)) = (to.host_project.parse::<ProjectName>(), ACTOR.parse::<Login>()) else {
         return false;
     };
-    match jobs::start(
-        &state.db,
-        hub,
-        to.agent_id,
-        &project,
-        &Action::Deploy { version: v, major: false },
-        &by,
-    )
-    .await
+    match jobs::start(&state.db, hub, to.host_id, &project, &Action::Deploy { version: v, major: false }, &by)
+        .await
     {
         Ok(id) => {
             hub.job_changed(i64::try_from(id).ok());

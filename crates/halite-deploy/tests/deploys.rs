@@ -1,5 +1,5 @@
 //! Deploying and rolling back from the dashboard, and the live job page, with a raw
-//! agent connected over real mutual TLS.
+//! host connected over real mutual TLS.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use halite_core::About;
 use halite_deploy::accounts::{self, Origin, Role};
 use halite_deploy::jobs;
 use halite_deploy::{AppState, router};
-use halite_deploy_proto::{AgentMessage, LogLine, Outcome, ServerMessage, Stream};
+use halite_deploy_proto::{HostMessage, LogLine, Outcome, ServerMessage, Stream};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -25,10 +25,10 @@ struct Web {
     pool: sqlx::PgPool,
 }
 
-/// A control plane with a connected agent `prod` reporting `vclubroom`, the project
+/// A control plane with a connected host `prod` reporting `vclubroom`, the project
 /// `vclubroom` with v1.2.0 live, and cached versions v2.0.0, v1.3.0, v1.2.0.
 async fn web() -> (Web, Peer, i64) {
-    // The raw agent here never answers pings: allow a long silence, or under load (slow
+    // The raw host here never answers pings: allow a long silence, or under load (slow
     // password hashing while creating users) the hub drops it before the test acts.
     let plane = plane(halite_deploy::hub::HubTiming { silence: Duration::from_mins(2), ..fast() }).await;
     let id = enrol(&plane, "prod").await;
@@ -36,10 +36,10 @@ async fn web() -> (Web, Peer, i64) {
     peer.hello().await;
     assert!(matches!(peer.recv().await, ServerMessage::Welcome { .. }));
     let pool = plane.pool.clone();
-    let agent_id = halite_deploy::agents::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
-    let project = halite_deploy::projects::add(&pool, "vclubroom", agent_id, "vclubroom", &[]).await.unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
-        .bind(agent_id).execute(&pool).await.unwrap();
+    let host_id = halite_deploy::hosts::find(&pool, &"prod".parse().unwrap()).await.unwrap().id;
+    let project = halite_deploy::projects::add(&pool, "vclubroom", host_id, "vclubroom", &[]).await.unwrap();
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.0', 'earlier', 'succeeded', 'v1.2.0', 1)")
+        .bind(host_id).execute(&pool).await.unwrap();
     let now =
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
             .unwrap();
@@ -47,7 +47,7 @@ async fn web() -> (Web, Peer, i64) {
         .bind(project).bind(now).execute(&pool).await.unwrap();
     let state = AppState::new(pool.clone(), About::new("halite-deploy", "0.1.0"), ORIGIN, None)
         .with_hub(plane.hub.clone());
-    (Web { app: router(state), pool, plane }, peer, agent_id)
+    (Web { app: router(state), pool, plane }, peer, host_id)
 }
 
 /// A signed-in user with this role; returns (cookie, csrf).
@@ -107,7 +107,7 @@ async fn post_raw(w: &Web, cookie: &str, uri: &str, form: &str) -> axum::respons
 }
 
 #[tokio::test]
-async fn deployers_deploy_a_listed_release_and_the_agent_gets_it() {
+async fn deployers_deploy_a_listed_release_and_the_host_gets_it() {
     let (w, mut peer, _) = web().await;
     let (cookie, csrf) = user(&w, "deployer-one", Role::Deployer).await;
     let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
@@ -192,21 +192,21 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
     assert_eq!(events.status(), StatusCode::OK);
     let mut body = events.into_body();
 
-    peer.send(&AgentMessage::JobLog {
+    peer.send(&HostMessage::JobLog {
         job_id: wire,
         seq: 1,
         stream: Stream::Stdout,
         line: LogLine::truncate("<pulling> images"),
     })
     .await;
-    peer.send(&AgentMessage::JobLog {
+    peer.send(&HostMessage::JobLog {
         job_id: wire,
         seq: 2,
         stream: Stream::Stderr,
         line: LogLine::truncate("a warning"),
     })
     .await;
-    peer.send(&AgentMessage::JobResult {
+    peer.send(&HostMessage::JobResult {
         job_id: wire,
         outcome: Outcome::Succeeded,
         live: Some("v1.1.0".parse().unwrap()),
@@ -244,7 +244,7 @@ async fn the_job_page_streams_output_and_closes_when_the_job_ends() {
 
 #[tokio::test]
 async fn admins_abandon_lost_jobs_only() {
-    let (w, mut peer, agent_id) = web().await;
+    let (w, mut peer, host_id) = web().await;
     let (admin, csrf) = user(&w, "admin-one", Role::Admin).await;
     let resp =
         post_raw(&w, &admin, "/projects/vclubroom/deploy", &format!("_csrf={csrf}&version=v1.3.0")).await;
@@ -269,7 +269,7 @@ async fn admins_abandon_lost_jobs_only() {
     let row = jobs::get(&w.pool, job).await.unwrap().unwrap();
     assert_eq!((row.state.as_str(), row.abandoned_by.as_deref()), ("broken", Some("admin-one")));
     assert!(
-        jobs::active(&w.pool, agent_id, "vclubroom").await.unwrap().is_none(),
+        jobs::active(&w.pool, host_id, "vclubroom").await.unwrap().is_none(),
         "the project is free again"
     );
     let (_, page) = get(&w, &admin, &format!("/jobs/{job}")).await;
@@ -293,11 +293,11 @@ async fn deployers_check_a_projects_health_from_its_page() {
     assert!(!page.contains("/projects/vclubroom/status"), "viewers see the card without the button");
 
     let form = format!("_csrf={csrf}");
-    let agent = async {
+    let host = async {
         let ServerMessage::Status { project } = peer.recv().await else {
             panic!("expected a status request")
         };
-        peer.send(&AgentMessage::StatusReport {
+        peer.send(&HostMessage::StatusReport {
             project,
             live: Some("v1.2.0".parse().unwrap()),
             previous: None,
@@ -306,7 +306,7 @@ async fn deployers_check_a_projects_health_from_its_page() {
         })
         .await;
     };
-    let (resp, ()) = tokio::join!(post_raw(&w, &cookie, "/projects/vclubroom/status", &form), agent);
+    let (resp, ()) = tokio::join!(post_raw(&w, &cookie, "/projects/vclubroom/status", &form), host);
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let (_, page) = get(&w, &cookie, "/projects/vclubroom").await;
     assert!(page.contains(">healthy<") && page.contains("backend") && page.contains("Checked "), "{page}");

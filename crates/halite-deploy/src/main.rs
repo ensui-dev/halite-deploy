@@ -7,20 +7,20 @@
 //!
 //! - `halite-deploy audit [--limit N] [--config PATH]`: the latest audit events (default 50)
 //!
-//! Agents (servers running halite-agent):
-//! - `halite-deploy agent add <name> [--config PATH]`: register a server and print its
+//! Hosts (servers running halite-host):
+//! - `halite-deploy servers add <name> [--config PATH]`: register a server and print its
 //!   one-time enrolment command (valid 15 minutes)
-//! - `halite-deploy agent token <name> [--config PATH]`: a new enrolment command, to enrol
+//! - `halite-deploy servers token <name> [--config PATH]`: a new enrolment command, to enrol
 //!   the same server again (e.g. after reinstalling it)
-//! - `halite-deploy agent list [--config PATH]`
-//! - `halite-deploy agent revoke <name> [--config PATH]`: stop accepting it (a connected
-//!   agent is disconnected within seconds)
+//! - `halite-deploy servers list [--config PATH]`
+//! - `halite-deploy servers revoke <name> [--config PATH]`: stop accepting it (a connected
+//!   host is disconnected within seconds)
 //!
-//! The agents' certificate authority:
+//! The hosts' certificate authority:
 //! - `halite-deploy ca show [--config PATH]`: its fingerprint and expiry
 //! - `halite-deploy ca rotate [--config PATH]`: replace it (control plane stopped): the old
 //!   one is kept in `<data_dir>/ca.old-<time>/`, users, projects and history stay, and a new
-//!   enrolment command is printed for every agent (each picks up its new certificate on
+//!   enrolment command is printed for every host (each picks up its new certificate on
 //!   its next reconnect)
 //!
 //! The database (installed by install-deploy.sh, run as root):
@@ -63,9 +63,9 @@ use std::process::ExitCode;
 
 use halite_core::About;
 use halite_deploy::accounts::{self, Role};
-use halite_deploy::agents::{self, AgentRow};
 use halite_deploy::audit::{self, Event, Outcome as AuditOutcome};
 use halite_deploy::ca::{Ca, unix_now};
+use halite_deploy::hosts::{self, HostRow};
 use halite_deploy::hub::{Hub, HubTiming};
 use halite_deploy::{AppState, Config, config, db, router};
 use halite_deploy_proto::ProjectName;
@@ -78,7 +78,7 @@ enum Command {
     Version,
     Check { config: PathBuf },
     Serve { config: PathBuf },
-    Agent { config: PathBuf, action: AgentAction },
+    Host { config: PathBuf, action: HostAction },
     Chain { config: PathBuf, action: ChainAction },
     User { config: PathBuf, action: UserAction },
     Audit { config: PathBuf, limit: i64 },
@@ -114,7 +114,7 @@ enum UserAction {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum AgentAction {
+enum HostAction {
     Add(ProjectName),
     Token(ProjectName),
     List,
@@ -277,22 +277,23 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
-        [cmd, sub, rest @ ..] if cmd == "agent" => {
+        // `agent` until 0.7, accepted until the next release (D106); `servers` as in the design.
+        [cmd, sub, rest @ ..] if cmd == "servers" || cmd == "agent" => {
             let (action, rest) = match (sub.as_str(), rest) {
-                ("list", rest) => (Some(AgentAction::List), rest),
+                ("list", rest) => (Some(HostAction::List), rest),
                 (verb @ ("add" | "token" | "revoke"), [name, rest @ ..]) => {
                     let Ok(name) = name.parse::<ProjectName>() else { return Command::Usage };
                     let action = match verb {
-                        "add" => AgentAction::Add(name),
-                        "token" => AgentAction::Token(name),
-                        _ => AgentAction::Revoke(name),
+                        "add" => HostAction::Add(name),
+                        "token" => HostAction::Token(name),
+                        _ => HostAction::Revoke(name),
                     };
                     (Some(action), rest)
                 }
                 _ => (None, rest),
             };
             match (action, config(rest)) {
-                (Some(action), Some(config)) => Command::Agent { config, action },
+                (Some(action), Some(config)) => Command::Host { config, action },
                 _ => Command::Usage,
             }
         }
@@ -336,9 +337,9 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
         format!("fingerprint {} (valid until {until})", ca.fingerprint)
     };
     if !rotate {
-        let ca = Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names())
+        let ca = Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names())
             .map_err(|e| e.to_string())?;
-        println!("Agents' CA: {}", describe(&ca));
+        println!("Hosts' CA: {}", describe(&ca));
         return Ok(());
     }
     let _lock = halite_deploy::backup::lock(&config.data_dir).map_err(|e| match e {
@@ -349,11 +350,11 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
         other @ halite_deploy::backup::LockError::Io { .. } => other.to_string(),
     })?;
     let old =
-        Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names()).map_err(|e| e.to_string())?;
+        Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names()).map_err(|e| e.to_string())?;
     let aside = config.data_dir.join(format!("ca.old-{}", halite_deploy::backup::stamp(unix_now())));
     std::fs::rename(config.data_dir.join("ca"), &aside)
         .map_err(|e| format!("cannot move the CA aside: {e}"))?;
-    let new = match Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names()) {
+    let new = match Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names()) {
         Ok(ca) => ca,
         Err(e) => {
             // Put the old CA back rather than leave the control plane without one.
@@ -364,30 +365,30 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
     };
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let detail = format!("{} -> {}", &old.fingerprint[..16], &new.fingerprint[..16]);
-    audit_cli(&pool, "ca.rotate", "agents CA", Some(&detail)).await;
+    audit_cli(&pool, "ca.rotate", "hosts CA", Some(&detail)).await;
     println!("Old CA: {}\n  kept in {}", describe(&old), aside.display());
     println!("New CA: {}\n", describe(&new));
-    let agents_now: Vec<AgentRow> = agents::list(&pool)
+    let hosts_now: Vec<HostRow> = hosts::list(&pool)
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|a| a.revoked_at.is_none())
         .collect();
-    if agents_now.is_empty() {
-        println!("No agents to enrol again.");
+    if hosts_now.is_empty() {
+        println!("No hosts to enrol again.");
     }
-    for a in &agents_now {
+    for a in &hosts_now {
         let Ok(name) = a.name.parse::<ProjectName>() else { continue };
-        let token = agents::token(&pool, &name).await.map_err(|e| e.to_string())?;
-        audit_cli(&pool, "agent.token", name.as_str(), Some("ca rotation")).await;
+        let token = hosts::token(&pool, &name).await.map_err(|e| e.to_string())?;
+        audit_cli(&pool, "host.token", name.as_str(), Some("ca rotation")).await;
         print_enrolment(config, &new, &name, &token);
     }
     println!(
         "Next:\n  1. Start the control plane: systemctl start halite-deploy\n  \
-         2. Run each command above on its server, as root. The agent picks up its new certificate\n     \
+         2. Run each command above on its server, as root. The host picks up its new certificate\n     \
          on its next reconnect (within about a minute); no restart needed. Until then it can't connect.\n     \
-         An expired command can be printed again with: halite-deploy agent token <name>\n  \
-         3. When every agent is back, delete {} (it holds the old CA key; the backups keep a copy).",
+         An expired command can be printed again with: halite-deploy servers token <name>\n  \
+         3. When every host is back, delete {} (it holds the old CA key; the backups keep a copy).",
         aside.display()
     );
     Ok(())
@@ -397,7 +398,7 @@ async fn backup_command(config: &Config, to: Option<PathBuf>, keep: usize) -> Re
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     // Both exist once the control plane has served; before that (right after installing)
     // a backup creates them, as serving would.
-    Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names()).map_err(|e| e.to_string())?;
+    Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names()).map_err(|e| e.to_string())?;
     halite_deploy::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
     let into = to.unwrap_or_else(|| config.data_dir.join("backups"));
     let done = halite_deploy::backup::create(config, &into, keep).map_err(|e| e.to_string())?;
@@ -512,7 +513,7 @@ async fn registry_command(config: &Config, action: RegistryAction) -> Result<(),
 fn usage() -> String {
     format!(
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
-         {0} agent add|token|revoke <name> [--config PATH]\n       {0} agent list [--config PATH]\n       \
+         {0} servers add|token|revoke <name> [--config PATH]\n       {0} servers list [--config PATH]\n       \
          {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
          {0} chain list|remove [<name>] [--config PATH]\n       \
          {0} chain gates <name> --approver admin|deployer --min-hours N [--config PATH]   (N: 0-720)\n       \
@@ -600,14 +601,14 @@ async fn serve(config: Config) -> Result<(), String> {
     })?;
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let ca =
-        Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names()).map_err(|e| e.to_string())?;
+        Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names()).map_err(|e| e.to_string())?;
     let ca_fingerprint = ca.fingerprint.clone();
     let keys = halite_deploy::secrets::Sealer::load_or_create(&config.data_dir).map_err(|e| e.to_string())?;
     let hub = Hub::new(pool.clone(), std::sync::Arc::new(ca), HubTiming::default());
     let acceptor = hub.acceptor().map_err(|e| e.to_string())?;
-    let agent_listener = tokio::net::TcpListener::bind(config.agents.listen)
+    let host_listener = tokio::net::TcpListener::bind(config.hosts.listen)
         .await
-        .map_err(|e| format!("cannot listen for agents on {}: {e}", config.agents.listen))?;
+        .map_err(|e| format!("cannot listen for hosts on {}: {e}", config.hosts.listen))?;
     let web_listener = tokio::net::TcpListener::bind(config.web.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.web.listen))?;
@@ -623,12 +624,12 @@ async fn serve(config: Config) -> Result<(), String> {
     }
 
     let (stop, stopping) = tokio::sync::watch::channel(false);
-    let agents_task = tokio::spawn(hub.clone().serve(agent_listener, acceptor, stopping.clone()));
+    let hosts_task = tokio::spawn(hub.clone().serve(host_listener, acceptor, stopping.clone()));
     let mut state =
         AppState::new(pool.clone(), ABOUT, &config.web.public_url, config.web.client_ip_header.as_deref())
             .with_hub(hub.clone())
             .with_enrolment(halite_deploy::web::Enrolment {
-                address: config.agents.address.clone(),
+                address: config.hosts.address.clone(),
                 ca_fingerprint: ca_fingerprint.clone(),
             })
             .with_keys(std::sync::Arc::new(keys));
@@ -653,8 +654,8 @@ async fn serve(config: Config) -> Result<(), String> {
         }
     });
     info!(
-        "{ABOUT}: dashboard on http://{} (public {}), agents on {} ({})",
-        config.web.listen, config.web.public_url, config.agents.listen, config.agents.address
+        "{ABOUT}: dashboard on http://{} (public {}), hosts on {} ({})",
+        config.web.listen, config.web.public_url, config.hosts.listen, config.hosts.address
     );
     let mut web_stopping = stopping.clone();
     let web = axum::serve(web_listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
@@ -667,7 +668,7 @@ async fn serve(config: Config) -> Result<(), String> {
     };
     let (web_result, ()) = tokio::join!(web, signal);
     web_result.map_err(|e| e.to_string())?;
-    let _ = agents_task.await;
+    let _ = hosts_task.await;
     pool.close().await;
     info!("stopped");
     Ok(())
@@ -676,9 +677,9 @@ async fn serve(config: Config) -> Result<(), String> {
 /// Prints the command an admin runs on the server to enrol it.
 fn print_enrolment(config: &Config, ca: &Ca, name: &ProjectName, token: &halite_deploy_proto::Token) {
     println!(
-        "On {name}, as root, within {} minutes:\n\n  halite-agent enrol --server {} --token {} --ca-sha256 {}\n",
-        agents::TOKEN_LIFETIME.as_secs() / 60,
-        config.agents.address,
+        "On {name}, as root, within {} minutes:\n\n  halite-host enrol --server {} --token {} --ca-sha256 {}\n",
+        hosts::TOKEN_LIFETIME.as_secs() / 60,
+        config.hosts.address,
         token.expose(),
         ca.fingerprint
     );
@@ -695,7 +696,7 @@ fn ago(t: Option<i64>) -> String {
     }
 }
 
-fn describe(a: &AgentRow) -> String {
+fn describe(a: &HostRow) -> String {
     let state = if a.revoked_at.is_some() {
         "revoked".to_owned()
     } else if a.enrolled_at.is_none() {
@@ -703,42 +704,42 @@ fn describe(a: &AgentRow) -> String {
     } else {
         format!("enrolled, last seen {}", ago(a.last_seen_at))
     };
-    let version = a.agent_version.as_deref().map_or(String::new(), |v| format!(", agent {v}"));
+    let version = a.host_version.as_deref().map_or(String::new(), |v| format!(", host {v}"));
     let projects = if a.projects == "[]" { String::new() } else { format!(", projects {}", a.projects) };
     format!("{}: {state}{version}{projects}", a.name)
 }
 
-async fn agent_command(config: &Config, action: AgentAction) -> Result<(), String> {
+async fn host_command(config: &Config, action: HostAction) -> Result<(), String> {
     let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
     let ca =
-        || Ca::load_or_create_for(&config.data_dir, &config.agents.cert_names()).map_err(|e| e.to_string());
+        || Ca::load_or_create_for(&config.data_dir, &config.hosts.cert_names()).map_err(|e| e.to_string());
     match action {
-        AgentAction::Add(name) => {
+        HostAction::Add(name) => {
             let ca = ca()?;
-            let token = agents::add(&pool, &name).await.map_err(|e| e.to_string())?;
-            audit_cli(&pool, "agent.add", name.as_str(), None).await;
-            println!("Agent {name} added.");
+            let token = hosts::add(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "host.add", name.as_str(), None).await;
+            println!("Host {name} added.");
             print_enrolment(config, &ca, &name, &token);
         }
-        AgentAction::Token(name) => {
+        HostAction::Token(name) => {
             let ca = ca()?;
-            let token = agents::token(&pool, &name).await.map_err(|e| e.to_string())?;
-            audit_cli(&pool, "agent.token", name.as_str(), None).await;
+            let token = hosts::token(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "host.token", name.as_str(), None).await;
             print_enrolment(config, &ca, &name, &token);
         }
-        AgentAction::List => {
-            let all = agents::list(&pool).await.map_err(|e| e.to_string())?;
+        HostAction::List => {
+            let all = hosts::list(&pool).await.map_err(|e| e.to_string())?;
             if all.is_empty() {
-                println!("No agents yet: add one with `halite-deploy agent add <name>`.");
+                println!("No hosts yet: add one with `halite-deploy servers add <name>`.");
             }
             for a in &all {
                 println!("{}", describe(a));
             }
         }
-        AgentAction::Revoke(name) => {
-            agents::revoke(&pool, &name).await.map_err(|e| e.to_string())?;
-            audit_cli(&pool, "agent.revoke", name.as_str(), None).await;
-            println!("Agent {name} revoked: its certificate is no longer accepted.");
+        HostAction::Revoke(name) => {
+            hosts::revoke(&pool, &name).await.map_err(|e| e.to_string())?;
+            audit_cli(&pool, "host.revoke", name.as_str(), None).await;
+            println!("Host {name} revoked: its certificate is no longer accepted.");
         }
     }
     pool.close().await;
@@ -1011,9 +1012,7 @@ fn main() -> ExitCode {
         }
         Command::Audit { config, limit } => admin(&config, |c| async move { audit_command(&c, limit).await }),
         Command::User { config, action } => admin(&config, |c| async move { user_command(&c, action).await }),
-        Command::Agent { config, action } => {
-            admin(&config, |c| async move { agent_command(&c, action).await })
-        }
+        Command::Host { config, action } => admin(&config, |c| async move { host_command(&c, action).await }),
         Command::Chain { config, action } => {
             admin(&config, |c| async move { chain_command(&c, action).await })
         }
@@ -1062,8 +1061,8 @@ mod tests {
             Command::Serve { config: PathBuf::from("/a") }
         );
         assert_eq!(
-            parse(&args(&["agent", "add", "prod", "--config", "/a"])),
-            Command::Agent { config: PathBuf::from("/a"), action: AgentAction::Add("prod".parse().unwrap()) }
+            parse(&args(&["servers", "add", "prod", "--config", "/a"])),
+            Command::Host { config: PathBuf::from("/a"), action: HostAction::Add("prod".parse().unwrap()) }
         );
         assert_eq!(
             parse(&args(&["registry", "login", "ghcr.io", "--username", "bot"])),
@@ -1115,19 +1114,24 @@ mod tests {
         );
         assert_eq!(parse(&args(&["ca", "burn"])), Command::Usage);
         assert_eq!(
+            parse(&args(&["servers", "list"])),
+            Command::Host { config: PathBuf::from(config::DEFAULT_PATH), action: HostAction::List }
+        );
+        assert_eq!(
             parse(&args(&["agent", "list"])),
-            Command::Agent { config: PathBuf::from(config::DEFAULT_PATH), action: AgentAction::List }
+            Command::Host { config: PathBuf::from(config::DEFAULT_PATH), action: HostAction::List },
+            "the 0.7 name, for one release"
         );
         for bad in [
             &[][..],
             &["run"],
             &["serve", "x"],
             &["--version", "x"],
-            &["agent"],
-            &["agent", "add"],
-            &["agent", "add", "Bad Name"],
-            &["agent", "remove", "x"],
-            &["agent", "list", "x"],
+            &["servers"],
+            &["servers", "add"],
+            &["servers", "add", "Bad Name"],
+            &["servers", "remove", "x"],
+            &["servers", "list", "x"],
         ] {
             assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
         }

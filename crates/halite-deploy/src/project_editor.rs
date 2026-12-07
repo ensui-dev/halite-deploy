@@ -1,9 +1,9 @@
 //! Halite Deploy's project editor (CD-9 hosting the shared editor FL-7; epic F1, story S3):
 //! admins change the settings apps may change (D100: display name, description, deploy time
 //! limit, registry repositories), review the values compared, then save; the change goes to
-//! the project's agent through Deploy's own listener. Changes to what runs (the time limit
+//! the project's host through Deploy's own listener. Changes to what runs (the time limit
 //! and the repositories) need a fresh second factor (D98, D99). The script, environment and
-//! flags change on the server only, with `halite-agent project`.
+//! flags change on the server only, with `halite-host project`.
 
 use axum::Form;
 use axum::Router;
@@ -158,13 +158,13 @@ impl EditorForm {
     }
 }
 
-/// Whether the project's agent is connected to this Halite Deploy now.
+/// Whether the project's host is connected to this Halite Deploy now.
 fn online(state: &AppState, p: &ProjectRow) -> bool {
-    state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.agent_id))
+    state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.host_id))
 }
 
 fn offline_sentence(p: &ProjectRow) -> String {
-    format!("{}'s agent is offline. Changes are made on the server, so it needs to be online.", p.agent_name)
+    format!("{}'s host is offline. Changes are made on the server, so it needs to be online.", p.host_name)
 }
 
 /// The editable fields, filled with `values`, with who changed each from an app.
@@ -202,9 +202,9 @@ pub fn card(state: &AppState, p: &ProjectRow, csrf: &str, saved: bool) -> Markup
     let now = Values::of(p);
     let enabled = online(state, p);
     html! {
-        @if saved { p role="status" { "Settings saved on " (p.agent_name) "." } }
+        @if saved { p role="status" { "Settings saved on " (p.host_name) "." } }
         @if enabled {
-            p { "Changes go to " (p.agent_name) "'s agent. The deploy script and its options change on the server." }
+            p { "Changes go to " (p.host_name) "'s host. The deploy script and its options change on the server." }
         } @else {
             p { (offline_sentence(p)) " " a href="/servers" { "Servers" } }
         }
@@ -248,7 +248,7 @@ fn edit_page(
     let body = html! {
         h1 { "Change " (p.name) "'s settings" }
         @if let Some(problem) = problem { p.error role="alert" { (problem) } }
-        p { "Changes go to " (p.agent_name) "'s agent. The deploy script and its options change on the server." }
+        p { "Changes go to " (p.host_name) "'s host. The deploy script and its options change on the server." }
         (editor(p, &session.csrf, values, base, true))
         p { a href=(format!("/projects/{}", p.name)) { "Back to " (p.name) } }
     };
@@ -304,7 +304,7 @@ async fn review_page(state: &AppState, session: &Session, p: &ProjectRow, r: &Re
                 input type="hidden" name="_csrf" value=(session.csrf);
                 (r.new.hidden(""))
                 (r.now.hidden("base_"))
-                p { "Changes go to " (p.agent_name) "'s agent." }
+                p { "Changes go to " (p.host_name) "'s host." }
                 @match confirm.field(&back) {
                     Ok(field) => {
                         @if !matches!(confirm, Confirm::Done) { p { (WHAT_RUNS_NEEDS_A_SECOND_FACTOR) } }
@@ -364,7 +364,7 @@ async fn edit(
     html_response(StatusCode::OK, edit_page(&session, &p, &form.values(), &Values::of(&p), None))
 }
 
-/// Saves the reviewed changes: only what differs is sent to the agent.
+/// Saves the reviewed changes: only what differs is sent to the host.
 async fn save(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -424,11 +424,11 @@ async fn save(
             audit::record(&state.db, e).await;
             Redirect::to(&format!("/projects/{name}?settings=saved")).into_response()
         }
-        Err(ChangeError::Agent(ChangeFailure::Offline)) => {
+        Err(ChangeError::Host(ChangeFailure::Offline)) => {
             again(StatusCode::CONFLICT, false, Some(&offline_sentence(&p))).await
         }
-        Err(ChangeError::Agent(ChangeFailure::Refused(reason))) => {
-            let problem = format!("{}'s agent didn't accept the change. {reason}", p.agent_name);
+        Err(ChangeError::Host(ChangeFailure::Refused(reason))) => {
+            let problem = format!("{}'s host didn't accept the change. {reason}", p.host_name);
             again(StatusCode::UNPROCESSABLE_ENTITY, false, Some(&problem)).await
         }
         Err(e) => again(StatusCode::GATEWAY_TIMEOUT, false, Some(&e.to_string())).await,

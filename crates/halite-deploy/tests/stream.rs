@@ -92,13 +92,13 @@ async fn the_overview_streams_on_load_and_loads_lazily_during_navigation() {
         text(&app, Request::get("/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     let placeholder = full
-        .find(r#"<div class="hole" id="agents" aria-busy="true">"#)
-        .or_else(|| full.find(r#"id="agents""#))
+        .find(r#"<div class="hole" id="hosts" aria-busy="true">"#)
+        .or_else(|| full.find(r#"id="hosts""#))
         .unwrap();
-    let filled = full.find(r#"<template id="hl-fill-agents">"#).expect("streamed fill");
+    let filled = full.find(r#"<template id="hl-fill-hosts">"#).expect("streamed fill");
     assert!(placeholder < filled && filled < full.find("</body>").unwrap());
     assert!(full.contains("No servers yet."));
-    assert!(!full.contains(r#"hx-get="/fragments/agents""#));
+    assert!(!full.contains(r#"hx-get="/fragments/hosts""#));
 
     let boosted = Request::get("/")
         .header(header::COOKIE, &cookie)
@@ -106,18 +106,18 @@ async fn the_overview_streams_on_load_and_loads_lazily_during_navigation() {
         .header("hx-boosted", "true");
     let (_, nav) = text(&app, boosted.body(Body::empty()).unwrap()).await;
     assert!(
-        nav.contains(r#"hx-get="/fragments/agents""#) && !nav.contains("hl-fill-agents"),
+        nav.contains(r#"hx-get="/fragments/hosts""#) && !nav.contains("hl-fill-hosts"),
         "lazy during navigation"
     );
 
     let (status, frag) = text(
         &app,
-        Request::get("/fragments/agents").header(header::COOKIE, &cookie).body(Body::empty()).unwrap(),
+        Request::get("/fragments/hosts").header(header::COOKIE, &cookie).body(Body::empty()).unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(frag.contains("No servers yet.") && !frag.contains("<html"));
-    let (status, _) = text(&app, Request::get("/fragments/agents").body(Body::empty()).unwrap()).await;
+    let (status, _) = text(&app, Request::get("/fragments/hosts").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "fragments need a session");
     let (status, _) = text(
         &app,

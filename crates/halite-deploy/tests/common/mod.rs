@@ -1,16 +1,16 @@
-//! Shared by the integration tests: a control plane with a real agent listener, and a
-//! raw agent speaking the protocol over mutual TLS.
+//! Shared by the integration tests: a control plane with a real host listener, and a
+//! raw host speaking the protocol over mutual TLS.
 #![allow(dead_code, unreachable_pub)]
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use halite_deploy::agents;
 use halite_deploy::ca::Ca;
 use halite_deploy::db;
+use halite_deploy::hosts;
 use halite_deploy::hub::{Hub, HubTiming};
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, PROTOCOL_VERSION, ServerMessage, Token, decode, encode,
+    FrameDecoder, HostMessage, PROTOCOL_VERSION, ServerMessage, Token, decode, encode,
 };
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::pki_types::pem::PemObject;
@@ -71,7 +71,7 @@ pub fn key_and_csr() -> (KeyPair, String) {
     (key, csr)
 }
 
-/// An agent identity: its key and certificate.
+/// A host identity: its key and certificate.
 #[derive(Debug)]
 pub struct Identity {
     pub key: KeyPair,
@@ -118,7 +118,7 @@ pub async fn connect(p: &Plane, identity: Option<&Identity>) -> Peer {
 }
 
 impl Peer {
-    pub async fn send(&mut self, m: &AgentMessage) {
+    pub async fn send(&mut self, m: &HostMessage) {
         self.wr.write_all(&encode(m).unwrap()).await.unwrap();
         self.wr.flush().await.unwrap();
     }
@@ -156,8 +156,8 @@ impl Peer {
     }
 
     pub async fn hello(&mut self) {
-        self.send(&AgentMessage::Hello {
-            agent_version: "0.1.0".parse().unwrap(),
+        self.send(&HostMessage::Hello {
+            host_version: "0.1.0".parse().unwrap(),
             protocol: PROTOCOL_VERSION,
             projects: vec!["vclubroom".parse().unwrap()],
             candidates: vec![],
@@ -169,17 +169,17 @@ impl Peer {
 }
 
 pub async fn enrol(p: &Plane, name: &str) -> Identity {
-    let token = agents::add(&p.pool, &name.parse().unwrap()).await.unwrap();
+    let token = hosts::add(&p.pool, &name.parse().unwrap()).await.unwrap();
     enrol_with(p, &token).await.expect("enrolled")
 }
 
 pub async fn enrol_with(p: &Plane, token: &Token) -> Result<Identity, String> {
     let (key, csr) = key_and_csr();
     let mut peer = connect(p, None).await;
-    peer.send(&AgentMessage::Enrol {
+    peer.send(&HostMessage::Enrol {
         token: token.clone(),
         csr: csr.parse().unwrap(),
-        agent_version: "0.1.0".parse().unwrap(),
+        host_version: "0.1.0".parse().unwrap(),
     })
     .await;
     match peer.recv().await {

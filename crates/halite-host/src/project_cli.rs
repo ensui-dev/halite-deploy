@@ -1,10 +1,10 @@
-//! `halite-agent project add|set|remove|list` (epic Halite Fleet F1, story S1): changing
+//! `halite-host project add|set|remove|list` (epic Halite Fleet F1, story S1): changing
 //! the projects in the config file from the command line, as root.
 //!
-//! Every change is checked like `halite-agent check` before anything is written, and the
+//! Every change is checked like `halite-host check` before anything is written, and the
 //! file is replaced atomically, so a refused change leaves it exactly as it was. Comments
 //! and the layout of the rest of the file are kept. The command line then reloads the
-//! agent (`systemctl reload halite-agent`).
+//! host (`systemctl reload halite-host`).
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -34,7 +34,7 @@ pub struct Changes {
     pub clear: Vec<String>,
 }
 
-/// One `halite-agent project` command.
+/// One `halite-host project` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// `project list [--json]`.
@@ -65,7 +65,7 @@ pub enum Op {
     },
 }
 
-/// A parsed `halite-agent project …` command line.
+/// A parsed `halite-host project …` command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     /// The config file.
@@ -77,7 +77,7 @@ pub struct Invocation {
 /// Keys `--clear` accepts.
 pub const CLEARABLE: [&str; 4] = ["images", "display_name", "description", "timeout"];
 
-/// The usage lines for `halite-agent project`.
+/// The usage lines for `halite-host project`.
 pub const USAGE: &str = "project list [--json] [--config PATH]\n       \
      {0} project add <name> --script PATH [--image REF]… [--display-name TEXT] [--description TEXT] [--timeout 30m] [--config PATH]\n       \
      {0} project set <name> [--script PATH] [--image REF]… [--display-name TEXT] [--description TEXT] [--timeout 30m] [--clear KEY]… [--config PATH]\n       \
@@ -168,7 +168,7 @@ pub fn list(config: &Config, json: bool) -> String {
     }
     if config.projects.is_empty() {
         return format!(
-            "There are no projects on {} yet. Add one with: sudo halite-agent project add <name> --script PATH",
+            "There are no projects on {} yet. Add one with: sudo halite-host project add <name> --script PATH",
             config.server.name
         );
     }
@@ -366,7 +366,7 @@ mod tests {
         path.display().to_string()
     }
 
-    const SERVER: &str = "# The control plane.\n[server]\naddress = \"halite.example.net:7443\"\nname = \"prod\"\nca = \"/etc/halite-agent/ca.pem\"\ncert = \"/etc/halite-agent/agent.pem\"\nkey = \"/etc/halite-agent/agent.key\"\n";
+    const SERVER: &str = "# The control plane.\n[server]\naddress = \"halite.example.net:7443\"\nname = \"prod\"\nca = \"/etc/halite-host/ca.pem\"\ncert = \"/etc/halite-host/host.pem\"\nkey = \"/etc/halite-host/host.key\"\n";
 
     #[test]
     fn parses_the_project_commands() {

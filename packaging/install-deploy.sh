@@ -106,7 +106,7 @@ SQL
   done
   if [ -e "/usr/local/bin/$old" ]; then mv -f "/usr/local/bin/$old" "/usr/local/bin/$old.before-rename"; fi
   say "moved to /etc/halite-deploy and /var/lib/halite-deploy (the old config is $config.before-rename)"
-  say "now set public_url, agents.address (and agents.aliases) and halite_id in $config"
+  say "now set public_url, hosts.address (and hosts.aliases) and halite_id in $config"
 }
 if [ -d /etc/halite-cicd ] && [ ! -e /etc/halite-deploy ]; then
   move_from_cicd
@@ -129,7 +129,7 @@ chown "$user:$user" /var/lib/halite-deploy
 install -d -m 0750 -o root -g "$user" /etc/halite-deploy
 if [ ! -e "$config" ]; then
   install -m 0640 -o root -g "$user" "$here/deploy.config.example.toml" "$config"
-  say "wrote $config from the example: set public_url and agents.address before starting"
+  say "wrote $config from the example: set public_url and hosts.address before starting"
 else
   say "kept the existing $config"
 fi
@@ -212,9 +212,9 @@ else
 fi
 port=$(sed -n 's/^listen = "[^"]*:\([0-9]*\)".*/\1/p' "$config" | tail -1)
 say ""
-say "Remember: open the agent port${port:+ ($port)} in the firewall only to your agents' addresses (IPv4 and IPv6)."
+say "Remember: open the host port${port:+ ($port)} in the firewall only to your hosts' addresses (IPv4 and IPv6)."
 say "Admin commands run as the service user, e.g.:"
-say "  sudo -u $user halite-deploy agent add <server> --config $config"
+say "  sudo -u $user halite-deploy servers add <server> --config $config"
 say "Restore a backup as root: sudo halite-deploy restore <backup dir> --config $config"
 say "Backups run daily into /var/lib/halite-deploy/backups; copy them off this server too, encrypted"
 say "(each holds the CA key and secret.key)."

@@ -101,7 +101,7 @@ async fn admins_add_servers_and_get_the_enrolment_command() {
 
     let (status, enrol) = post(&s, &cookie, "/servers", &format!("_csrf={csrf}&name=vclubroom-prod")).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(enrol.contains("halite-agent enrol --server halite.test:7443 --token hl1_"), "{enrol}");
+    assert!(enrol.contains("halite-host enrol --server halite.test:7443 --token hl1_"), "{enrol}");
     assert!(enrol.contains(&format!("--ca-sha256 {}", s.ca_fingerprint)));
 
     let (_, page) = get(&s, &cookie, "/servers").await;
@@ -121,7 +121,7 @@ async fn admins_add_servers_and_get_the_enrolment_command() {
 #[tokio::test]
 async fn viewers_see_servers_but_cannot_change_them() {
     let s = site().await;
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
     let (cookie, csrf) = user(&s, "viewer-one", Role::Viewer).await;
     let (_, page) = get(&s, &cookie, "/servers").await;
     assert!(page.contains("prod") && !page.contains("Add a server") && !page.contains("Revoke"));
@@ -133,19 +133,19 @@ async fn viewers_see_servers_but_cannot_change_them() {
         assert!(body.contains("Only admins can"));
     }
     assert!(
-        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
+        halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
     );
 }
 
 #[tokio::test]
 async fn revoking_needs_the_csrf_token_a_fresh_second_factor_and_is_audited() {
     let s = site().await;
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
     let (cookie, csrf, secret) = user_with_secret(&s, "admin-one", Role::Admin).await;
     let (status, _) = post(&s, &cookie, "/servers/prod/revoke", "_csrf=wrong").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let still = || async {
-        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
+        halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_none()
     };
     // The sign-in counts as a recent second factor for 5 minutes: age it.
     sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
@@ -165,12 +165,14 @@ async fn revoking_needs_the_csrf_token_a_fresh_second_factor_and_is_audited() {
     let (status, _) = post(&s, &cookie, "/servers/prod/revoke", &format!("_csrf={csrf}&code={code}")).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(
-        halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_some()
+        halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().revoked_at.is_some()
     );
     let audited = halite_deploy::audit::recent(&s.pool, 5).await.unwrap();
-    assert!(audited.iter().any(|e| e.actor == "admin-one"
-        && e.action == "agent.revoke"
-        && e.target.as_deref() == Some("prod")));
+    assert!(
+        audited.iter().any(|e| e.actor == "admin-one"
+            && e.action == "host.revoke"
+            && e.target.as_deref() == Some("prod"))
+    );
 }
 
 #[tokio::test]
@@ -186,11 +188,11 @@ async fn the_servers_table_refreshes_live_over_server_sent_events() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
     let mut body = resp.into_body();
-    halite_deploy::agents::add(&s.pool, &"fresh".parse().unwrap()).await.unwrap();
+    halite_deploy::hosts::add(&s.pool, &"fresh".parse().unwrap()).await.unwrap();
     s.hub.notify();
     let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await.unwrap().unwrap().unwrap();
     let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
-    assert!(text.starts_with("event: agents\n") && text.contains("fresh"), "{text}");
+    assert!(text.starts_with("event: hosts\n") && text.contains("fresh"), "{text}");
 
     let (status, _) = get(&s, "halite=nope", "/events").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -199,18 +201,16 @@ async fn the_servers_table_refreshes_live_over_server_sent_events() {
 #[tokio::test]
 async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let s = site().await;
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let agent = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&s.pool, agent, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let host = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&s.pool, host, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
         .await
         .unwrap();
-    halite_deploy::projects::add(&s.pool, "app", agent, "app", &["ghcr.io/old/app".to_owned()])
-        .await
-        .unwrap();
+    halite_deploy::projects::add(&s.pool, "app", host, "app", &["ghcr.io/old/app".to_owned()]).await.unwrap();
     let define = |images: &'static str| {
         let pool = s.pool.clone();
         async move {
-            sqlx::query("UPDATE agents SET definitions = $1 WHERE name = 'prod'")
+            sqlx::query("UPDATE hosts SET definitions = $1 WHERE name = 'prod'")
                 .bind(format!(r#"[{{"name":"app","images":{images}}}]"#))
                 .execute(&pool)
                 .await
@@ -225,7 +225,7 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let (status, page) = get(&s, &cookie, "/projects/app").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        page.contains("prod's agent names other registry repositories. Deploy keeps reading the current ones until an admin accepts them.")
+        page.contains("prod's host names other registry repositories. Deploy keeps reading the current ones until an admin accepts them.")
             && page.contains("Review…")
             && page.contains("<code>ghcr.io/new/app</code> added")
             && page.contains("<code>ghcr.io/old/app</code> removed"),
@@ -255,7 +255,7 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
     let (status, page) = post(&s, &cookie, accept, &format!("{form}&code={code}")).await;
     assert_eq!(status, StatusCode::CONFLICT, "the list changed meanwhile");
-    assert!(page.contains("prod's agent changed this list a moment ago. Check the new list."), "{page}");
+    assert!(page.contains("prod's host changed this list a moment ago. Check the new list."), "{page}");
     assert!(
         page.contains("ghcr.io/newer/app") && !page.contains(r#"name="code""#),
         "still confirmed: {page}"
@@ -273,19 +273,19 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
 }
 
 #[tokio::test]
-async fn project_settings_go_to_the_agent_and_what_runs_needs_a_fresh_second_factor() {
+async fn project_settings_go_to_the_host_and_what_runs_needs_a_fresh_second_factor() {
     let s = site().await;
-    halite_deploy::agents::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
-    let agent = halite_deploy::agents::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
-    halite_deploy::agents::connected(&s.pool, agent, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let host = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    halite_deploy::hosts::connected(&s.pool, host, "203.0.113.5:4000", "0.7.0", &["app".parse().unwrap()])
         .await
         .unwrap();
-    halite_deploy::projects::add(&s.pool, "app", agent, "app", &[]).await.unwrap();
+    halite_deploy::projects::add(&s.pool, "app", host, "app", &[]).await.unwrap();
     let (cookie, csrf, _) = user_with_secret(&s, "admin-one", Role::Admin).await;
     let (_, page) = get(&s, &cookie, "/projects/app").await;
     assert!(page.contains("Review changes") && page.contains(r#"name="timeout""#), "{page}");
-    assert!(page.contains("prod's agent is offline. Changes are made on the server"), "{page}");
-    assert!(page.contains("<fieldset disabled>"), "the editor is off while the agent is offline: {page}");
+    assert!(page.contains("prod's host is offline. Changes are made on the server"), "{page}");
+    assert!(page.contains("<fieldset disabled>"), "the editor is off while the host is offline: {page}");
 
     let (status, page) = post(
         &s,
@@ -326,8 +326,8 @@ async fn project_settings_go_to_the_agent_and_what_runs_needs_a_fresh_second_fac
     assert!(page.contains("app's settings changed while you were editing"), "{page}");
     let (status, page) =
         post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&display_name=The+app")).await;
-    assert_eq!(status, StatusCode::CONFLICT, "the agent isn't connected: {page}");
-    assert!(page.contains("prod's agent is offline. Changes are made on the server"), "{page}");
+    assert_eq!(status, StatusCode::CONFLICT, "the host isn't connected: {page}");
+    assert!(page.contains("prod's host is offline. Changes are made on the server"), "{page}");
 
     sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
     let (status, _) =

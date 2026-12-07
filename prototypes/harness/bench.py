@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Benchmarks the agent prototypes against a stub control plane.
+"""Benchmarks the host prototypes against a stub control plane.
 
-For each agent and repetition it measures, from outside the process:
-  startup     time from process start to the agent's "hello" (includes the TLS handshake)
+For each host and repetition it measures, from outside the process:
+  startup     time from process start to the host's "hello" (includes the TLS handshake)
   memory      RSS / PSS / private memory from /proc/<pid>/smaps_rollup, idle and after load,
               plus the peak (VmHWM)
-  latency     round trip of "ping" (agent overhead only) and of commands that run the script
-  cpu         CPU time used by the agent's own threads during the workload (children excluded)
-and checks that every agent answers valid commands correctly and rejects every invalid one.
+  latency     round trip of "ping" (host overhead only) and of commands that run the script
+  cpu         CPU time used by the host's own threads during the workload (children excluded)
+and checks that every host answers valid commands correctly and rejects every invalid one.
 """
 import json
 import os
@@ -24,7 +24,7 @@ CA = os.path.join(ROOT, "certs", "ca.pem")
 SCRIPT = os.path.join(ROOT, "harness", "deploy.sh")
 TOKEN = "bench-token"
 
-AGENTS = ["c-openssl", "c-mbedtls-static", "rust", "go"]
+HOSTS = ["c-openssl", "c-mbedtls-static", "rust", "go"]
 REPS = int(os.environ.get("REPS", "5"))
 PINGS = int(os.environ.get("PINGS", "5000"))
 EXECS = int(os.environ.get("EXECS", "500"))
@@ -48,7 +48,7 @@ def recv_exact(s, n):
     while len(buf) < n:
         chunk = s.recv(n - len(buf))
         if not chunk:
-            raise EOFError("agent closed the connection")
+            raise EOFError("host closed the connection")
         buf += chunk
     return bytes(buf)
 
@@ -98,7 +98,7 @@ def one_run(binary, server_ctx):
 
     t0 = time.perf_counter()
     proc = subprocess.Popen([binary, CA, str(port), SCRIPT],
-                            env={"AGENT_TOKEN": TOKEN, "PATH": "/usr/bin:/bin"})
+                            env={"HOST_TOKEN": TOKEN, "PATH": "/usr/bin:/bin"})
     raw, _ = lsock.accept()
     raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s = server_ctx.wrap_socket(raw, server_side=True)
@@ -160,10 +160,10 @@ def one_run(binary, server_ctx):
 def main():
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_ctx.load_cert_chain(os.path.join(ROOT, "certs", "server.pem"), os.path.join(ROOT, "certs", "server.key"))
-    server_ctx.num_tickets = 0  # no session tickets, so no agent is penalised for handling them
+    server_ctx.num_tickets = 0  # no session tickets, so no host is penalised for handling them
 
     results = {}
-    for name in AGENTS:
+    for name in HOSTS:
         binary = os.path.join(ROOT, "bin", name)
         runs = []
         for rep in range(REPS):

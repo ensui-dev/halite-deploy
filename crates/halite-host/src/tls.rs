@@ -1,4 +1,4 @@
-//! TLS client setup: TLS 1.3 only, the control plane's CA pinned, this agent's
+//! TLS client setup: TLS 1.3 only, the control plane's CA pinned, this host's
 //! certificate presented (mutual TLS), ring as the crypto provider.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ pub enum TlsError {
     /// A PEM file couldn't be read or held nothing usable.
     #[error("cannot load the {what} from {path}: {message}")]
     Load {
-        /// Which file it was (CA certificate, agent certificate, agent key).
+        /// Which file it was (CA certificate, host certificate, host key).
         what: &'static str,
         /// The file.
         path: PathBuf,
@@ -71,7 +71,7 @@ pub fn build(server: &ServerConfig) -> Result<Tls, TlsError> {
     build_with(server, None)
 }
 
-/// Like [`build`], but with the agent's certificate and key given as PEM text instead of
+/// Like [`build`], but with the host's certificate and key given as PEM text instead of
 /// read from the configured files (a renewed identity that couldn't be saved).
 ///
 /// # Errors
@@ -85,14 +85,14 @@ pub fn build_with(server: &ServerConfig, identity: Option<&(String, String)>) ->
         Some((cert_pem, key_pem)) => {
             let chain = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(load_err("agent certificate", &server.cert))?;
+                .map_err(load_err("host certificate", &server.cert))?;
             let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
-                .map_err(load_err("agent key", &server.key))?;
+                .map_err(load_err("host key", &server.key))?;
             (chain, key)
         }
         None => (
-            certificates("agent certificate", &server.cert)?,
-            PrivateKeyDer::from_pem_file(&server.key).map_err(load_err("agent key", &server.key))?,
+            certificates("host certificate", &server.cert)?,
+            PrivateKeyDer::from_pem_file(&server.key).map_err(load_err("host key", &server.key))?,
         ),
     };
 

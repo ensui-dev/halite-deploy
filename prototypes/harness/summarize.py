@@ -18,7 +18,7 @@ rows = [
     ("Ping round trip p99 (µs)", lambda v, r: f"{med(r, lambda x: x['ping_p99_us']):.0f}"),
     ("Script command p50 (µs)", lambda v, r: f"{med(r, lambda x: x['exec_p50_us']):.0f}"),
     ("Script command p99 (µs)", lambda v, r: f"{med(r, lambda x: x['exec_p99_us']):.0f}"),
-    ("Agent CPU for whole workload (ms)", lambda v, r: f"{med(r, lambda x: x['cpu_ms']):.0f}"),
+    ("Host CPU for whole workload (ms)", lambda v, r: f"{med(r, lambda x: x['cpu_ms']):.0f}"),
     ("Errors / invalid rejected", lambda v, r: f"{sum(x['errors'] for x in r)} / {sum(x['rejected'] for x in r)}"),
 ]
 names = list(d["results"])

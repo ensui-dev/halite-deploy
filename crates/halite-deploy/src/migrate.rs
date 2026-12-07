@@ -7,7 +7,8 @@ use std::path::Path;
 
 use crate::config::Config;
 
-/// Every table, parents before the tables that reference them.
+/// Every table, parents before the tables that reference them, under the names the SQLite
+/// file has (from before the rename to hosts, D106).
 pub const TABLES: [&str; 13] = [
     "settings",
     "agents",
@@ -23,6 +24,14 @@ pub const TABLES: [&str; 13] = [
     "oidc_pending",
     "audit_log",
 ];
+
+/// Migration 0012 undone, for the import only: the names the SQLite file uses.
+const LEGACY_NAMES: &str = "ALTER TABLE hosts RENAME TO agents;
+ALTER TABLE agents RENAME COLUMN host_version TO agent_version;
+ALTER TABLE enrolment_tokens RENAME COLUMN host_id TO agent_id;
+ALTER TABLE jobs RENAME COLUMN host_id TO agent_id;
+ALTER TABLE projects RENAME COLUMN host_id TO agent_id;
+ALTER TABLE projects RENAME COLUMN host_project TO agent_project;";
 
 /// Copies everything from the SQLite file at `sqlite` into the configured database.
 /// Returns each table with its number of rows.
@@ -44,17 +53,24 @@ pub async fn from_sqlite(config: &Config, sqlite: &Path) -> Result<Vec<(String, 
     }
     let _lock = crate::backup::lock(&config.data_dir).map_err(|e| e.to_string())?;
     let pool = crate::db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
-    let (users, agents): (i64, i64) =
-        sqlx::query_as("SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM agents)")
+    let (users, hosts): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM hosts)")
             .fetch_one(&pool)
             .await
             .map_err(|e| e.to_string())?;
-    if users + agents > 0 {
+    if users + hosts > 0 {
         return Err("the PostgreSQL database already has data: migrate into a new, empty database".into());
     }
     // The schema's own installation time gives way to the old installation's.
     sqlx::query("DELETE FROM settings").execute(&pool).await.map_err(|e| e.to_string())?;
+    // The SQLite file predates the rename to hosts (migration 0012): import under its names,
+    // then rename again.
+    sqlx::raw_sql(LEGACY_NAMES).execute(&pool).await.map_err(|e| e.to_string())?;
     let counts = halite_db::sqlite_import::import(sqlite, &pool, &TABLES).await.map_err(|e| e.to_string());
+    sqlx::raw_sql(include_str!("../migrations/0012_hosts.sql"))
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
     if counts.is_ok() {
         // From a release before the owner role (v0.2.0 and older) nobody is the owner yet:
         // as the owner migration did, the oldest active admin becomes it.

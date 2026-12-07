@@ -1,4 +1,4 @@
-//! The projects page: adding projects from what agents report, validation, roles,
+//! The projects page: adding projects from what hosts report, validation, roles,
 //! live version and last deploy, removal.
 
 use std::sync::Arc;
@@ -84,20 +84,20 @@ async fn post(site: &Site, cookie: &str, uri: &str, form: &str) -> (StatusCode, 
     (status, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
 }
 
-/// An agent named `name` that reported `projects` in its hello.
-async fn agent(s: &Site, name: &str, projects: &[&str]) -> i64 {
-    halite_deploy::agents::add(&s.pool, &name.parse().unwrap()).await.unwrap();
-    let id = halite_deploy::agents::find(&s.pool, &name.parse().unwrap()).await.unwrap().id;
+/// A host named `name` that reported `projects` in its hello.
+async fn host(s: &Site, name: &str, projects: &[&str]) -> i64 {
+    halite_deploy::hosts::add(&s.pool, &name.parse().unwrap()).await.unwrap();
+    let id = halite_deploy::hosts::find(&s.pool, &name.parse().unwrap()).await.unwrap().id;
     let reported: Vec<halite_deploy_proto::ProjectName> =
         projects.iter().map(|p| p.parse().unwrap()).collect();
-    halite_deploy::agents::connected(&s.pool, id, "203.0.113.5:4000", "0.1.0", &reported).await.unwrap();
+    halite_deploy::hosts::connected(&s.pool, id, "203.0.113.5:4000", "0.1.0", &reported).await.unwrap();
     id
 }
 
 #[tokio::test]
-async fn admins_add_projects_from_what_agents_report() {
+async fn admins_add_projects_from_what_hosts_report() {
     let s = site().await;
-    let id = agent(&s, "prod", &["vclubroom", "other"]).await;
+    let id = host(&s, "prod", &["vclubroom", "other"]).await;
     let (cookie, csrf) = user(&s, "admin-one", Role::Admin).await;
     let (_, page) = get(&s, &cookie, "/projects").await;
     assert!(page.contains(&format!(r#"value="{id}:vclubroom""#)) && page.contains("prod / vclubroom"));
@@ -128,14 +128,14 @@ async fn admins_add_projects_from_what_agents_report() {
 #[tokio::test]
 async fn the_list_shows_what_is_live_and_the_last_deploy() {
     let s = site().await;
-    let id = agent(&s, "prod", &["vclubroom"]).await;
+    let id = host(&s, "prod", &["vclubroom"]).await;
     halite_deploy::projects::add(&s.pool, "vclubroom", id, "vclubroom", &[]).await.unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.3', 'mario-f', 'succeeded', 'v1.2.3', 1)")
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.3', 'mario-f', 'succeeded', 'v1.2.3', 1)")
         .bind(id)
         .execute(&s.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO jobs (agent_id, project, action, version, requested_by, state, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'someone', 'rejected', 2)")
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.3.0', 'someone', 'rejected', 2)")
         .bind(id)
         .execute(&s.pool)
         .await
@@ -150,7 +150,7 @@ async fn the_list_shows_what_is_live_and_the_last_deploy() {
 #[tokio::test]
 async fn removing_a_project_keeps_its_history_and_needs_an_admin() {
     let s = site().await;
-    let id = agent(&s, "prod", &["vclubroom"]).await;
+    let id = host(&s, "prod", &["vclubroom"]).await;
     halite_deploy::projects::add(&s.pool, "vclubroom", id, "vclubroom", &[]).await.unwrap();
     let (viewer, vcsrf) = user(&s, "viewer-one", Role::Viewer).await;
     let (status, _) = post(&s, &viewer, "/projects/vclubroom/remove", &format!("_csrf={vcsrf}")).await;
@@ -164,8 +164,8 @@ async fn removing_a_project_keeps_its_history_and_needs_an_admin() {
 #[tokio::test]
 async fn admins_link_projects_into_a_chain_and_remove_it() {
     let s = site().await;
-    let qa = agent(&s, "qa-server", &["vclubroom"]).await;
-    let prod = agent(&s, "prod-server", &["vclubroom", "other"]).await;
+    let qa = host(&s, "qa-server", &["vclubroom"]).await;
+    let prod = host(&s, "prod-server", &["vclubroom", "other"]).await;
     halite_deploy::projects::add(&s.pool, "vclubroom-qa", qa, "vclubroom", &[]).await.unwrap();
     halite_deploy::projects::add(&s.pool, "vclubroom-prod", prod, "vclubroom", &[]).await.unwrap();
     halite_deploy::projects::add(&s.pool, "other", prod, "other", &[]).await.unwrap();

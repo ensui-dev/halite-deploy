@@ -46,11 +46,11 @@ jobs:
         run: |
           sh -n packaging/install.sh
           sh -n packaging/install-deploy.sh
-          sed 's/@USER@/daemon/' packaging/halite-agent.service > /tmp/halite-agent.service
+          sed 's/@USER@/daemon/' packaging/halite-host.service > /tmp/halite-host.service
           # The control plane's user doesn't exist on the runner; check its unit as "daemon".
           sed 's/=halite-deploy$/=daemon/' packaging/halite-deploy.service > /tmp/halite-deploy.service
           # Any finding other than the binaries not being installed on this runner fails the job.
-          for unit in /tmp/halite-agent.service /tmp/halite-deploy.service; do
+          for unit in /tmp/halite-host.service /tmp/halite-deploy.service; do
             out=$(systemd-analyze verify --man=no "$unit" 2>&1 || true)
             rest=$(printf '%s\n' "$out" | grep -v '/usr/local/bin/halite-' | grep -v '^$' || true)
             [ -z "$rest" ] || { printf '%s: %s\n' "$unit" "$rest"; exit 1; }
@@ -82,7 +82,7 @@ jobs:
       - run: cargo deny --locked check advisories bans licenses sources
 
   footprint:
-    name: agent footprint budgets
+    name: host footprint budgets
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,10 +99,10 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p halite-agent
-      # Measures the release agent against an independent mutual-TLS control plane and fails
+      - run: cargo build --release --locked -p halite-host
+      # Measures the release host against an independent mutual-TLS control plane and fails
       # if memory, binary size or connect time exceed the budgets in requirements §1.5.
-      - run: python3 -I bench/footprint.py target/release/halite-agent --runs 5 --summary "$GITHUB_STEP_SUMMARY"
+      - run: python3 -I bench/footprint.py target/release/halite-host --runs 5 --summary "$GITHUB_STEP_SUMMARY"
 
   fuzz:
     name: fuzz protocol parsers

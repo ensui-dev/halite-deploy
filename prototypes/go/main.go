@@ -1,5 +1,5 @@
-// Benchmark prototype of the deploy agent, Go version.
-// Same protocol as the C and Rust prototypes (see ../c/agent.c).
+// Benchmark prototype of the deploy host, Go version.
+// Same protocol as the C and Rust prototypes (see ../c/host.c).
 package main
 
 import (
@@ -43,14 +43,14 @@ func validVersion(v []byte) bool {
 	return dots == 2 && digits > 0
 }
 
-type agent struct {
+type host struct {
 	conn   *tls.Conn
 	script string
 	in     []byte
 	out    []byte
 }
 
-func (a *agent) readFrame() ([]byte, error) {
+func (a *host) readFrame() ([]byte, error) {
 	var h [4]byte
 	if _, err := io.ReadFull(a.conn, h[:]); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func (a *agent) readFrame() ([]byte, error) {
 	return a.in[:n], nil
 }
 
-func (a *agent) writeFrame(payload []byte) error {
+func (a *host) writeFrame(payload []byte) error {
 	a.out = a.out[:4]
 	binary.BigEndian.PutUint32(a.out, uint32(len(payload)))
 	a.out = append(a.out, payload...)
@@ -73,7 +73,7 @@ func (a *agent) writeFrame(payload []byte) error {
 	return err
 }
 
-func (a *agent) run(args ...string) error {
+func (a *host) run(args ...string) error {
 	cmd := exec.Command(a.script, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"} // never pass the token to the script
 	stdout, err := cmd.StdoutPipe()
@@ -100,7 +100,7 @@ func (a *agent) run(args ...string) error {
 	return a.writeFrame(append([]byte(fmt.Sprintf("ok %d\n", code)), body...))
 }
 
-func (a *agent) handle(c []byte) error {
+func (a *host) handle(c []byte) error {
 	switch {
 	case string(c) == "ping":
 		return a.writeFrame([]byte("pong"))
@@ -119,7 +119,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: %s <ca.pem> <port> <script>\n", os.Args[0])
 		os.Exit(2)
 	}
-	token := os.Getenv("AGENT_TOKEN")
+	token := os.Getenv("HOST_TOKEN")
 	if token == "" || len(token) > 1024 {
 		os.Exit(2)
 	}
@@ -136,7 +136,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "tls connect failed:", err)
 		os.Exit(1)
 	}
-	a := &agent{conn: conn, script: os.Args[3], in: make([]byte, maxFrame), out: make([]byte, 4, 4+maxFrame)}
+	a := &host{conn: conn, script: os.Args[3], in: make([]byte, maxFrame), out: make([]byte, 4, 4+maxFrame)}
 	if err := a.writeFrame([]byte("hello " + token)); err != nil {
 		os.Exit(1)
 	}

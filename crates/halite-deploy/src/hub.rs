@@ -1,15 +1,15 @@
-//! The agent listener and hub: accepts agents over mutual TLS, enrols new ones, keeps
+//! The host listener and hub: accepts hosts over mutual TLS, enrols new ones, keeps
 //! track of connected ones, and keeps their connections healthy.
 //!
 //! - TLS 1.3 only, with this control plane's server certificate. A client certificate is
-//!   optional at the TLS level so new agents can enrol, but a connection without one may
+//!   optional at the TLS level so new hosts can enrol, but a connection without one may
 //!   only send `enrol`; anything else is refused.
-//! - With a certificate, the agent must be the current, unrevoked holder of it (checked
+//! - With a certificate, the host must be the current, unrevoked holder of it (checked
 //!   by fingerprint), say `hello` with a compatible protocol, and gets `welcome`.
-//! - The hub pings every [`HubTiming::ping`] (agents drop a connection after 60 s of
-//!   silence), drops agents silent for [`HubTiming::silence`], and re-checks every
-//!   [`HubTiming::recheck`] that the agent is still the holder (revoked or enrolled
-//!   again elsewhere means disconnected). A newer connection from the same agent
+//! - The hub pings every [`HubTiming::ping`] (hosts drop a connection after 60 s of
+//!   silence), drops hosts silent for [`HubTiming::silence`], and re-checks every
+//!   [`HubTiming::recheck`] that the host is still the holder (revoked or enrolled
+//!   again elsewhere means disconnected). A newer connection from the same host
 //!   replaces an older one.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use halite_deploy_proto::{
-    AgentMessage, FrameDecoder, Label, LogLine, PROTOCOL_VERSION, Pem, ProjectName, ServerMessage,
+    FrameDecoder, HostMessage, Label, LogLine, PROTOCOL_VERSION, Pem, ProjectName, ServerMessage,
     VersionLabel, decode, encode, is_compatible,
 };
 use rustls::pki_types::pem::PemObject;
@@ -33,27 +33,27 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-use crate::agents::{self, AgentRow};
 use crate::audit::{self, Event, Outcome as AuditOutcome};
 use crate::ca::{Ca, sha256_hex};
+use crate::hosts::{self, HostRow};
 use crate::jobs;
 
-/// Timings of agent connections. Defaults are for production; tests shorten them.
+/// Timings of host connections. Defaults are for production; tests shorten them.
 #[derive(Debug, Clone)]
 pub struct HubTiming {
     /// Limit for the TLS handshake.
     pub handshake: Duration,
     /// Limit for the first message (hello or enrol).
     pub first_message: Duration,
-    /// How often the hub pings each agent (agents give up after 60 s of silence).
+    /// How often the hub pings each host (hosts give up after 60 s of silence).
     pub ping: Duration,
-    /// Silence after which the hub drops an agent (agents heartbeat every 15 s).
+    /// Silence after which the hub drops a host (hosts heartbeat every 15 s).
     pub silence: Duration,
-    /// How often a connected agent is re-checked against the registry.
+    /// How often a connected host is re-checked against the registry.
     pub recheck: Duration,
     /// How often `last_seen_at` is written while connected.
     pub seen_every: Duration,
-    /// How long to wait for an agent's answer to a status request (the script gets 1 minute).
+    /// How long to wait for a host's answer to a status request (the script gets 1 minute).
     pub status: Duration,
 }
 
@@ -71,20 +71,20 @@ impl Default for HubTiming {
     }
 }
 
-/// Most agent connections open at once (including ones still handshaking).
+/// Most host connections open at once (including ones still handshaking).
 pub const MAX_CONNECTIONS: usize = 256;
 const READ_BUF: usize = 16 * 1024;
 
-/// What the hub knows about a connected agent.
+/// What the hub knows about a connected host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connected {
-    /// The agent's ID in the registry.
+    /// The host's ID in the registry.
     pub id: i64,
     /// Its name.
     pub name: String,
     /// Where it connected from.
     pub address: SocketAddr,
-    /// The agent version it reported.
+    /// The host version it reported.
     pub version: String,
     /// The projects it reported.
     pub projects: Vec<ProjectName>,
@@ -106,17 +106,17 @@ pub struct StatusReport {
 /// Why a status request got no report.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StatusFailure {
-    /// The agent isn't connected.
-    #[error("the server's agent isn't connected")]
+    /// The host isn't connected.
+    #[error("the server's host isn't connected")]
     Offline,
-    /// The agent answered that the state couldn't be read.
+    /// The host answered that the state couldn't be read.
     #[error("the status couldn't be read: {0}")]
     Script(String),
     /// No answer in time.
-    #[error("the server's agent didn't answer within {0} s")]
+    #[error("the server's host didn't answer within {0} s")]
     Timeout(u64),
-    /// The agent disconnected before answering.
-    #[error("the server's agent disconnected before answering")]
+    /// The host disconnected before answering.
+    #[error("the server's host disconnected before answering")]
     Disconnected,
 }
 
@@ -125,17 +125,17 @@ type StatusAnswer = Result<StatusReport, StatusFailure>;
 /// Why a project change (story S2) wasn't applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChangeFailure {
-    /// The agent isn't connected: changes aren't queued.
-    #[error("the server's agent isn't connected")]
+    /// The host isn't connected: changes aren't queued.
+    #[error("the server's host isn't connected")]
     Offline,
-    /// The agent refused it; nothing was changed.
+    /// The host refused it; nothing was changed.
     #[error("{0}")]
     Refused(String),
     /// No answer in time.
-    #[error("the server's agent didn't answer within {0} s")]
+    #[error("the server's host didn't answer within {0} s")]
     Timeout(u64),
-    /// The agent disconnected before answering.
-    #[error("the server's agent disconnected before answering")]
+    /// The host disconnected before answering.
+    #[error("the server's host disconnected before answering")]
     Disconnected,
 }
 
@@ -154,7 +154,7 @@ struct Session {
     kick: watch::Sender<Option<String>>,
 }
 
-/// The hub shared by every agent connection.
+/// The hub shared by every host connection.
 pub struct Hub {
     pool: PgPool,
     ca: Arc<Ca>,
@@ -179,7 +179,7 @@ impl std::fmt::Debug for Hub {
 #[derive(Debug, thiserror::Error)]
 pub enum HubError {
     /// The CA's server certificate or key couldn't be used.
-    #[error("agent listener TLS setup failed: {0}")]
+    #[error("host listener TLS setup failed: {0}")]
     Tls(String),
 }
 
@@ -208,7 +208,7 @@ impl Hub {
         })
     }
 
-    /// The TLS acceptor for the agent listener: TLS 1.3, this CA's server certificate,
+    /// The TLS acceptor for the host listener: TLS 1.3, this CA's server certificate,
     /// client certificates from this CA verified when presented (optional, for enrolment).
     ///
     /// # Errors
@@ -238,20 +238,20 @@ impl Hub {
         Ok(TlsAcceptor::from(Arc::new(config)))
     }
 
-    /// Notified whenever an agent connects or disconnects, or [`Hub::notify`] is called
+    /// Notified whenever a host connects or disconnects, or [`Hub::notify`] is called
     /// (e.g. after an admin changes the registry), so pages can refresh live.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
     }
 
-    /// Tells subscribers that the agents' state changed.
+    /// Tells subscribers that the hosts' state changed.
     pub fn notify(&self) {
         let _ = self.changes.send(());
     }
 
     /// Woken whenever a job gets output or changes state: `Some(job id)`, or `None` when
-    /// several jobs may have changed (an agent disconnected). Carries no data: listeners
+    /// several jobs may have changed (a host disconnected). Carries no data: listeners
     /// re-read the job, so a missed or lagged wake-up loses nothing.
     #[must_use]
     pub fn job_events(&self) -> broadcast::Receiver<Option<i64>> {
@@ -263,7 +263,7 @@ impl Hub {
         let _ = self.job_events.send(job);
     }
 
-    /// The agents connected now.
+    /// The hosts connected now.
     #[must_use]
     pub fn connected(&self) -> Vec<Connected> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
@@ -272,13 +272,13 @@ impl Hub {
         all
     }
 
-    /// Sends a message to a connected agent. Returns false if it isn't connected.
-    pub async fn send(&self, agent_id: i64, message: ServerMessage) -> bool {
+    /// Sends a message to a connected host. Returns false if it isn't connected.
+    pub async fn send(&self, host_id: i64, message: ServerMessage) -> bool {
         let tx = self
             .sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&agent_id)
+            .get(&host_id)
             .map(|s| s.commands.clone());
         match tx {
             Some(tx) => tx.send(message).await.is_ok(),
@@ -286,15 +286,15 @@ impl Hub {
         }
     }
 
-    /// Asks a connected agent for a project's status (its script's `status --json`) and
+    /// Asks a connected host for a project's status (its script's `status --json`) and
     /// waits for the answer. Callers asking for the same project at the same time share
     /// one request.
     ///
     /// # Errors
-    /// [`StatusFailure`] when the agent is offline, can't read the state, doesn't answer
+    /// [`StatusFailure`] when the host is offline, can't read the state, doesn't answer
     /// within [`HubTiming::status`], or disconnects first.
-    pub async fn status(&self, agent_id: i64, project: &ProjectName) -> StatusAnswer {
-        let key = (agent_id, project.to_string());
+    pub async fn status(&self, host_id: i64, project: &ProjectName) -> StatusAnswer {
+        let key = (host_id, project.to_string());
         let (tx, rx) = oneshot::channel();
         let ask = {
             let mut pending = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
@@ -310,8 +310,8 @@ impl Hub {
             entry.waiters.push(tx);
             ask
         };
-        if ask && !self.send(agent_id, ServerMessage::Status { project: project.clone() }).await {
-            self.answer_status(agent_id, project.as_str(), &Err(StatusFailure::Offline));
+        if ask && !self.send(host_id, ServerMessage::Status { project: project.clone() }).await {
+            self.answer_status(host_id, project.as_str(), &Err(StatusFailure::Offline));
         }
         match timeout(self.timing.status, rx).await {
             Ok(Ok(answer)) => answer,
@@ -320,7 +320,7 @@ impl Hub {
         }
     }
 
-    /// Asks a connected agent to change some of a project's settings (epic F1, story S2) and
+    /// Asks a connected host to change some of a project's settings (epic F1, story S2) and
     /// waits for its answer: the project's definition as it is now, which is also recorded.
     ///
     /// # Errors
@@ -328,19 +328,16 @@ impl Hub {
     /// disconnected first.
     pub async fn change_project(
         &self,
-        agent_id: i64,
+        host_id: i64,
         project: &ProjectName,
         changes: halite_deploy_proto::ProjectChanges,
         by: halite_deploy_proto::Login,
     ) -> ChangeAnswer {
         let request_id = self.change_ids.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.project_changes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(request_id, (agent_id, tx));
+        self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).insert(request_id, (host_id, tx));
         let message = ServerMessage::ChangeProject { request_id, project: project.clone(), changes, by };
-        if !self.send(agent_id, message).await {
+        if !self.send(host_id, message).await {
             self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id);
             return Err(ChangeFailure::Offline);
         }
@@ -353,14 +350,14 @@ impl Hub {
         answer
     }
 
-    /// Audits app changes the agent's config file replaced (story S2b).
+    /// Audits app changes the host's config file replaced (story S2b).
     async fn changes_replaced(
         &self,
-        agent: &AgentRow,
+        host: &HostRow,
         project: &ProjectName,
         replaced: &[halite_deploy_proto::AppChange],
     ) {
-        let actor = format!("agent:{}", agent.name);
+        let actor = format!("host:{}", host.name);
         for change in replaced {
             let detail = format!(
                 "{}'s {} set by {} on {} was replaced by the config file on {}",
@@ -368,7 +365,7 @@ impl Hub {
                 change.setting.as_str().replace('_', " "),
                 change.by,
                 crate::project_changes::date(change.at),
-                agent.name
+                host.name
             );
             let e = Event {
                 actor: &actor,
@@ -385,18 +382,18 @@ impl Hub {
     /// Records a project's definition after a change, audits image changes, and answers.
     async fn project_changed(
         &self,
-        agent: &AgentRow,
+        host: &HostRow,
         request_id: u64,
         definition: halite_deploy_proto::ProjectDefinition,
     ) {
-        match agents::put_definition(&self.pool, agent.id, &definition).await {
+        match hosts::put_definition(&self.pool, host.id, &definition).await {
             Ok(changes) => {
-                let actor = format!("agent:{}", agent.name);
+                let actor = format!("host:{}", host.name);
                 for change in &changes {
                     let e = Event {
                         actor: &actor,
-                        action: "agent.images",
-                        target: Some(agent.name.as_str()),
+                        action: "host.images",
+                        target: Some(host.name.as_str()),
                         outcome: AuditOutcome::Ok,
                         address: None,
                         detail: Some(change),
@@ -404,16 +401,16 @@ impl Hub {
                     audit::record(&self.pool, e).await;
                 }
             }
-            Err(e) => warn!("agent {}: cannot record {}'s definition: {e}", agent.name, definition.name),
+            Err(e) => warn!("host {}: cannot record {}'s definition: {e}", host.name, definition.name),
         }
-        self.answer_change(agent.id, request_id, Ok(definition));
+        self.answer_change(host.id, request_id, Ok(definition));
     }
 
-    fn answer_change(&self, agent_id: i64, request_id: u64, answer: ChangeAnswer) {
+    fn answer_change(&self, host_id: i64, request_id: u64, answer: ChangeAnswer) {
         let waiter = {
             let mut pending = self.project_changes.lock().unwrap_or_else(PoisonError::into_inner);
             match pending.get(&request_id) {
-                Some((a, _)) if *a == agent_id => pending.remove(&request_id),
+                Some((a, _)) if *a == host_id => pending.remove(&request_id),
                 _ => None,
             }
         };
@@ -423,19 +420,19 @@ impl Hub {
     }
 
     /// Hands an answer to everyone waiting for this project's status.
-    fn answer_status(&self, agent_id: i64, project: &str, answer: &StatusAnswer) {
+    fn answer_status(&self, host_id: i64, project: &str, answer: &StatusAnswer) {
         let waiters = self
             .statuses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(agent_id, project.to_string()))
+            .remove(&(host_id, project.to_string()))
             .map_or_else(Vec::new, |p| p.waiters);
         for w in waiters {
             let _ = w.send(answer.clone());
         }
     }
 
-    /// Accepts agent connections until `shutdown` turns true.
+    /// Accepts host connections until `shutdown` turns true.
     pub async fn serve(
         self: Arc<Self>,
         listener: TcpListener,
@@ -448,13 +445,13 @@ impl Hub {
                 accepted = listener.accept() => match accepted {
                     Ok(a) => a,
                     Err(e) => {
-                        warn!("agent listener: accept failed: {e}");
+                        warn!("host listener: accept failed: {e}");
                         continue;
                     }
                 },
             };
             let Ok(permit) = self.slots.clone().try_acquire_owned() else {
-                warn!("agent listener: {address} refused, {MAX_CONNECTIONS} connections already open");
+                warn!("host listener: {address} refused, {MAX_CONNECTIONS} connections already open");
                 continue;
             };
             let (hub, acceptor, shutdown) = (self.clone(), acceptor.clone(), shutdown.clone());
@@ -485,8 +482,8 @@ impl Hub {
         let _ = tcp.set_nodelay(true);
         let tls = match timeout(self.timing.handshake, acceptor.accept(tcp)).await {
             Ok(Ok(tls)) => tls,
-            Ok(Err(e)) => return debug!("agent listener: {address}: TLS handshake failed: {e}"),
-            Err(_) => return debug!("agent listener: {address}: TLS handshake timed out"),
+            Ok(Err(e)) => return debug!("host listener: {address}: TLS handshake failed: {e}"),
+            Err(_) => return debug!("host listener: {address}: TLS handshake timed out"),
         };
         let fingerprint =
             tls.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| sha256_hex(c.as_ref()));
@@ -495,8 +492,8 @@ impl Hub {
         let mut buf = vec![0u8; READ_BUF];
         let first = match timeout(self.timing.first_message, next(&mut rd, &mut decoder, &mut buf)).await {
             Ok(Ok(m)) => m,
-            Ok(Err(e)) => return debug!("agent listener: {address}: {e}"),
-            Err(_) => return debug!("agent listener: {address}: no first message"),
+            Ok(Err(e)) => return debug!("host listener: {address}: {e}"),
+            Err(_) => return debug!("host listener: {address}: no first message"),
         };
         let end = match fingerprint {
             None => self.enrolment(first, address, &mut wr).await,
@@ -513,9 +510,9 @@ impl Hub {
             }
         };
         match end {
-            End::Closed(why) => info!("agent connection from {address} ended: {why}"),
+            End::Closed(why) => info!("host connection from {address} ended: {why}"),
             End::Refused(why) => {
-                info!("agent connection from {address} refused: {why}");
+                info!("host connection from {address} refused: {why}");
                 let _ = send(&mut wr, &ServerMessage::Refused { reason: LogLine::truncate(&why) }).await;
             }
         }
@@ -525,23 +522,23 @@ impl Hub {
     /// A connection without a certificate: only `enrol` is allowed.
     async fn enrolment<W: AsyncWrite + Unpin>(
         &self,
-        first: AgentMessage,
+        first: HostMessage,
         address: SocketAddr,
         wr: &mut W,
     ) -> End {
-        let AgentMessage::Enrol { token, csr, agent_version } = first else {
+        let HostMessage::Enrol { token, csr, host_version } = first else {
             return End::Refused(
                 "this connection has no client certificate: only enrolment is allowed".into(),
             );
         };
-        match agents::enrol(&self.pool, &self.ca, &token, csr.as_str(), &address.to_string()).await {
+        match hosts::enrol(&self.pool, &self.ca, &token, csr.as_str(), &address.to_string()).await {
             Ok((name, issued)) => {
-                let actor = format!("agent:{name}");
+                let actor = format!("host:{name}");
                 let addr = address.to_string();
-                let version = agent_version.to_string();
+                let version = host_version.to_string();
                 let e = Event {
                     actor: &actor,
-                    action: "agent.enrol",
+                    action: "host.enrol",
                     target: Some(&name),
                     outcome: AuditOutcome::Ok,
                     address: Some(&addr),
@@ -553,7 +550,7 @@ impl Hub {
                 else {
                     return End::Closed("issued certificate couldn't be sent".into());
                 };
-                info!("agent {name} enrolled from {address} (agent {agent_version})");
+                info!("host {name} enrolled from {address} (host {host_version})");
                 let _ = send(wr, &ServerMessage::Enrolled { name: label, certificate, ca }).await;
                 End::Closed(format!("enrolled {name}"))
             }
@@ -562,7 +559,7 @@ impl Hub {
                 let detail = e.to_string();
                 let ev = Event {
                     actor: "anonymous",
-                    action: "agent.enrol",
+                    action: "host.enrol",
                     target: None,
                     outcome: AuditOutcome::Denied,
                     address: Some(&addr),
@@ -577,7 +574,7 @@ impl Hub {
     /// A connection with a certificate: hello, welcome, then the session.
     async fn session<R, W>(
         &self,
-        first: AgentMessage,
+        first: HostMessage,
         fingerprint: String,
         address: SocketAddr,
         (rd, wr): (&mut R, &mut W),
@@ -588,12 +585,12 @@ impl Hub {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        let Ok(Some(agent)) = agents::authenticate(&self.pool, &fingerprint).await else {
+        let Ok(Some(host)) = hosts::authenticate(&self.pool, &fingerprint).await else {
             let addr = address.to_string();
             let detail = format!("certificate {fingerprint} not accepted");
             let e = Event {
                 actor: "anonymous",
-                action: "agent.connect",
+                action: "host.connect",
                 target: None,
                 outcome: AuditOutcome::Denied,
                 address: Some(&addr),
@@ -601,10 +598,10 @@ impl Hub {
             };
             audit::record(&self.pool, e).await;
             return End::Refused(
-                "this certificate isn't accepted (unknown, replaced or revoked agent)".into(),
+                "this certificate isn't accepted (unknown, replaced or revoked host)".into(),
             );
         };
-        let AgentMessage::Hello { agent_version, protocol, projects, candidates, refresh_data, definitions } =
+        let HostMessage::Hello { host_version, protocol, projects, candidates, refresh_data, definitions } =
             first
         else {
             return End::Refused("expected hello".into());
@@ -614,27 +611,26 @@ impl Hub {
                 "protocol {protocol} isn't supported; this control plane speaks {PROTOCOL_VERSION}"
             ));
         }
-        let version = agent_version.to_string();
-        if let Err(e) =
-            agents::connected(&self.pool, agent.id, &address.to_string(), &version, &projects).await
+        let version = host_version.to_string();
+        if let Err(e) = hosts::connected(&self.pool, host.id, &address.to_string(), &version, &projects).await
         {
-            warn!("cannot record agent {}: {e}", agent.name);
+            warn!("cannot record host {}: {e}", host.name);
         }
-        if let Err(e) = agents::set_refresh_data(&self.pool, agent.id, &projects, &refresh_data).await {
-            tracing::warn!("cannot record agent {}'s data-refresh projects: {e}", agent.name);
+        if let Err(e) = hosts::set_refresh_data(&self.pool, host.id, &projects, &refresh_data).await {
+            tracing::warn!("cannot record host {}'s data-refresh projects: {e}", host.name);
         }
-        if let Err(e) = agents::set_candidates(&self.pool, agent.id, &projects, &candidates).await {
-            warn!("cannot record agent {}'s candidate projects: {e}", agent.name);
+        if let Err(e) = hosts::set_candidates(&self.pool, host.id, &projects, &candidates).await {
+            warn!("cannot record host {}'s candidate projects: {e}", host.name);
         }
-        match agents::set_definitions(&self.pool, agent.id, &projects, &definitions).await {
+        match hosts::set_definitions(&self.pool, host.id, &projects, &definitions).await {
             Ok(changes) => {
-                let actor = format!("agent:{}", agent.name);
+                let actor = format!("host:{}", host.name);
                 let addr = address.to_string();
                 for change in &changes {
                     let e = Event {
                         actor: &actor,
-                        action: "agent.images",
-                        target: Some(agent.name.as_str()),
+                        action: "host.images",
+                        target: Some(host.name.as_str()),
                         outcome: AuditOutcome::Ok,
                         address: Some(&addr),
                         detail: Some(change),
@@ -642,37 +638,37 @@ impl Hub {
                     audit::record(&self.pool, e).await;
                 }
             }
-            Err(e) => warn!("cannot record agent {}'s project definitions: {e}", agent.name),
+            Err(e) => warn!("cannot record host {}'s project definitions: {e}", host.name),
         }
         let (commands, mut queued) = mpsc::channel(64);
         let (kick, mut kicked) = watch::channel(None);
-        let serial = self.register(&agent, address, version, projects, commands, kick);
+        let serial = self.register(&host, address, version, projects, commands, kick);
         if send(wr, &ServerMessage::Welcome { protocol: PROTOCOL_VERSION }).await.is_err() {
-            self.unregister(agent.id, serial);
+            self.unregister(host.id, serial);
             return End::Closed("couldn't send welcome".into());
         }
-        info!("agent {} connected from {address}", agent.name);
+        info!("host {} connected from {address}", host.name);
         let end = self
-            .run(&agent, fingerprint, (rd, wr), (decoder, buf), &mut queued, &mut kicked, &mut shutdown)
+            .run(&host, fingerprint, (rd, wr), (decoder, buf), &mut queued, &mut kicked, &mut shutdown)
             .await;
-        if self.unregister(agent.id, serial) {
-            match jobs::connection_lost(&self.pool, agent.id).await {
+        if self.unregister(host.id, serial) {
+            match jobs::connection_lost(&self.pool, host.id).await {
                 Ok(0) => {}
                 Ok(n) => {
-                    info!("agent {}: {n} unfinished job(s) marked lost until it reports back", agent.name);
+                    info!("host {}: {n} unfinished job(s) marked lost until it reports back", host.name);
                     self.job_changed(None);
                 }
-                Err(e) => warn!("agent {}: cannot mark jobs lost: {e}", agent.name),
+                Err(e) => warn!("host {}: cannot mark jobs lost: {e}", host.name),
             }
         }
-        let _ = agents::seen(&self.pool, agent.id).await;
+        let _ = hosts::seen(&self.pool, host.id).await;
         end
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn run<R, W>(
         &self,
-        agent: &AgentRow,
+        host: &HostRow,
         mut fingerprint: String,
         (rd, wr): (&mut R, &mut W),
         (decoder, buf): (&mut FrameDecoder, &mut Vec<u8>),
@@ -700,11 +696,11 @@ impl Hub {
                 _ = ping.tick() => Some(ServerMessage::Ping {}),
                 Some(command) = queued.recv() => Some(command),
                 _ = recheck.tick() => {
-                    match agents::authenticate(&self.pool, &fingerprint).await {
-                        Ok(Some(a)) if a.id == agent.id => None,
-                        Ok(_) => return End::Refused("this agent was revoked or enrolled again".into()),
+                    match hosts::authenticate(&self.pool, &fingerprint).await {
+                        Ok(Some(a)) if a.id == host.id => None,
+                        Ok(_) => return End::Refused("this host was revoked or enrolled again".into()),
                         Err(e) => {
-                            warn!("cannot re-check agent {}: {e}", agent.name);
+                            warn!("cannot re-check host {}: {e}", host.name);
                             None
                         }
                     }
@@ -717,9 +713,9 @@ impl Hub {
                     last_heard = Instant::now();
                     if last_seen.elapsed() >= self.timing.seen_every {
                         last_seen = Instant::now();
-                        let _ = agents::seen(&self.pool, agent.id).await;
+                        let _ = hosts::seen(&self.pool, host.id).await;
                     }
-                    match self.handle(agent, message, &mut fingerprint).await {
+                    match self.handle(host, message, &mut fingerprint).await {
                         Ok(reply) => reply,
                         Err(end) => return end,
                     }
@@ -736,24 +732,24 @@ impl Hub {
         }
     }
 
-    /// The hub's answer to a message from a connected agent, if any.
+    /// The hub's answer to a message from a connected host, if any.
     async fn handle(
         &self,
-        agent: &AgentRow,
-        message: AgentMessage,
+        host: &HostRow,
+        message: HostMessage,
         fingerprint: &mut String,
     ) -> Result<Option<ServerMessage>, End> {
         match message {
-            AgentMessage::Heartbeat { .. } | AgentMessage::Pong {} => Ok(None),
-            AgentMessage::Renew { csr } => {
-                match agents::renew(&self.pool, &self.ca, agent, csr.as_str()).await {
+            HostMessage::Heartbeat { .. } | HostMessage::Pong {} => Ok(None),
+            HostMessage::Renew { csr } => {
+                match hosts::renew(&self.pool, &self.ca, host, csr.as_str()).await {
                     Ok(issued) => {
-                        info!("agent {} renewed its certificate", agent.name);
-                        let actor = format!("agent:{}", agent.name);
+                        info!("host {} renewed its certificate", host.name);
+                        let actor = format!("host:{}", host.name);
                         let e = Event {
                             actor: &actor,
-                            action: "agent.renew",
-                            target: Some(&agent.name),
+                            action: "host.renew",
+                            target: Some(&host.name),
                             outcome: AuditOutcome::Ok,
                             address: None,
                             detail: None,
@@ -765,24 +761,24 @@ impl Hub {
                             Err(_) => Ok(None),
                         }
                     }
-                    Err(agents::EnrolError::Invalid) => Err(End::Refused("this agent was revoked".into())),
+                    Err(hosts::EnrolError::Invalid) => Err(End::Refused("this host was revoked".into())),
                     Err(e) => {
-                        warn!("agent {}: renewal refused: {e}", agent.name);
+                        warn!("host {}: renewal refused: {e}", host.name);
                         Ok(None)
                     }
                 }
             }
-            AgentMessage::JobLog { job_id, seq, stream, line } => {
-                if let Err(e) = jobs::log(&self.pool, agent.id, job_id, seq, stream, &line).await {
-                    warn!("agent {}: cannot store output of job {job_id}: {e}", agent.name);
+            HostMessage::JobLog { job_id, seq, stream, line } => {
+                if let Err(e) = jobs::log(&self.pool, host.id, job_id, seq, stream, &line).await {
+                    warn!("host {}: cannot store output of job {job_id}: {e}", host.name);
                 }
                 self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
-            AgentMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export } => {
-                info!("agent {}: job {job_id} ended: {outcome:?}", agent.name);
+            HostMessage::JobResult { job_id, outcome, live, previous, duration_ms, message, export } => {
+                info!("host {}: job {job_id} ended: {outcome:?}", host.name);
                 let result = jobs::JobResult { outcome, live, previous, duration_ms, message, export };
-                let actor = format!("agent:{}", agent.name);
+                let actor = format!("host:{}", host.name);
                 let target = format!("job {job_id}");
                 let audit_outcome = match outcome {
                     halite_deploy_proto::Outcome::Succeeded => AuditOutcome::Ok,
@@ -803,40 +799,40 @@ impl Hub {
                     detail: Some(&detail),
                 };
                 audit::record(&self.pool, e).await;
-                if let Err(e) = jobs::finish(&self.pool, agent.id, job_id, &result).await {
-                    warn!("agent {}: cannot record the result of job {job_id}: {e}", agent.name);
+                if let Err(e) = jobs::finish(&self.pool, host.id, job_id, &result).await {
+                    warn!("host {}: cannot record the result of job {job_id}: {e}", host.name);
                 }
                 self.job_changed(i64::try_from(job_id).ok());
                 Ok(None)
             }
-            AgentMessage::StatusReport { project, live, previous, healthy, services } => {
-                debug!("agent {}: status of {project}: healthy {healthy}", agent.name);
+            HostMessage::StatusReport { project, live, previous, healthy, services } => {
+                debug!("host {}: status of {project}: healthy {healthy}", host.name);
                 let report = StatusReport { live, previous, healthy, services };
-                self.answer_status(agent.id, project.as_str(), &Ok(report));
+                self.answer_status(host.id, project.as_str(), &Ok(report));
                 Ok(None)
             }
-            AgentMessage::StatusError { project, message } => {
-                debug!("agent {}: status of {project} failed: {message}", agent.name);
+            HostMessage::StatusError { project, message } => {
+                debug!("host {}: status of {project} failed: {message}", host.name);
                 self.answer_status(
-                    agent.id,
+                    host.id,
                     project.as_str(),
                     &Err(StatusFailure::Script(message.to_string())),
                 );
                 Ok(None)
             }
-            AgentMessage::ProjectChanged { request_id, definition } => {
-                self.project_changed(agent, request_id, definition).await;
+            HostMessage::ProjectChanged { request_id, definition } => {
+                self.project_changed(host, request_id, definition).await;
                 Ok(None)
             }
-            AgentMessage::ChangesReplaced { project, replaced } => {
-                self.changes_replaced(agent, &project, &replaced).await;
+            HostMessage::ChangesReplaced { project, replaced } => {
+                self.changes_replaced(host, &project, &replaced).await;
                 Ok(None)
             }
-            AgentMessage::ChangeRefused { request_id, reason } => {
-                self.answer_change(agent.id, request_id, Err(ChangeFailure::Refused(reason.to_string())));
+            HostMessage::ChangeRefused { request_id, reason } => {
+                self.answer_change(host.id, request_id, Err(ChangeFailure::Refused(reason.to_string())));
                 Ok(None)
             }
-            AgentMessage::Hello { .. } | AgentMessage::Enrol { .. } => {
+            HostMessage::Hello { .. } | HostMessage::Enrol { .. } => {
                 Err(End::Refused("unexpected hello or enrol in an established session".into()))
             }
         }
@@ -844,7 +840,7 @@ impl Hub {
 
     fn register(
         &self,
-        agent: &AgentRow,
+        host: &HostRow,
         address: SocketAddr,
         version: String,
         projects: Vec<ProjectName>,
@@ -852,31 +848,31 @@ impl Hub {
         kick: watch::Sender<Option<String>>,
     ) -> u64 {
         let serial = self.serials.fetch_add(1, Ordering::Relaxed);
-        let info = Connected { id: agent.id, name: agent.name.clone(), address, version, projects };
+        let info = Connected { id: host.id, name: host.name.clone(), address, version, projects };
         let previous = self
             .sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(agent.id, Session { serial, info, commands, kick });
+            .insert(host.id, Session { serial, info, commands, kick });
         if let Some(old) = previous {
-            let _ = old.kick.send(Some("replaced by a newer connection from the same agent".into()));
+            let _ = old.kick.send(Some("replaced by a newer connection from the same host".into()));
         }
         self.notify();
         serial
     }
 
-    /// Forgets a session; true if it was the agent's current one (not already replaced).
-    fn unregister(&self, agent_id: i64, serial: u64) -> bool {
+    /// Forgets a session; true if it was the host's current one (not already replaced).
+    fn unregister(&self, host_id: i64, serial: u64) -> bool {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if sessions.get(&agent_id).is_some_and(|s| s.serial == serial) {
-            sessions.remove(&agent_id);
+        if sessions.get(&host_id).is_some_and(|s| s.serial == serial) {
+            sessions.remove(&host_id);
             drop(sessions);
             // Waiters see their channel close: "disconnected before answering".
-            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).retain(|(a, _), _| *a != agent_id);
+            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).retain(|(a, _), _| *a != host_id);
             self.project_changes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .retain(|_, (a, _)| *a != agent_id);
+                .retain(|_, (a, _)| *a != host_id);
             self.notify();
             return true;
         }
@@ -890,14 +886,14 @@ async fn next<R: AsyncRead + Unpin>(
     rd: &mut R,
     decoder: &mut FrameDecoder,
     buf: &mut [u8],
-) -> Result<AgentMessage, String> {
+) -> Result<HostMessage, String> {
     loop {
         if let Some(frame) = decoder.next_frame().map_err(|e| format!("protocol error: {e}"))? {
             return decode(&frame).map_err(|e| format!("protocol error: {e}"));
         }
         let n = rd.read(buf).await.map_err(|e| format!("read failed: {e}"))?;
         if n == 0 {
-            return Err("the agent closed the connection".into());
+            return Err("the host closed the connection".into());
         }
         decoder.push(&buf[..n]).map_err(|e| format!("protocol error: {e}"))?;
     }

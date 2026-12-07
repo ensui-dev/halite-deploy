@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use halite_agent::config::{Config, ProjectConfig};
-use halite_agent::script::{self, Action};
-use halite_deploy_proto::{AgentMessage, Outcome, Stream, VersionLabel};
+use halite_deploy_proto::{HostMessage, Outcome, Stream, VersionLabel};
+use halite_host::config::{Config, ProjectConfig};
+use halite_host::script::{self, Action};
 use tokio::sync::mpsc;
 
 /// A script that follows Halite's script-driver contract (like Virtual Clubroom's).
@@ -62,10 +62,10 @@ fn deploy(version: &str) -> Action {
     Action::Deploy { version: version.parse().unwrap(), by: "mario-f".parse().unwrap(), major: false }
 }
 
-fn logs(rx: &mut mpsc::Receiver<AgentMessage>) -> Vec<(u32, Stream, String)> {
+fn logs(rx: &mut mpsc::Receiver<HostMessage>) -> Vec<(u32, Stream, String)> {
     let mut out = Vec::new();
     while let Ok(m) = rx.try_recv() {
-        if let AgentMessage::JobLog { seq, stream, line, .. } = m {
+        if let HostMessage::JobLog { seq, stream, line, .. } = m {
             out.push((seq, stream, line.to_string()));
         }
     }
@@ -142,7 +142,7 @@ async fn scripts_get_only_their_configured_environment() {
     let env: Vec<String> = logs(&mut rx).into_iter().map(|(_, _, l)| l).collect();
     assert!(env.iter().any(|l| l == &format!("HOME={}", dir.path().display())), "{env:?}");
     assert!(env.iter().any(|l| l.starts_with("PATH=")), "{env:?}");
-    // Variables of the agent's own environment (cargo sets these for tests) must not leak.
+    // Variables of the host's own environment (cargo sets these for tests) must not leak.
     assert!(!env.iter().any(|l| l.starts_with("CARGO") || l.starts_with("RUST")), "{env:?}");
 }
 

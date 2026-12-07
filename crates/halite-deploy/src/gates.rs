@@ -145,11 +145,11 @@ pub async fn step_to(pool: &PgPool, to: &ProjectRow) -> Result<Option<Step>, sql
 async fn succeeded_at(pool: &PgPool, p: &ProjectRow, version: Version) -> Result<Option<i64>, sqlx::Error> {
     let last: Option<(String, Option<String>, i64)> = sqlx::query_as(
         "SELECT state, live, COALESCE(finished_at, created_at) FROM jobs \
-         WHERE agent_id = $1 AND project = $2 AND state NOT IN ('sent', 'running', 'lost') \
+         WHERE host_id = $1 AND project = $2 AND state NOT IN ('sent', 'running', 'lost') \
          ORDER BY id DESC LIMIT 1",
     )
-    .bind(p.agent_id)
-    .bind(&p.agent_project)
+    .bind(p.host_id)
+    .bind(&p.host_project)
     .fetch_optional(pool)
     .await?;
     Ok(last.and_then(|(state, live, at)| {
@@ -281,7 +281,7 @@ pub async fn approve(
 }
 
 /// Checks everything a promotion of `version` needs, with a fresh health check of the stage
-/// before (the hub asks its agent; up to 75 s). `Ok(())` when it may go ahead. An automatic
+/// before (the hub asks its host; up to 75 s). `Ok(())` when it may go ahead. An automatic
 /// promotion (`approval_needed` false) skips the approval.
 ///
 /// # Errors

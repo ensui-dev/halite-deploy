@@ -1,4 +1,4 @@
-//! The messages exchanged over an agent connection.
+//! The messages exchanged over a host connection.
 //!
 //! Encoded as JSON objects with a `type` field (decision D8). Unknown types and
 //! unknown fields are rejected, so a typo or a newer, incompatible peer fails
@@ -16,25 +16,25 @@ use crate::types::{
 /// Identifies a job (one deploy or rollback); assigned by the control plane.
 pub type JobId = u64;
 
-/// Control plane → agent.
+/// Control plane → host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerMessage {
-    /// Reply to `Hello`: the agent is accepted.
+    /// Reply to `Hello`: the host is accepted.
     Welcome {
         /// The protocol version both sides speak.
         protocol: u16,
     },
-    /// Reply to `Hello`: the agent is refused; the connection closes after this.
+    /// Reply to `Hello`: the host is refused; the connection closes after this.
     Refused {
-        /// Why, for the agent's log.
+        /// Why, for the host's log.
         reason: LogLine,
     },
     /// Deploy a release of a project.
     Deploy {
         /// Job this belongs to.
         job_id: JobId,
-        /// Which project (must exist in the agent's local config).
+        /// Which project (must exist in the host's local config).
         project: ProjectName,
         /// Which release.
         version: Version,
@@ -53,7 +53,7 @@ pub enum ServerMessage {
         by: Login,
     },
     /// Export the project's data for another stage (epic E7, story S5): the script's
-    /// `refresh-data export`. Sent only for projects the agent declared with
+    /// `refresh-data export`. Sent only for projects the host declared with
     /// `refresh_data = true`.
     ExportData {
         /// Job this belongs to.
@@ -76,7 +76,7 @@ pub enum ServerMessage {
         /// Who asked.
         by: Login,
     },
-    /// Change some of a project's settings (epic F1, story S2). The agent answers
+    /// Change some of a project's settings (epic F1, story S2). The host answers
     /// `ProjectChanged` or `ChangeRefused` with the same `request_id`.
     ChangeProject {
         /// Matches the answer to the request.
@@ -85,7 +85,7 @@ pub enum ServerMessage {
         project: ProjectName,
         /// What to change.
         changes: ProjectChanges,
-        /// Who asked, for the agent's log.
+        /// Who asked, for the host's log.
         by: Login,
     },
     /// Report the project's current state.
@@ -93,12 +93,12 @@ pub enum ServerMessage {
         /// Which project.
         project: ProjectName,
     },
-    /// Reply to `Enrol`: this agent's certificate (and the CA to pin from now on). The
-    /// connection closes after this; the agent reconnects with the certificate.
+    /// Reply to `Enrol`: this host's certificate (and the CA to pin from now on). The
+    /// connection closes after this; the host reconnects with the certificate.
     Enrolled {
-        /// The agent's name on the control plane.
+        /// The host's name on the control plane.
         name: Label,
-        /// The agent's certificate (PEM).
+        /// The host's certificate (PEM).
         certificate: Pem,
         /// The control plane's CA certificate (PEM).
         ca: Pem,
@@ -108,7 +108,7 @@ pub enum ServerMessage {
         /// The new certificate (PEM).
         certificate: Pem,
     },
-    /// Liveness check; the agent answers `Pong`. (An empty struct variant, not a unit
+    /// Liveness check; the host answers `Pong`. (An empty struct variant, not a unit
     /// variant, so unknown fields are rejected here too.)
     Ping {},
 }
@@ -149,7 +149,7 @@ pub struct DataExport {
     pub scrubbed: bool,
 }
 
-/// A project's definition as the agent's config gives it (epic F1, story S1): its display
+/// A project's definition as the host's config gives it (epic F1, story S1): its display
 /// name, description and registry repositories. Scripts, environments and flags stay on the
 /// server and are never sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +166,7 @@ pub struct ProjectDefinition {
     /// Where its images come from (at most [`crate::MAX_IMAGES`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageRef>,
-    /// Its deploy time limit, if set (story S2); the agent's default otherwise.
+    /// Its deploy time limit, if set (story S2); the host's default otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<JobTimeout>,
     /// The settings an app changed, with who and when (story S2b); the rest come from the
@@ -251,20 +251,23 @@ impl ProjectChanges {
     }
 }
 
-/// Agent → control plane.
+/// Host → control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AgentMessage {
+pub enum HostMessage {
     /// First message after connecting.
     Hello {
-        /// The agent's own version.
-        agent_version: Label,
+        /// The host's own version.
+        /// Sent as `agent_version` by halite-agent 0.7 and older; accepted until the next
+        /// release (D106).
+        #[serde(alias = "agent_version")]
+        host_version: Label,
         /// The protocol version it speaks.
         protocol: u16,
         /// The projects in its local config.
         projects: Vec<ProjectName>,
         /// Those of them that accept candidate versions (`vX.Y.Z-rc.N`), declared with
-        /// `release_candidates = true`. Left out when empty, so agents without any
+        /// `release_candidates = true`. Left out when empty, so hosts without any
         /// still speak protocol 1 to older control planes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         candidates: Vec<ProjectName>,
@@ -273,20 +276,23 @@ pub enum AgentMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refresh_data: Vec<ProjectName>,
         /// How the projects that define any of it are shown and where their images come
-        /// from (epic F1, story S1): the agent's config is the source of truth. Left out
+        /// from (epic F1, story S1): the host's config is the source of truth. Left out
         /// when empty, like `candidates`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         definitions: Vec<ProjectDefinition>,
     },
     /// First message of an enrolment connection (no client certificate yet): a one-time
-    /// token and a certificate request for a key the agent generated itself.
+    /// token and a certificate request for a key the host generated itself.
     Enrol {
-        /// The one-time token from `halite-deploy agent add`.
+        /// The one-time token from `halite-deploy servers add`.
         token: Token,
-        /// Certificate signing request (PEM) for the agent's new key.
+        /// Certificate signing request (PEM) for the host's new key.
         csr: Pem,
-        /// The agent's own version.
-        agent_version: Label,
+        /// The host's own version.
+        /// Sent as `agent_version` by halite-agent 0.7 and older; accepted until the next
+        /// release (D106).
+        #[serde(alias = "agent_version")]
+        host_version: Label,
     },
     /// Asks for a fresh certificate before the current one expires (for the same key).
     Renew {
@@ -295,7 +301,7 @@ pub enum AgentMessage {
     },
     /// Sent every 15 seconds.
     Heartbeat {
-        /// Seconds since the agent started.
+        /// Seconds since the host started.
         uptime_s: u64,
         /// One-minute load average × 1000 (an integer, so JSON can't carry NaN).
         load_milli: u32,
@@ -325,7 +331,7 @@ pub enum AgentMessage {
         previous: Option<VersionLabel>,
         /// How long it took.
         duration_ms: u64,
-        /// The script's final error line, or the agent's explanation.
+        /// The script's final error line, or the host's explanation.
         message: Option<LogLine>,
         /// For a successful data export: what the script reported. Left out otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,7 +365,7 @@ pub enum AgentMessage {
         definition: ProjectDefinition,
     },
     /// Settings an app had changed that the config file now sets differently (a hand edit
-    /// or `halite-agent project set`): the file's values apply (story S2b). Sent after the
+    /// or `halite-host project set`): the file's values apply (story S2b). Sent after the
     /// welcome.
     ChangesReplaced {
         /// Which project.

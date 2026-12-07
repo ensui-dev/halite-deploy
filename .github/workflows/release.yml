@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-agent and
+# Pushing a tag vX.Y.Z (matching the workspace version) builds static halite-host and
 # halite-deploy binaries for x86-64 and arm64 and publishes them, each packaged with its
 # systemd unit, install script and example configuration, as a GitHub release with
 # checksums.
@@ -61,10 +61,10 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-zigbuild@0.24.1
-      - run: cargo zigbuild --release --locked -p halite-agent -p halite-deploy --target ${{ matrix.target }}
+      - run: cargo zigbuild --release --locked -p halite-host -p halite-deploy --target ${{ matrix.target }}
       - name: Check the binaries are static (and run, on x86-64)
         run: |
-          for b in halite-agent halite-deploy; do
+          for b in halite-host halite-deploy; do
             bin=target/${{ matrix.target }}/release/$b
             file "$bin"
             file "$bin" | grep -q 'statically linked\|static-pie linked'
@@ -73,15 +73,15 @@ jobs:
       - name: Package
         run: |
           ref=${GITHUB_REF_NAME//\//-}
-          agent=halite-agent-$ref-linux-${{ matrix.arch }}
-          mkdir "$agent"
-          cp target/${{ matrix.target }}/release/halite-agent "$agent/"
-          cp packaging/install.sh packaging/halite-agent.service packaging/config.example.toml LICENSE "$agent/"
+          host=halite-host-$ref-linux-${{ matrix.arch }}
+          mkdir "$host"
+          cp target/${{ matrix.target }}/release/halite-host "$host/"
+          cp packaging/install.sh packaging/halite-host.service packaging/config.example.toml LICENSE "$host/"
           deploy=halite-deploy-$ref-linux-${{ matrix.arch }}
           mkdir "$deploy"
           cp target/${{ matrix.target }}/release/halite-deploy "$deploy/"
           cp packaging/install-deploy.sh packaging/halite-deploy.service packaging/halite-deploy-backup.service packaging/halite-deploy-backup.timer packaging/deploy.config.example.toml LICENSE "$deploy/"
-          for name in "$agent" "$deploy"; do
+          for name in "$host" "$deploy"; do
             tar -czf "$name.tar.gz" "$name"
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           done
@@ -109,5 +109,5 @@ jobs:
         run: |
           cat halite-*.sha256 > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "Halite Deploy $GITHUB_REF_NAME" \
-            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\`. Agent on each server: unpack halite-agent-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy agent add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
+            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\`. Host on each server: unpack halite-host-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy servers add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
             halite-*.tar.gz SHA256SUMS

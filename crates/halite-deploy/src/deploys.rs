@@ -47,7 +47,7 @@ pub fn routes() -> Router<AppState> {
 pub struct DeployCtx {
     /// The session's CSRF token.
     pub csrf: String,
-    /// The project's agent is connected.
+    /// The project's host is connected.
     pub online: bool,
     /// The project's unfinished job, if any.
     pub active: Option<i64>,
@@ -77,8 +77,8 @@ impl DeployCtx {
         if session.user.role() < Role::Deployer {
             return None;
         }
-        let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.agent_id));
-        let active = jobs::active(&state.db, p.agent_id, &p.agent_project).await.ok().flatten().map(|j| j.id);
+        let online = state.hub.as_ref().is_some_and(|h| h.connected().iter().any(|c| c.id == p.host_id));
+        let active = jobs::active(&state.db, p.host_id, &p.host_project).await.ok().flatten().map(|j| j.id);
         let live_major = p.live.as_deref().and_then(|l| l.parse::<Version>().ok()).map(Version::major);
         let later_stage = match crate::gates::step_to(&state.db, p).await.ok().flatten() {
             Some(step) => Some(LaterStage {
@@ -115,7 +115,7 @@ impl DeployCtx {
         if let Some(id) = self.active {
             Some(html! { "A job is still running: " a href=(format!("/jobs/{id}")) { "job " (id) } "." })
         } else if !self.online {
-            Some(html! { "The server is offline; deploys need its agent connected." })
+            Some(html! { "The server is offline; deploys need its host connected." })
         } else {
             None
         }
@@ -209,16 +209,16 @@ async fn deployer(state: &AppState, headers: &HeaderMap, csrf: &str) -> Result<S
 
 async fn start(state: &AppState, session: &Session, p: &ProjectRow, action: &Action) -> Response {
     let (Some(hub), Ok(project), Ok(by)) =
-        (state.hub.as_ref(), p.agent_project.parse::<ProjectName>(), session.user.login.parse::<Login>())
+        (state.hub.as_ref(), p.host_project.parse::<ProjectName>(), session.user.login.parse::<Login>())
     else {
         return refuse(
             session,
             StatusCode::SERVICE_UNAVAILABLE,
             Some(&p.name),
-            "This control plane has no agent connections.",
+            "This control plane has no host connections.",
         );
     };
-    match jobs::start(&state.db, hub, p.agent_id, &project, action, &by).await {
+    match jobs::start(&state.db, hub, p.host_id, &project, action, &by).await {
         Ok(id) => {
             hub.job_changed(i64::try_from(id).ok());
             Redirect::to(&format!("/jobs/{id}")).into_response()
@@ -392,10 +392,10 @@ async fn rollback(
 
 // ---------- the job page ----------
 
-/// The dashboard project a job belongs to (by agent and the agent's project name).
+/// The dashboard project a job belongs to (by host and the host's project name).
 async fn project_of(state: &AppState, job: &JobRow) -> Option<String> {
-    sqlx::query_as::<_, (String,)>("SELECT name FROM projects WHERE agent_id = $1 AND agent_project = $2")
-        .bind(job.agent_id)
+    sqlx::query_as::<_, (String,)>("SELECT name FROM projects WHERE host_id = $1 AND host_project = $2")
+        .bind(job.host_id)
         .bind(&job.project)
         .fetch_optional(&state.db)
         .await
@@ -426,9 +426,9 @@ fn summary(job: &JobRow, project: Option<&str>, admin_csrf: Option<&str>) -> Mar
     html! {
         p { (state_badge(job)) " " strong { (what) } " of " (project.unwrap_or(&job.project)) ", asked by " (job.requested_by) " " (ui::ago(Some(job.created_at), now)) "." }
         @match job.state.as_str() {
-            "sent" => p.muted { "Sent to the agent; waiting for its first output." },
+            "sent" => p.muted { "Sent to the host; waiting for its first output." },
             "running" => p.muted { "Running." },
-            "lost" => p.muted { "The agent disconnected during the job. It reports the result when it reconnects." },
+            "lost" => p.muted { "The host disconnected during the job. It reports the result when it reconnects." },
             _ => {}
         }
         @if let Some(m) = &job.message { p { (m) } }
@@ -442,7 +442,7 @@ fn summary(job: &JobRow, project: Option<&str>, admin_csrf: Option<&str>) -> Mar
         @if let Some(by) = &job.abandoned_by { p.muted { "Abandoned by " (by) "." } }
         @if let (Some(csrf), "lost") = (admin_csrf, job.state.as_str()) {
             form method="post" action=(format!("/jobs/{}/abandon", job.id))
-                hx-confirm="Abandon this job? The project is freed for new jobs; the agent still refuses to run two at once." {
+                hx-confirm="Abandon this job? The project is freed for new jobs; the host still refuses to run two at once." {
                 input type="hidden" name="_csrf" value=(csrf);
                 button.link.danger type="submit" { "Abandon" }
             }

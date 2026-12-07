@@ -1,5 +1,5 @@
 //! The projects page: each project with its server's status, what's live and the last
-//! job; admins add projects (choosing from what agents report) and remove them, and
+//! job; admins add projects (choosing from what hosts report) and remove them, and
 //! link projects into deployment chains (QA then production, see the chains module).
 
 use axum::Form;
@@ -58,9 +58,9 @@ fn table(state: &AppState, rows: &[ProjectRow], admin_csrf: Option<&str>) -> Mar
         .iter()
         .map(|p| {
             let server = html! {
-                (p.agent_name) " "
-                @if connected.contains(&p.agent_id) { (ui::badge(Tone::Good, "online")) } @else { (ui::badge(Tone::Warn, "offline")) }
-                @if p.agent_project != p.name { br; span.muted { "as " (p.agent_project) } }
+                (p.host_name) " "
+                @if connected.contains(&p.host_id) { (ui::badge(Tone::Good, "online")) } @else { (ui::badge(Tone::Warn, "offline")) }
+                @if p.host_project != p.name { br; span.muted { "as " (p.host_project) } }
             };
             let last = html! {
                 (state_badge(p.last_state.as_deref()))
@@ -280,14 +280,14 @@ async fn render(state: &AppState, session: &Session, error: Option<&str>) -> Res
         @if admin {
             (ui::card("Add a project", &html! {
                 @if unclaimed.is_empty() {
-                    p.muted { "Projects come from servers: list them in an agent's configuration, and they appear here once its agent connects." }
+                    p.muted { "Projects come from servers: list them in a host's configuration, and they appear here once its host connects." }
                 } @else {
                     form method="post" action="/projects" {
                         input type="hidden" name="_csrf" value=(session.csrf);
                         label for="source" { "Server and project" }
                         select #source name="source" required {
-                            @for (id, agent, project) in &unclaimed {
-                                option value=(format!("{id}:{project}")) { (agent) " / " (project) }
+                            @for (id, host, project) in &unclaimed {
+                                option value=(format!("{id}:{project}")) { (host) " / " (project) }
                             }
                         }
                         label for="name" { "Name in the dashboard" }
@@ -360,7 +360,7 @@ async fn add(
     if let Some(r) = check(&session, &form.csrf, &headers) {
         return r;
     }
-    let Some((agent_id, agent_project)) =
+    let Some((host_id, host_project)) =
         form.source.split_once(':').and_then(|(a, p)| a.parse::<i64>().ok().map(|a| (a, p.to_owned())))
     else {
         return render(&state, &session, Some("Choose a server and project.")).await;
@@ -368,9 +368,9 @@ async fn add(
     let images: Vec<String> =
         form.images.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
     let name = form.name.trim();
-    match projects::add(&state.db, name, agent_id, &agent_project, &images).await {
+    match projects::add(&state.db, name, host_id, &host_project, &images).await {
         Ok(_) => {
-            let detail = format!("agent #{agent_id} project {agent_project}");
+            let detail = format!("host #{host_id} project {host_project}");
             audit::record(
                 &state.db,
                 Event {
@@ -854,7 +854,7 @@ async fn detail(
         h1 { (p.display_name.as_deref().unwrap_or(&p.name)) }
         @if let Some(d) = &p.description { @for line in d.lines() { p { (line) } } }
         (ui::card("Project", &html! {
-            p { "Runs on " strong { (p.agent_name) } " as " code { (p.agent_project) } "." }
+            p { "Runs on " strong { (p.host_name) } " as " code { (p.host_project) } "." }
             p { "Live: " code { (p.live.as_deref().unwrap_or("unknown")) } }
             @if let Some((c, (i, before, after))) = chain.as_ref().and_then(|c| c.place(&p.name).map(|place| (c, place))) {
                 p {
@@ -976,7 +976,7 @@ fn status_markup(last: Option<&crate::status::Checked>, check: Option<(&str, &st
 }
 
 /// Runs the script's status command on the server (deployers and admins) and shows the
-/// project again; waits for the agent's answer, up to 75 s.
+/// project again; waits for the host's answer, up to 75 s.
 async fn check_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1076,12 +1076,12 @@ fn repository_changes(current: &[String], pending: &[String]) -> Markup {
     }
 }
 
-/// The warning in Versions when the agent names other registry repositories (CD-4, D97);
-/// admins can review them. There's no Decline: the agent's config is where the list changes.
+/// The warning in Versions when the host names other registry repositories (CD-4, D97);
+/// admins can review them. There's no Decline: the host's config is where the list changes.
 fn pending_banner(p: &ProjectRow, pending: &[String], admin: bool) -> Markup {
     html! {
         div role="status" {
-            p.warning { (p.agent_name) "'s agent names other registry repositories. Deploy keeps reading the current ones until an admin accepts them." }
+            p.warning { (p.host_name) "'s host names other registry repositories. Deploy keeps reading the current ones until an admin accepts them." }
             @if admin {
                 details {
                     summary { "Review…" }
@@ -1094,7 +1094,7 @@ fn pending_banner(p: &ProjectRow, pending: &[String], admin: bool) -> Markup {
     }
 }
 
-/// The confirmation for accepting the agent's registry repositories (CD-4, pattern 2), with
+/// The confirmation for accepting the host's registry repositories (CD-4, pattern 2), with
 /// the inline second factor when it's needed (D98). `confirmed` says this request gave one
 /// (a confirmation lasts 5 minutes, D99).
 async fn accept_page(
@@ -1112,7 +1112,7 @@ async fn accept_page(
     let body = match pending_of(&p) {
         None => html! {
             h1 { "Nothing to accept" }
-            p { (p.agent_name) "'s agent names the same registry repositories as " (name) " now." }
+            p { (p.host_name) "'s host names the same registry repositories as " (name) " now." }
             p { a href=(back) { "Back to " (name) } }
         },
         Some(pending) => {
@@ -1160,7 +1160,7 @@ async fn accept_images_page(
     accept_page(&state, &session, &name, None, StatusCode::OK, false).await
 }
 
-/// Accepts the image repositories the project's agent lists (epic F1, story S1): admins only.
+/// Accepts the image repositories the project's host lists (epic F1, story S1): admins only.
 async fn accept_images(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1222,8 +1222,8 @@ async fn accept_images(
                 .await
                 .ok()
                 .flatten()
-                .map_or_else(String::new, |p| p.agent_name);
-            let problem = format!("{server}'s agent changed this list a moment ago. Check the new list.");
+                .map_or_else(String::new, |p| p.host_name);
+            let problem = format!("{server}'s host changed this list a moment ago. Check the new list.");
             accept_page(&state, &session, &name, Some(&problem), StatusCode::CONFLICT, true).await
         }
         Err(e) => {

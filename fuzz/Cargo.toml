@@ -31,8 +31,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "agent_message"
-path = "fuzz_targets/agent_message.rs"
+name = "host_message"
+path = "fuzz_targets/host_message.rs"
 test = false
 doc = false
 bench = false

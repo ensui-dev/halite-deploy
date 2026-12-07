@@ -102,7 +102,7 @@ pub fn job_rows(rows: &[HistoryRow], with_project: bool) -> Markup {
             if with_project {
                 row.push(html! {
                     @if let Some(p) = &r.project_name { a href=(format!("/projects/{p}")) { (p) } }
-                    @else { (j.project) " " span.muted { "on " (r.agent_name) } }
+                    @else { (j.project) " " span.muted { "on " (r.host_name) } }
                 });
             }
             row.push(crate::deploys::state_badge(j));
@@ -244,7 +244,7 @@ async fn audit_page(
         p.muted { "Every security-relevant event, append-only: nothing here can be changed or deleted." }
         form.filters method="get" action="/audit" {
             label for="actor" { "Actor" }
-            input #actor name="actor" value=(filter.actor.as_deref().unwrap_or("")) placeholder="login, agent:name, webhook";
+            input #actor name="actor" value=(filter.actor.as_deref().unwrap_or("")) placeholder="login, host:name, webhook";
             label for="action" { "Action" }
             input #action name="action" value=(filter.action.as_deref().unwrap_or("")) placeholder="e.g. signin. or job.start";
             (select("outcome", "Outcome", &outcomes, filter.outcome.as_deref()))
@@ -296,8 +296,8 @@ mod tests {
     fn links_keep_only_set_filters_encoded() {
         assert_eq!(link("/history", &[("project", None), ("by", None)]), "/history");
         assert_eq!(
-            link("/audit", &[("action", Some("signin.")), ("actor", Some("agent:prod x"))]),
-            "/audit?action=signin.&actor=agent%3Aprod%20x"
+            link("/audit", &[("action", Some("signin.")), ("actor", Some("host:prod x"))]),
+            "/audit?action=signin.&actor=host%3Aprod%20x"
         );
         assert_eq!(some(Some("  ".into())), None);
         assert_eq!(some(Some(" a ".into())).as_deref(), Some("a"));

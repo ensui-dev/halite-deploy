@@ -1,4 +1,4 @@
-//! Projects' live status on demand: the control plane asks the agent to run the script's
+//! Projects' live status on demand: the control plane asks the host to run the script's
 //! `status --json` and keeps the last answer, shown on the project's page and checked
 //! before a promotion (epic E7).
 
@@ -107,7 +107,7 @@ async fn store(pool: &PgPool, project_id: i64, c: &Checked) -> Result<(), sqlx::
     Ok(())
 }
 
-/// Asks the project's agent for its status now and stores the answer, unless the last
+/// Asks the project's host for its status now and stores the answer, unless the last
 /// check is under [`REUSE_SECS`] old (then that one is returned).
 ///
 /// # Errors
@@ -117,8 +117,8 @@ pub async fn check(pool: &PgPool, hub: Option<&Hub>, p: &ProjectRow) -> Result<C
         return Ok(c);
     }
     let at = now();
-    let answer = match (hub, p.agent_project.parse::<ProjectName>()) {
-        (Some(hub), Ok(name)) => hub.status(p.agent_id, &name).await,
+    let answer = match (hub, p.host_project.parse::<ProjectName>()) {
+        (Some(hub), Ok(name)) => hub.status(p.host_id, &name).await,
         (None, _) => Err(StatusFailure::Offline),
         (_, Err(e)) => Err(StatusFailure::Script(e.to_string())),
     };

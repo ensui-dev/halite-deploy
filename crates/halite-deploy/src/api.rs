@@ -15,9 +15,9 @@
 //! - **Polling:** every answer has an `ETag`; `If-None-Match` with it gets `304` and no
 //!   body. Answers are private and must be revalidated.
 //! - **Rate limits:** per account, and per address for refused tokens.
-//! - **Jobs** have a `state`: `sent`, `running`, `lost` (the agent disconnected mid-job; it
+//! - **Jobs** have a `state`: `sent`, `running`, `lost` (the host disconnected mid-job; it
 //!   may still report), then `succeeded`, `failed`, `rejected` (refused before it ran),
-//!   `busy` (the agent was already running a job for the project) or `broken`
+//!   `busy` (the host was already running a job for the project) or `broken`
 //!   (unrecoverable, or abandoned: then `abandoned_by` and `abandoned_at` say who and when).
 //! - **The caller:** `GET /me` → `{login, role}` (`viewer`, `deployer` or `admin`).
 //! - **History:** `GET /jobs` filters by `project`, `state` and `requested_by`; `next` is
@@ -27,17 +27,17 @@
 //!   `next_seq` as the `after_seq` cursor (up to 1000 lines a call).
 //! - **Versions:** a project's `versions_read_at` is when the registry was last read for
 //!   them (`null` before the first read).
-//! - **Projects defined on the agent** (epic F1, story S1): a project's `display_name` and
-//!   `description` come from its agent's config (`null` when not set there), and
-//!   `pending_images` lists registry repositories the agent's config gives that differ
+//! - **Projects defined on the host** (epic F1, story S1): a project's `display_name` and
+//!   `description` come from its host's config (`null` when not set there), and
+//!   `pending_images` lists registry repositories the host's config gives that differ
 //!   from the project's own (`null` if none). Versions are read from the project's own
 //!   until an admin accepts them: `POST /projects/{name}/images/accept` (signed, admins)
 //!   with `{"images": [...]}` exactly as listed, else 409 `images_changed`.
 //! - **Changing a project** (epic F1, story S2, D100): `POST /projects/{name}/settings`
 //!   (signed, admins) with any of `display_name`, `description`, `images` (a list) and
-//!   `timeout` (`45m`): absent is unchanged, `null` clears. The project's agent applies it
-//!   and the answer has its `definition`; 409 `agent_offline` (changes aren't queued), 422
-//!   `rejected_by_agent`, 504 `agent_timeout`. Images set this way are accepted at once.
+//!   `timeout` (`45m`): absent is unchanged, `null` clears. The project's host applies it
+//!   and the answer has its `definition`; 409 `host_offline` (changes aren't queued), 422
+//!   `rejected_by_host`, 504 `host_timeout`. Images set this way are accepted at once.
 //! - A project's `rollback_target` is the version a rollback returns to (`null`, with
 //!   `rollback_unavailable`, when there's none). Validation problems name the field:
 //!   `errors: [{field, message}]`.
@@ -370,13 +370,13 @@ fn job_json(job: &JobRow, project: &str) -> Value {
 }
 
 /// The version a rollback of this project returns to: the one before the live version, as
-/// the agent reported with the last job that changed it.
+/// the host reported with the last job that changed it.
 async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
     let row: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT previous FROM jobs WHERE agent_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
+        "SELECT previous FROM jobs WHERE host_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
     )
-    .bind(p.agent_id)
-    .bind(&p.agent_project)
+    .bind(p.host_id)
+    .bind(&p.host_project)
     .fetch_optional(&state.db)
     .await
     .ok()
@@ -385,14 +385,14 @@ async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
 }
 
 async fn project_json(state: &AppState, p: &ProjectRow) -> Result<(Value, Vec<JobRow>), sqlx::Error> {
-    let history = jobs::history(&state.db, p.agent_id, &p.agent_project, 20).await?;
+    let history = jobs::history(&state.db, p.host_id, &p.host_project, 20).await?;
     let last = history
         .iter()
         .find(|j| !unfinished(&j.state))
         .map(|j| json!({ "job_id": j.id, "at": j.finished_at.unwrap_or(j.created_at), "outcome": j.state }));
     let value = json!({
         "name": p.name,
-        "server": p.agent_name,
+        "server": p.host_name,
         "display_name": p.display_name,
         "description": p.description,
         "timeout": p.timeout,
@@ -409,7 +409,7 @@ async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origi
     }
     let connected: Vec<i64> =
         state.hub.as_ref().map_or_else(Vec::new, |h| h.connected().iter().map(|c| c.id).collect());
-    let all = match crate::agents::list(&state.db).await {
+    let all = match crate::hosts::list(&state.db).await {
         Ok(all) => all,
         Err(e) => return server_error(&e),
     };
@@ -420,7 +420,9 @@ async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origi
             json!({
                 "name": a.name,
                 "online": connected.contains(&a.id),
-                "agent_version": a.agent_version,
+                "host_version": a.host_version,
+                // Its name until 0.7, kept for one release (D106).
+                "agent_version": a.host_version,
                 "last_seen": a.last_seen_at,
             })
         })
@@ -545,7 +547,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap, Client(origin): C
 }
 
 /// Revokes a server (admins, signed): its certificate is no longer accepted and a
-/// connected agent is cut off within seconds.
+/// connected host is cut off within seconds.
 async fn revoke_server(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -560,10 +562,10 @@ async fn revoke_server(
     };
     once(&state, &caller, &signed, || async {
         let missing = || problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such server.");
-        let Ok(agent) = name.parse::<halite_deploy_proto::ProjectName>() else { return missing() };
-        let found = match crate::agents::find(&state.db, &agent).await {
+        let Ok(host) = name.parse::<halite_deploy_proto::ProjectName>() else { return missing() };
+        let found = match crate::hosts::find(&state.db, &host).await {
             Ok(a) => a,
-            Err(crate::agents::AgentError::NotFound(_)) => return missing(),
+            Err(crate::hosts::HostError::NotFound(_)) => return missing(),
             Err(e) => {
                 tracing::error!("API: {e}");
                 return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
@@ -572,7 +574,7 @@ async fn revoke_server(
         if found.revoked_at.is_some() {
             return problem_value(StatusCode::CONFLICT, "conflict", "That server is already revoked.");
         }
-        if let Err(e) = crate::agents::revoke(&state.db, &agent).await {
+        if let Err(e) = crate::hosts::revoke(&state.db, &host).await {
             tracing::error!("API: {e}");
             return problem_value(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "Try again.");
         }
@@ -580,13 +582,13 @@ async fn revoke_server(
             hub.notify();
         }
         let detail = format!("revoked, signed by device key {}", signed.key_id);
-        record_action(&state, &caller, &origin, "agent.revoke", agent.as_str(), Outcome::Ok, &detail).await;
-        (StatusCode::OK, json!({ "name": agent.as_str(), "revoked": true }))
+        record_action(&state, &caller, &origin, "host.revoke", host.as_str(), Outcome::Ok, &detail).await;
+        (StatusCode::OK, json!({ "name": host.as_str(), "revoked": true }))
     })
     .await
 }
 
-/// Changes a project's settings through its agent (epic F1, story S2): admins, signed.
+/// Changes a project's settings through its host (epic F1, story S2): admins, signed.
 async fn change_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -620,16 +622,16 @@ async fn change_settings(
             Err(ChangeError::NotFound) => {
                 problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such project.")
             }
-            Err(ChangeError::Agent(ChangeFailure::Refused(reason))) => {
-                problem_value(StatusCode::UNPROCESSABLE_ENTITY, "rejected_by_agent", &reason)
+            Err(ChangeError::Host(ChangeFailure::Refused(reason))) => {
+                problem_value(StatusCode::UNPROCESSABLE_ENTITY, "rejected_by_host", &reason)
             }
-            Err(ChangeError::Agent(ChangeFailure::Offline)) => problem_value(
+            Err(ChangeError::Host(ChangeFailure::Offline)) => problem_value(
                 StatusCode::CONFLICT,
-                "agent_offline",
-                "The server's agent isn't connected. Changes aren't queued: try again when it's back.",
+                "host_offline",
+                "The server's host isn't connected. Changes aren't queued: try again when it's back.",
             ),
-            Err(ChangeError::Agent(e)) => {
-                problem_value(StatusCode::GATEWAY_TIMEOUT, "agent_timeout", &e.to_string())
+            Err(ChangeError::Host(e)) => {
+                problem_value(StatusCode::GATEWAY_TIMEOUT, "host_timeout", &e.to_string())
             }
             Err(ChangeError::Invalid(field, message)) => field_problem_value(field, &message),
             Err(ChangeError::Server) => {
@@ -646,7 +648,7 @@ struct AcceptImages {
     images: Vec<String>,
 }
 
-/// Accepts the image repositories a project's agent lists (epic F1, story S1).
+/// Accepts the image repositories a project's host lists (epic F1, story S1).
 async fn accept_images(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -682,7 +684,7 @@ async fn accept_images(
             Ok(false) => problem_value(
                 StatusCode::CONFLICT,
                 "images_changed",
-                "Those aren't the images the agent lists now: read the project again.",
+                "Those aren't the images the host lists now: read the project again.",
             ),
             Err(e) => {
                 tracing::error!("API: {e}");
@@ -746,7 +748,7 @@ async fn job_list(
     json_answer(&headers, &json!({ "items": items, "next": next }))
 }
 
-/// The job and its dashboard project's name (its agent project's name without one).
+/// The job and its dashboard project's name (its host project's name without one).
 async fn find_job(state: &AppState, id: &str) -> Result<(JobRow, String), Box<Response>> {
     let missing = || problem(StatusCode::NOT_FOUND, "not_found", "There's no such job.");
     let Ok(id) = id.parse::<i64>() else { return fail(missing()) };
@@ -756,8 +758,8 @@ async fn find_job(state: &AppState, id: &str) -> Result<(JobRow, String), Box<Re
         Err(e) => return fail(server_error(&e)),
     };
     let name: Option<(String,)> =
-        sqlx::query_as("SELECT name FROM projects WHERE agent_id = $1 AND agent_project = $2")
-            .bind(job.agent_id)
+        sqlx::query_as("SELECT name FROM projects WHERE host_id = $1 AND host_project = $2")
+            .bind(job.host_id)
             .bind(&job.project)
             .fetch_optional(&state.db)
             .await
@@ -1211,13 +1213,13 @@ async fn start_job(
 ) -> (StatusCode, Value) {
     let (Some(hub), Ok(project), Ok(by)) = (
         state.hub.as_ref(),
-        p.agent_project.parse::<halite_deploy_proto::ProjectName>(),
+        p.host_project.parse::<halite_deploy_proto::ProjectName>(),
         caller.login.parse::<halite_deploy_proto::Login>(),
     ) else {
         return problem_value(
             StatusCode::SERVICE_UNAVAILABLE,
             "not_available",
-            "This control plane has no agent connections.",
+            "This control plane has no host connections.",
         );
     };
     let what = match action {
@@ -1226,7 +1228,7 @@ async fn start_job(
         jobs::Action::Export { .. } => format!("data export of {}", p.name),
         jobs::Action::Import { .. } => format!("data import into {}", p.name),
     };
-    match jobs::start(&state.db, hub, p.agent_id, &project, action, &by).await {
+    match jobs::start(&state.db, hub, p.host_id, &project, action, &by).await {
         Ok(id) => {
             hub.job_changed(i64::try_from(id).ok());
             let detail = format!("{what}, signed by device key {}", signed.key_id);
@@ -1622,7 +1624,7 @@ async fn abandon(
                 Ok(Some(_)) => problem_value(
                     StatusCode::CONFLICT,
                     "conflict",
-                    "Only a job whose agent lost contact can be abandoned.",
+                    "Only a job whose host lost contact can be abandoned.",
                 ),
                 _ => problem_value(StatusCode::NOT_FOUND, "not_found", "There's no such job."),
             },
