@@ -622,3 +622,30 @@ async fn an_app_changes_a_projects_settings_and_the_agent_keeps_them() {
     assert!(pki.state_dir.join(halite_agent::overrides::FILE).exists(), "kept in the state directory");
     running.shutdown().await;
 }
+
+#[tokio::test]
+async fn app_changes_the_config_file_replaced_are_reported_after_the_welcome() {
+    let (l, port) = listener().await;
+    let pki = pki_with_server_ca(port, None);
+    std::fs::create_dir_all(&pki.state_dir).unwrap();
+    std::fs::write(
+        pki.state_dir.join(halite_agent::overrides::FILE),
+        r#"{"vclubroom":{"timeout":{"value":"45m","base":"20m","by":"admin-a","at":1796601600}}}"#,
+    )
+    .unwrap();
+    let running = start(agent(&pki, fast()));
+    let mut peer = accept(&l, &pki.acceptor).await;
+    peer.welcome().await;
+    loop {
+        match peer.recv().await {
+            AgentMessage::ChangesReplaced { project, replaced } => {
+                assert_eq!(project.as_str(), "vclubroom");
+                assert_eq!(replaced[0].by.as_str(), "admin-a");
+                break;
+            }
+            AgentMessage::Heartbeat { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    running.shutdown().await;
+}

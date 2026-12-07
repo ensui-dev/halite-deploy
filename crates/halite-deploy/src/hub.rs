@@ -353,6 +353,35 @@ impl Hub {
         answer
     }
 
+    /// Audits app changes the agent's config file replaced (story S2b).
+    async fn changes_replaced(
+        &self,
+        agent: &AgentRow,
+        project: &ProjectName,
+        replaced: &[halite_deploy_proto::AppChange],
+    ) {
+        let actor = format!("agent:{}", agent.name);
+        for change in replaced {
+            let detail = format!(
+                "{}'s {} set by {} on {} was replaced by the config file on {}",
+                project,
+                change.setting.as_str().replace('_', " "),
+                change.by,
+                crate::project_changes::date(change.at),
+                agent.name
+            );
+            let e = Event {
+                actor: &actor,
+                action: "project.override_replaced",
+                target: Some(project.as_str()),
+                outcome: AuditOutcome::Ok,
+                address: None,
+                detail: Some(&detail),
+            };
+            audit::record(&self.pool, e).await;
+        }
+    }
+
     /// Records a project's definition after a change, audits image changes, and answers.
     async fn project_changed(
         &self,
@@ -797,6 +826,10 @@ impl Hub {
             }
             AgentMessage::ProjectChanged { request_id, definition } => {
                 self.project_changed(agent, request_id, definition).await;
+                Ok(None)
+            }
+            AgentMessage::ChangesReplaced { project, replaced } => {
+                self.changes_replaced(agent, &project, &replaced).await;
                 Ok(None)
             }
             AgentMessage::ChangeRefused { request_id, reason } => {

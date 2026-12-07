@@ -741,6 +741,7 @@ async fn projects_take_their_description_from_the_agents_config_and_images_once_
                 "ghcr.io/new/app-proxy".parse().unwrap(),
             ],
             timeout: None,
+            changed: vec![],
         },
         ProjectDefinition {
             name: "not-listed".parse().unwrap(),
@@ -748,6 +749,7 @@ async fn projects_take_their_description_from_the_agents_config_and_images_once_
             description: None,
             images: vec![],
             timeout: None,
+            changed: vec![],
         },
     ]))
     .await;
@@ -836,6 +838,7 @@ async fn an_app_changes_a_project_through_its_agent() {
         description: None,
         images: vec![],
         timeout: Some("45m".parse().unwrap()),
+        changed: vec![],
     };
     peer.send(&AgentMessage::ProjectChanged {
         request_id: request_id + 1000,
@@ -867,4 +870,39 @@ async fn an_app_changes_a_project_through_its_agent() {
     })
     .await;
     assert_eq!(asked.await.unwrap(), Err(ChangeFailure::Refused("Nothing to change.".into())));
+}
+
+#[tokio::test]
+async fn app_changes_the_config_file_replaced_are_audited() {
+    use halite_deploy_proto::{AppChange, Setting};
+    let p = plane(fast()).await;
+    let id = enrol(&p, "prod").await;
+    let mut peer = connect(&p, Some(&id)).await;
+    peer.hello().await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    peer.send(&AgentMessage::ChangesReplaced {
+        project: "vclubroom".parse().unwrap(),
+        replaced: vec![AppChange {
+            setting: Setting::Timeout,
+            by: "admin-a".parse().unwrap(),
+            at: 1_796_601_600,
+        }],
+    })
+    .await;
+    let expected =
+        "vclubroom's timeout set by admin-a on 7 December 2026 was replaced by the config file on prod";
+    for _ in 0..100 {
+        let found: Option<(String,)> = sqlx::query_as(
+            "SELECT detail FROM audit_log WHERE action = 'project.override_replaced' AND actor = 'agent:prod'",
+        )
+        .fetch_optional(&p.pool)
+        .await
+        .unwrap();
+        if let Some((detail,)) = found {
+            assert_eq!(detail, expected);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("not audited");
 }

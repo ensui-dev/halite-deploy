@@ -210,10 +210,29 @@ impl Agent {
         self.project_configs().iter().filter(|p| p.refresh_data).map(|p| p.name.clone()).collect()
     }
 
-    /// The display names, descriptions and images the config defines (epic F1, story S1).
+    /// The display names, descriptions, images and timeouts, with what apps changed (epic
+    /// F1, stories S1 and S2).
     #[must_use]
     pub fn definitions(&self) -> Vec<halite_deploy_proto::ProjectDefinition> {
-        self.project_configs().iter().filter_map(ProjectConfig::definition).collect()
+        self.projects.lock().unwrap_or_else(PoisonError::into_inner).definitions()
+    }
+
+    /// Reports app changes the config file replaced (story S2b); kept for the next
+    /// connection if sending fails.
+    async fn report_replaced<W: AsyncWrite + Unpin>(&self, wr: &mut W) -> Result<(), String> {
+        let replaced = self.projects.lock().unwrap_or_else(PoisonError::into_inner).take_replaced();
+        for (i, (project, changes)) in replaced.iter().enumerate() {
+            let message =
+                AgentMessage::ChangesReplaced { project: project.clone(), replaced: changes.clone() };
+            if let Err(e) = send(wr, &message).await {
+                self.projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .restore_replaced(replaced[i..].to_vec());
+                return Err(format!("cannot report replaced changes: {e}"));
+            }
+        }
+        Ok(())
     }
 
     /// The projects that accept candidate versions (`release_candidates = true`).
@@ -358,6 +377,9 @@ impl Agent {
             return End::Lost(e);
         }
         if let Err(e) = self.renew_if_due(&mut wr).await {
+            return End::Lost(e);
+        }
+        if let Err(e) = self.report_replaced(&mut wr).await {
             return End::Lost(e);
         }
 
@@ -534,11 +556,14 @@ impl Agent {
         changes: &halite_deploy_proto::ProjectChanges,
         by: &halite_deploy_proto::Login,
     ) -> AgentMessage {
-        let result = self.projects.lock().unwrap_or_else(PoisonError::into_inner).change(project, changes);
+        let result =
+            self.projects.lock().unwrap_or_else(PoisonError::into_inner).change(project, changes, by);
         match result {
             Ok(now) => {
                 info!("{by} changed {project}'s settings from an app");
-                AgentMessage::ProjectChanged { request_id, definition: now.full_definition() }
+                let definition =
+                    self.projects.lock().unwrap_or_else(PoisonError::into_inner).definition(&now);
+                AgentMessage::ProjectChanged { request_id, definition }
             }
             Err(reason) => {
                 warn!("refused {by}'s change to {project}: {reason}");

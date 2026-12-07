@@ -126,6 +126,7 @@ impl ProjectConfig {
             description: self.description.clone(),
             images: self.images.clone(),
             timeout: self.timeout_text.as_deref().and_then(|t| t.parse().ok()),
+            changed: Vec::new(),
         }
     }
 

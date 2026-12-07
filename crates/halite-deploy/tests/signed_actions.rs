@@ -672,6 +672,7 @@ async fn an_admin_changes_a_project_from_the_phone_and_set_images_need_no_second
                     description: None,
                     images: vec!["ghcr.io/a/vclubroom".parse().unwrap()],
                     timeout: None,
+                    changed: vec![],
                 };
                 peer.send(&AgentMessage::ProjectChanged { request_id, definition }).await;
                 break;

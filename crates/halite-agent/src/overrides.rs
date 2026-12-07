@@ -13,7 +13,9 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use halite_deploy_proto::{Field, MAX_IMAGES, ProjectChanges, ProjectName};
+use halite_deploy_proto::{
+    AppChange, Field, Login, MAX_IMAGES, ProjectChanges, ProjectDefinition, ProjectName, Setting,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::warn;
@@ -26,12 +28,33 @@ pub const FILE: &str = "overrides.json";
 /// The settings an app can change.
 pub const KEYS: [&str; 4] = ["display_name", "description", "images", "timeout"];
 
-/// One changed setting: its value (`null` for none) and the config file's value it replaced.
+/// One changed setting: its value (`null` for none), the config file's value it replaced,
+/// and who changed it when (story S2b).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Value,
     base: Value,
+    #[serde(default)]
+    by: Option<Login>,
+    #[serde(default)]
+    at: u64,
+}
+
+fn setting(key: &str) -> Option<Setting> {
+    [Setting::DisplayName, Setting::Description, Setting::Images, Setting::Timeout]
+        .into_iter()
+        .find(|s| s.as_str() == key)
+}
+
+impl Entry {
+    fn app_change(&self, key: &str) -> Option<AppChange> {
+        Some(AppChange { setting: setting(key)?, by: self.by.clone()?, at: self.at })
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Per project, per setting.
@@ -44,6 +67,8 @@ pub struct Projects {
     entries: Entries,
     effective: Arc<Vec<ProjectConfig>>,
     path: PathBuf,
+    /// App changes the config file replaced, not yet reported to the control plane.
+    replaced: Vec<(ProjectName, Vec<AppChange>)>,
 }
 
 fn field(p: &ProjectConfig, key: &str) -> Value {
@@ -87,11 +112,19 @@ fn json<T: Serialize>(f: &Field<T>) -> Result<Value, serde_json::Error> {
     }
 }
 
-/// The project with the entries applied, dropping entries whose base no longer matches.
-fn layered(base: &ProjectConfig, entries: &mut BTreeMap<String, Entry>) -> ProjectConfig {
+/// The project with the entries applied, dropping entries whose base no longer matches;
+/// those the config file replaced are returned.
+fn layered(base: &ProjectConfig, entries: &mut BTreeMap<String, Entry>) -> (ProjectConfig, Vec<AppChange>) {
     let mut p = base.clone();
-    entries.retain(|key, e| field(base, key) == e.base && set_field(&mut p, key, &e.value).is_ok());
-    p
+    let mut replaced = Vec::new();
+    entries.retain(|key, e| {
+        if field(base, key) != e.base {
+            replaced.extend(e.app_change(key));
+            return false;
+        }
+        set_field(&mut p, key, &e.value).is_ok()
+    });
+    (p, replaced)
 }
 
 impl Projects {
@@ -106,7 +139,8 @@ impl Projects {
             }),
             Err(_) => Entries::new(),
         };
-        let mut projects = Self { base, entries, effective: Arc::new(Vec::new()), path };
+        let mut projects =
+            Self { base, entries, effective: Arc::new(Vec::new()), path, replaced: Vec::new() };
         projects.recompute();
         projects
     }
@@ -130,7 +164,13 @@ impl Projects {
         self.entries.retain(|name, _| names.contains(name));
         for p in &self.base {
             match self.entries.get_mut(p.name.as_str()) {
-                Some(e) => effective.push(layered(p, e)),
+                Some(e) => {
+                    let (layered, replaced) = layered(p, e);
+                    effective.push(layered);
+                    if !replaced.is_empty() {
+                        self.replaced.push((p.name.clone(), replaced));
+                    }
+                }
                 None => effective.push(p.clone()),
             }
         }
@@ -143,6 +183,43 @@ impl Projects {
         }
     }
 
+    /// The project's definition as it applies now, with the settings apps changed.
+    #[must_use]
+    pub fn definition(&self, p: &ProjectConfig) -> ProjectDefinition {
+        let mut d = p.full_definition();
+        if let Some(entries) = self.entries.get(p.name.as_str()) {
+            d.changed = entries.iter().filter_map(|(k, e)| e.app_change(k)).collect();
+        }
+        d
+    }
+
+    /// The definitions for the hello: projects with anything set or changed.
+    #[must_use]
+    pub fn definitions(&self) -> Vec<ProjectDefinition> {
+        self.effective
+            .iter()
+            .map(|p| self.definition(p))
+            .filter(|d| {
+                d.display_name.is_some()
+                    || d.description.is_some()
+                    || !d.images.is_empty()
+                    || d.timeout.is_some()
+                    || !d.changed.is_empty()
+            })
+            .collect()
+    }
+
+    /// App changes the config file replaced since the last call, to report.
+    pub fn take_replaced(&mut self) -> Vec<(ProjectName, Vec<AppChange>)> {
+        std::mem::take(&mut self.replaced)
+    }
+
+    /// Puts back changes that couldn't be reported.
+    pub fn restore_replaced(&mut self, mut replaced: Vec<(ProjectName, Vec<AppChange>)>) {
+        replaced.append(&mut self.replaced);
+        self.replaced = replaced;
+    }
+
     /// Applies an app's change to a project and stores it. Returns the project as it is now.
     ///
     /// # Errors
@@ -151,6 +228,7 @@ impl Projects {
         &mut self,
         project: &ProjectName,
         changes: &ProjectChanges,
+        by: &Login,
     ) -> Result<ProjectConfig, String> {
         let Some(base) = self.base.iter().find(|p| &p.name == project) else {
             return Err(format!("There's no project called {project} on this server."));
@@ -165,7 +243,10 @@ impl Projects {
             if value == base_value {
                 entries.remove(key);
             } else {
-                entries.insert(key.to_owned(), Entry { value, base: base_value });
+                entries.insert(
+                    key.to_owned(),
+                    Entry { value, base: base_value, by: Some(by.clone()), at: unix_now() },
+                );
             }
             Ok(())
         };
@@ -195,7 +276,7 @@ impl Projects {
             put("timeout", json(f))?;
         }
         let mut check = entries.clone();
-        let result = layered(base, &mut check);
+        let (result, _) = layered(base, &mut check);
         let mut all = self.entries.clone();
         if entries.is_empty() {
             all.remove(project.as_str());
@@ -238,6 +319,10 @@ mod tests {
         Config::parse(&text).unwrap().projects
     }
 
+    fn admin() -> Login {
+        "admin-a".parse().unwrap()
+    }
+
     fn changes(json: &str) -> ProjectChanges {
         serde_json::from_str(json).unwrap()
     }
@@ -248,7 +333,7 @@ mod tests {
         let app: ProjectName = "app".parse().unwrap();
         let mut p = Projects::load(base("timeout = \"20m\""), dir.path());
         let now = p
-            .change(&app, &changes(r#"{"display_name":{"set":"The app"},"timeout":{"set":"45m"},"images":{"set":["ghcr.io/a/app"]}}"#))
+            .change(&app, &changes(r#"{"display_name":{"set":"The app"},"timeout":{"set":"45m"},"images":{"set":["ghcr.io/a/app"]}}"#), &admin())
             .unwrap();
         assert_eq!(now.display_name.as_ref().unwrap().as_str(), "The app");
         assert_eq!(now.timeout(), std::time::Duration::from_mins(45));
@@ -263,12 +348,22 @@ mod tests {
 
         let mut edited = Projects::load(base("timeout = \"1h\""), dir.path());
         assert_eq!(edited.effective()[0].timeout(), std::time::Duration::from_hours(1), "the file wins");
+        let replaced = edited.take_replaced();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].1[0].setting, Setting::Timeout);
+        assert_eq!(replaced[0].1[0].by.as_str(), "admin-a");
+        assert!(edited.take_replaced().is_empty(), "reported once");
+        let d = edited.definition(&edited.effective()[0]);
+        let changed: Vec<Setting> = d.changed.iter().map(|c| c.setting).collect();
+        assert_eq!(changed, [Setting::DisplayName, Setting::Images], "who changed what is reported");
         assert_eq!(
             edited.effective()[0].display_name.as_ref().unwrap().as_str(),
             "The app",
             "other changes stay"
         );
-        let now = edited.change(&app, &changes(r#"{"display_name":"clear","images":{"set":[]}}"#)).unwrap();
+        let now = edited
+            .change(&app, &changes(r#"{"display_name":"clear","images":{"set":[]}}"#), &admin())
+            .unwrap();
         assert_eq!((now.display_name, now.images.len()), (None, 0));
         let stored: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE)).unwrap()).unwrap();
@@ -283,17 +378,17 @@ mod tests {
         let mut p = Projects::load(base(""), dir.path());
         let nope: ProjectName = "nope".parse().unwrap();
         assert!(
-            p.change(&nope, &changes(r#"{"timeout":{"set":"5m"}}"#))
+            p.change(&nope, &changes(r#"{"timeout":{"set":"5m"}}"#), &admin())
                 .unwrap_err()
                 .contains("no project called nope")
         );
         let app: ProjectName = "app".parse().unwrap();
         let twice = changes(r#"{"images":{"set":["ghcr.io/a/x","ghcr.io/a/x"]}}"#);
-        assert!(p.change(&app, &twice).unwrap_err().contains("more than once"));
+        assert!(p.change(&app, &twice, &admin()).unwrap_err().contains("more than once"));
         let many: Vec<String> = (0..11).map(|i| format!("\"ghcr.io/a/i{i}\"")).collect();
         let many = changes(&format!(r#"{{"images":{{"set":[{}]}}}}"#, many.join(",")));
-        assert!(p.change(&app, &many).unwrap_err().contains("at most 10"));
-        assert!(p.change(&app, &ProjectChanges::default()).is_err());
+        assert!(p.change(&app, &many, &admin()).unwrap_err().contains("at most 10"));
+        assert!(p.change(&app, &ProjectChanges::default(), &admin()).is_err());
         assert!(!dir.path().join(FILE).exists());
         assert!(
             serde_json::from_str::<ProjectChanges>(r#"{"script":{"set":"/x"}}"#).is_err(),
