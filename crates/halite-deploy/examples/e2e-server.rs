@@ -29,6 +29,9 @@ async fn main() {
         .expect("the database");
     seed(&pool).await;
     let session = sign_in(&pool, "dee", Role::Admin).await;
+    if let Some(dir) = std::path::Path::new(&cookie_file).parent() {
+        std::fs::create_dir_all(dir).expect("the cookie file's directory");
+    }
     std::fs::write(&cookie_file, &session).expect("the cookie file");
     let origin = format!("http://127.0.0.1:{port}");
     let state = AppState::new(pool, About::new("halite-deploy", "0.0.0"), &origin, None)
