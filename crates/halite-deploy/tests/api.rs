@@ -364,3 +364,148 @@ async fn the_app_filters_history_and_reads_its_role() {
     let finished = call(&s, &format!("/api/v1/jobs/{done}/log/lines"), Some(&token), None).await;
     assert_eq!(finished.body["done"], true);
 }
+
+fn release(version: &str, entries: usize, text_len: usize) -> halite_changelog::model::Release {
+    use halite_changelog::model::{Category, Entry, FORMAT, Links, Release, Source};
+    Release {
+        format: FORMAT,
+        version: version.into(),
+        date: Some("2026-12-07".into()),
+        previous: None,
+        suggested: None,
+        highlights: vec![],
+        entries: (0..entries)
+            .map(|i| Entry {
+                category: Some(Category::Added),
+                breaking: i == 0,
+                area: None,
+                text: "x".repeat(text_len),
+                original: format!("feat: change {i}"),
+                source: Source::Commit,
+                links: Links::default(),
+            })
+            .collect(),
+        rules: None,
+    }
+}
+
+async fn post_raw(s: &Site, uri: &str, token: Option<&str>, body: Vec<u8>) -> Answer {
+    let mut req = Request::post(uri).header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let resp = s.app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Answer { status, headers, body }
+}
+
+async fn upload(s: &Site, uri: &str, token: &str, r: &halite_changelog::model::Release) -> Answer {
+    post_raw(s, uri, Some(token), serde_json::to_vec(r).unwrap()).await
+}
+
+/// E8-S2: CI uploads releases with a changelog's token; the app reads them.
+#[tokio::test]
+async fn ci_uploads_changelogs_and_the_app_reads_them() {
+    use halite_deploy::changelogs;
+    let s = site().await;
+    halite_deploy::hosts::add(&s.pool, &"prod".parse().unwrap()).await.unwrap();
+    let host = halite_deploy::hosts::find(&s.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    let names: Vec<_> = ["shop-qa", "shop-prod", "solo"].iter().map(|p| p.parse().unwrap()).collect();
+    halite_deploy::hosts::connected(&s.pool, host, "203.0.113.5:4000", "1.1.0", &names).await.unwrap();
+    for p in ["shop-qa", "shop-prod", "solo"] {
+        halite_deploy::projects::add(&s.pool, p, host, p, &[]).await.unwrap();
+    }
+    halite_deploy::chains::add(&s.pool, "shop", &["shop-qa".into(), "shop-prod".into()]).await.unwrap();
+
+    // One changelog for the chain, made from either stage; its slug is the chain's name.
+    let shop = changelogs::ensure_for_project(&s.pool, "shop-prod").await.unwrap();
+    assert_eq!((shop.slug.as_str(), shop.chain.as_deref()), ("shop", Some("shop")));
+    assert_eq!(shop.projects, ["shop-qa", "shop-prod"]);
+    assert_eq!(changelogs::ensure_for_project(&s.pool, "shop-qa").await.unwrap().id, shop.id);
+    let solo = changelogs::ensure_for_project(&s.pool, "solo").await.unwrap();
+    assert_eq!((solo.slug.as_str(), solo.chain.as_deref()), ("solo", None));
+    let ci = changelogs::add_upload_token(&s.pool, shop.id, "ci", "test").await.unwrap();
+    assert!(ci.starts_with("hdcu_"));
+    let other = changelogs::add_upload_token(&s.pool, solo.id, "ci", "test").await.unwrap();
+
+    // A new version, by slug, then by a stage's name: the same changelog.
+    let up = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("v1.0.0", 2, 10)).await;
+    assert_eq!(up.status, StatusCode::CREATED, "{}", up.body);
+    assert_eq!(up.body["replaced"], false);
+    let again = upload(&s, "/api/v1/projects/shop-qa/changelog/upload", &ci, &release("v1.0.0", 1, 10)).await;
+    assert_eq!((again.status, &again.body["code"]), (StatusCode::CONFLICT, &json!("already_published")));
+
+    // Unreleased is replaced each time; a reopened version can be uploaded once more.
+    let u1 = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("Unreleased", 1, 10)).await;
+    let u2 = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("Unreleased", 3, 10)).await;
+    assert_eq!((u1.status, u2.status), (StatusCode::CREATED, StatusCode::OK));
+    assert!(changelogs::reopen(&s.pool, shop.id, "v1.0.0").await.unwrap());
+    let re = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("v1.0.0", 4, 10)).await;
+    assert_eq!((re.status, &re.body["replaced"]), (StatusCode::OK, &json!(true)));
+    let after = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("v1.0.0", 4, 10)).await;
+    assert_eq!(after.status, StatusCode::CONFLICT, "reopening allows one upload");
+
+    // Refusals: limits, no token, a wrong token, another changelog's token, unknown changelog.
+    let mut bad = release("v1.1.0", 1, 10);
+    bad.format = 2;
+    let invalid = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &bad).await;
+    assert_eq!(
+        (invalid.status, &invalid.body["errors"][0]["field"]),
+        (StatusCode::BAD_REQUEST, &json!("format"))
+    );
+    let junk = post_raw(&s, "/api/v1/changelogs/shop/upload", Some(&ci), b"{".to_vec()).await;
+    assert_eq!((junk.status, &junk.body["code"]), (StatusCode::BAD_REQUEST, &json!("invalid_release")));
+    let none = post_raw(&s, "/api/v1/changelogs/shop/upload", None, b"{}".to_vec()).await;
+    assert_eq!(none.status, StatusCode::UNAUTHORIZED);
+    let wrong = upload(&s, "/api/v1/changelogs/shop/upload", "hdcu_nope", &release("v1.1.0", 1, 10)).await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    let foreign = upload(&s, "/api/v1/changelogs/shop/upload", &other, &release("v1.1.0", 1, 10)).await;
+    assert_eq!((foreign.status, &foreign.body["code"]), (StatusCode::FORBIDDEN, &json!("wrong_changelog")));
+    let missing = upload(&s, "/api/v1/changelogs/nothing/upload", &ci, &release("v1.1.0", 1, 10)).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    // Larger than the dashboard's 64 KiB body limit is fine; over 1 MiB isn't.
+    let big = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("v1.2.0", 200, 900)).await;
+    assert_eq!(big.status, StatusCode::CREATED, "{}", big.body);
+    let huge = post_raw(&s, "/api/v1/changelogs/shop/upload", Some(&ci), vec![b' '; 1024 * 1024 + 1]).await;
+    assert_eq!(huge.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // A failure report is shown while no upload has succeeded since.
+    let body = serde_json::to_vec(&json!({ "version": "v1.3.0", "reason": "no tag\u{7}found" })).unwrap();
+    let f = post_raw(&s, "/api/v1/projects/shop-prod/changelog/upload-failures", Some(&ci), body).await;
+    assert_eq!(f.status, StatusCode::NO_CONTENT);
+
+    // The app reads it, by slug or a stage's name.
+    let token = s.provider.access("42", "mario-f", &["viewer"], |_| {});
+    let read = call(&s, "/api/v1/changelogs/shop", Some(&token), None).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert_eq!(read.body["projects"], json!(["shop-qa", "shop-prod"]));
+    let versions: Vec<&str> =
+        read.body["releases"].as_array().unwrap().iter().map(|r| r["version"].as_str().unwrap()).collect();
+    assert_eq!(versions.len(), 3, "{versions:?}");
+    assert!(versions.contains(&"Unreleased") && versions.contains(&"v1.0.0") && versions.contains(&"v1.2.0"));
+    assert_eq!(read.body["last_failure"]["version"], "v1.3.0");
+    assert_eq!(read.body["last_failure"]["reason"], "no tagfound", "control characters dropped");
+    let by_project = call(&s, "/api/v1/projects/shop-qa/changelog", Some(&token), None).await;
+    assert_eq!(by_project.body["slug"], "shop");
+    let one = call(&s, "/api/v1/changelogs/shop/releases/v1.0.0", Some(&token), None).await;
+    assert_eq!(one.status, StatusCode::OK, "{}", one.body);
+    assert_eq!(one.body["release"]["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(one.body["uploaded_by"], "ci");
+    let unread = call(&s, "/api/v1/changelogs/shop", None, None).await;
+    assert_eq!(unread.status, StatusCode::UNAUTHORIZED, "reads need a sign-in");
+
+    // A revoked token stops working; uploads are audited.
+    assert!(changelogs::revoke_token(&s.pool, shop.id, "upload", "ci").await.unwrap());
+    let revoked = upload(&s, "/api/v1/changelogs/shop/upload", &ci, &release("v1.4.0", 1, 10)).await;
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
+    let (uploads,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM audit_log WHERE action = 'changelog.upload' AND actor = 'changelog-token:ci' AND outcome = 'ok'",
+    )
+    .fetch_one(&s.pool)
+    .await
+    .unwrap();
+    assert_eq!(uploads, 5);
+}

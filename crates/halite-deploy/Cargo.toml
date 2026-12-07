@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 halite-core.workspace = true
+halite-changelog.workspace = true
+tower-http = { version = "0.7.1", features = ["set-header", "trace", "timeout", "limit", "catch-panic"] }
 halite-deploy-proto.workspace = true
 halite-auth.workspace = true
 halite-ui.workspace = true

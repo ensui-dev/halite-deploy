@@ -52,6 +52,16 @@
 //! - `halite-deploy chain auto-promote <name> on|off [--config PATH]`: versions move on by
 //!   themselves once live, healthy and past the minimum time (no approval; never a major)
 //!
+//! Changelogs (epic E8; one per chain, or per project outside a chain; see the changelogs
+//! module). `<project>` is any project sharing the changelog:
+//! - `halite-deploy changelog token add <project> --name <name> [--config PATH]`: a new upload
+//!   token for CI (`HALITE_CHANGELOG_TOKEN`), printed once; makes the changelog if needed
+//! - `halite-deploy changelog token revoke <project> <name> [--config PATH]`
+//! - `halite-deploy changelog show <project> [--config PATH]`: its tokens, releases and the
+//!   latest upload failure
+//! - `halite-deploy changelog reopen <project> <version> [--config PATH]`: lets CI upload a
+//!   published version again
+//!
 //! Private container registries (to list versions):
 //! - `halite-deploy registry login <host> --username <user> [--config PATH]`: reads the
 //!   password or token from standard input (never the command line) and stores it sealed
@@ -80,6 +90,7 @@ enum Command {
     Serve { config: PathBuf },
     Host { config: PathBuf, action: HostAction },
     Chain { config: PathBuf, action: ChainAction },
+    Changelog { config: PathBuf, action: ChangelogAction },
     User { config: PathBuf, action: UserAction },
     Audit { config: PathBuf, limit: i64 },
     Registry { config: PathBuf, action: RegistryAction },
@@ -119,6 +130,37 @@ enum HostAction {
     Token(ProjectName),
     List,
     Revoke(ProjectName),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChangelogAction {
+    TokenAdd(ProjectName, ProjectName),
+    TokenRevoke(ProjectName, ProjectName),
+    Show(ProjectName),
+    Reopen(ProjectName, String),
+}
+
+/// `changelog token add|revoke …`, `changelog show|reopen …`, with the trailing `--config PATH`.
+fn parse_changelog(rest: &[String]) -> Command {
+    let (words, config) = match rest {
+        [words @ .., flag, path] if flag == "--config" => (words, PathBuf::from(path)),
+        words => (words, PathBuf::from(config::DEFAULT_PATH)),
+    };
+    let name = |s: &String| s.parse::<ProjectName>().ok();
+    let action = match words {
+        [t, add, project, flag, n] if t == "token" && add == "add" && flag == "--name" => {
+            name(project).zip(name(n)).map(|(p, n)| ChangelogAction::TokenAdd(p, n))
+        }
+        [t, revoke, project, n] if t == "token" && revoke == "revoke" => {
+            name(project).zip(name(n)).map(|(p, n)| ChangelogAction::TokenRevoke(p, n))
+        }
+        [show, project] if show == "show" => name(project).map(ChangelogAction::Show),
+        [reopen, project, version] if reopen == "reopen" && !version.is_empty() => {
+            name(project).map(|p| ChangelogAction::Reopen(p, version.clone()))
+        }
+        _ => None,
+    };
+    action.map_or(Command::Usage, |action| Command::Changelog { config, action })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -298,6 +340,7 @@ fn parse(args: &[String]) -> Command {
             }
         }
         [cmd, sub, rest @ ..] if cmd == "chain" => parse_chain(sub, rest),
+        [cmd, rest @ ..] if cmd == "changelog" => parse_changelog(rest),
         [cmd, rest @ ..] if cmd == "backup" => match backup_options(rest) {
             Some((to, keep, rest)) => {
                 config(rest).map_or(Command::Usage, |config| Command::Backup { config, to, keep })
@@ -518,6 +561,9 @@ fn usage() -> String {
          {0} chain list|remove [<name>] [--config PATH]\n       \
          {0} chain gates <name> --approver admin|deployer --min-hours N [--config PATH]   (N: 0-720)\n       \
          {0} chain auto-promote <name> on|off [--config PATH]\n       \
+         {0} changelog token add <project> --name <name> [--config PATH]\n       \
+         {0} changelog token revoke <project> <name> [--config PATH]\n       \
+         {0} changelog show <project> [--config PATH]\n       {0} changelog reopen <project> <version> [--config PATH]\n       \
          {0} user add <login> --role admin|deployer|viewer [--config PATH]\n       \
          {0} user reset|disable <login> [--config PATH]\n       {0} user list [--config PATH]\n       \
          {0} user role <login> admin|deployer|viewer [--config PATH]\n       {0} user owner <login> [--config PATH]\n       \
@@ -812,6 +858,98 @@ async fn chain_command(config: &Config, action: ChainAction) -> Result<(), Strin
     Ok(())
 }
 
+async fn changelog_command(config: &Config, action: ChangelogAction) -> Result<(), String> {
+    use halite_deploy::changelogs;
+    let pool = db::open(&config.data_dir, &config.database_url).await.map_err(|e| e.to_string())?;
+    let existing = async |project: &ProjectName| -> Result<changelogs::Changelog, String> {
+        changelogs::of_project(&pool, project.as_str()).await.map_err(|e| e.to_string())?.ok_or_else(|| {
+            format!("{project} has no changelog yet: make one with `changelog token add {project} --name ci`")
+        })
+    };
+    match action {
+        ChangelogAction::TokenAdd(project, name) => {
+            let c =
+                changelogs::ensure_for_project(&pool, project.as_str()).await.map_err(|e| e.to_string())?;
+            let secret = changelogs::add_upload_token(&pool, c.id, name.as_str(), &audit::cli_actor())
+                .await
+                .map_err(|e| match e {
+                    sqlx::Error::Database(d) if d.is_unique_violation() => {
+                        format!("changelog {} already has a token named {name}; revoke it first", c.slug)
+                    }
+                    e => e.to_string(),
+                })?;
+            audit_cli(&pool, "changelog.token_add", &format!("changelog {}", c.slug), Some(name.as_str()))
+                .await;
+            println!(
+                "Upload token {name} for changelog {} ({}). It's shown only now: store it in your CI's secrets as \
+                 HALITE_CHANGELOG_TOKEN.\n\n  {secret}\n\nThen, in CI after tagging:\n  \
+                 halite-changelog publish --changelog {} --server {}\n",
+                c.slug,
+                c.projects.join(", "),
+                c.slug,
+                config.web.public_url
+            );
+        }
+        ChangelogAction::TokenRevoke(project, name) => {
+            let c = existing(&project).await?;
+            if !changelogs::revoke_token(&pool, c.id, "upload", name.as_str())
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!("changelog {} has no live token named {name}", c.slug));
+            }
+            audit_cli(&pool, "changelog.token_revoke", &format!("changelog {}", c.slug), Some(name.as_str()))
+                .await;
+            println!("Token {name} revoked: uploads with it are refused from now on.");
+        }
+        ChangelogAction::Show(project) => {
+            let c = existing(&project).await?;
+            println!("Changelog {}: {}", c.slug, c.projects.join(" → "));
+            let tokens = changelogs::tokens(&pool, c.id).await.map_err(|e| e.to_string())?;
+            if tokens.is_empty() {
+                println!("  No tokens.");
+            }
+            for (kind, name, by, _, used) in tokens {
+                println!("  {kind} token {name}, made by {by}, last used {}", ago(used));
+            }
+            let releases = changelogs::releases(&pool, c.id).await.map_err(|e| e.to_string())?;
+            if releases.is_empty() {
+                println!("  No releases uploaded yet.");
+            }
+            for r in releases {
+                let reopened = if r.reopened_at.is_some() { ", reopened" } else { "" };
+                println!(
+                    "  {} ({}): {} entries, {} breaking, uploaded {} by {}{reopened}",
+                    r.version,
+                    r.date.as_deref().unwrap_or("no date"),
+                    r.entries,
+                    r.breaking,
+                    ago(Some(r.uploaded_at)),
+                    r.uploaded_by
+                );
+            }
+            if let Some(f) = changelogs::last_failure(&pool, c.id).await.map_err(|e| e.to_string())? {
+                println!(
+                    "  The changelog for {} wasn't uploaded ({}): {}",
+                    f.version,
+                    ago(Some(f.at)),
+                    f.reason
+                );
+            }
+        }
+        ChangelogAction::Reopen(project, version) => {
+            let c = existing(&project).await?;
+            if !changelogs::reopen(&pool, c.id, &version).await.map_err(|e| e.to_string())? {
+                return Err(format!("changelog {} has no version {version}", c.slug));
+            }
+            audit_cli(&pool, "changelog.reopen", &format!("changelog {}", c.slug), Some(&version)).await;
+            println!("{version} reopened: CI's next upload of it replaces it.");
+        }
+    }
+    pool.close().await;
+    Ok(())
+}
+
 /// Records a command-line administration event.
 async fn audit_cli(pool: &sqlx::PgPool, action: &str, target: &str, detail: Option<&str>) {
     let actor = audit::cli_actor();
@@ -1016,6 +1154,9 @@ fn main() -> ExitCode {
         Command::Chain { config, action } => {
             admin(&config, |c| async move { chain_command(&c, action).await })
         }
+        Command::Changelog { config, action } => {
+            admin(&config, |c| async move { changelog_command(&c, action).await })
+        }
         Command::Backup { config, to, keep } => {
             admin(&config, |c| async move { backup_command(&c, to, keep).await })
         }
@@ -1048,6 +1189,42 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_the_changelog_commands() {
+        let c = PathBuf::from(config::DEFAULT_PATH);
+        let n = |s: &str| s.parse::<ProjectName>().unwrap();
+        assert_eq!(
+            parse(&args(&["changelog", "token", "add", "shop-prod", "--name", "ci"])),
+            Command::Changelog {
+                config: c.clone(),
+                action: ChangelogAction::TokenAdd(n("shop-prod"), n("ci"))
+            }
+        );
+        assert_eq!(
+            parse(&args(&["changelog", "token", "revoke", "shop-prod", "ci", "--config", "/a"])),
+            Command::Changelog {
+                config: PathBuf::from("/a"),
+                action: ChangelogAction::TokenRevoke(n("shop-prod"), n("ci"))
+            }
+        );
+        assert_eq!(
+            parse(&args(&["changelog", "show", "solo"])),
+            Command::Changelog { config: c.clone(), action: ChangelogAction::Show(n("solo")) }
+        );
+        assert_eq!(
+            parse(&args(&["changelog", "reopen", "solo", "v1.0.0"])),
+            Command::Changelog { config: c, action: ChangelogAction::Reopen(n("solo"), "v1.0.0".into()) }
+        );
+        for bad in [
+            &["changelog"][..],
+            &["changelog", "token", "add", "shop-prod"],
+            &["changelog", "token", "add", "Shop", "--name", "ci"],
+            &["changelog", "show"],
+        ] {
+            assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
+        }
     }
 
     #[test]

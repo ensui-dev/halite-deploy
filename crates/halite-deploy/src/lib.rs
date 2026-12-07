@@ -10,6 +10,8 @@ pub mod auto_promote;
 pub mod backup;
 pub mod ca;
 pub mod chains;
+pub mod changelog_api;
+pub mod changelogs;
 pub mod config;
 pub mod db;
 pub mod deploys;
