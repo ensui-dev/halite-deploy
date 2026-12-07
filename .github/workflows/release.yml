@@ -10,7 +10,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", "packaging/**"]
+    paths: [".github/workflows/release.yml", "packaging/**", "web/**"]
   workflow_dispatch:
 
 permissions:
@@ -18,16 +18,59 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The Node.js bundled with the pages (the owner's decision, 2026-12-07). Each archive's
+  # SHA-256 is pinned below, taken from nodejs.org's SHASUMS256.txt for this version after
+  # checking its signature against Node's release keys (github.com/nodejs/release-keys).
+  NODE_VERSION: 26.14.0
 
 jobs:
+  web:
+    name: build the pages
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm sources
+      - run: pnpm build
+      # The standalone server plus the build's static files. No native modules, so one build
+      # serves every architecture.
+      - name: Assemble
+        run: |
+          mkdir -p "$RUNNER_TEMP/web/app"
+          cp -a .next/standalone/. "$RUNNER_TEMP/web/app/"
+          cp -a .next/static "$RUNNER_TEMP/web/app/.next/static"
+          if [ -d public ]; then cp -a public "$RUNNER_TEMP/web/app/public"; fi
+          if find "$RUNNER_TEMP/web/app" -name '*.node' | grep -q .; then echo "native modules in the build"; exit 1; fi
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/web.tar" web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: ${{ runner.temp }}/web.tar
+
   build:
     name: build ${{ matrix.arch }}
+    needs: web
     runs-on: ubuntu-24.04
     strategy:
       matrix:
         include:
-          - { arch: x86_64, target: x86_64-unknown-linux-musl }
-          - { arch: aarch64, target: aarch64-unknown-linux-musl }
+          - { arch: x86_64, target: x86_64-unknown-linux-musl, node: linux-x64, node_sha256: 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1 }
+          - { arch: aarch64, target: aarch64-unknown-linux-musl, node: linux-arm64, node_sha256: 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +113,21 @@ jobs:
             file "$bin" | grep -q 'statically linked\|static-pie linked'
             if [ "${{ matrix.arch }}" = x86_64 ]; then "$bin" --version; fi
           done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: ${{ runner.temp }}
+      # The official build, only if its hash matches the one pinned above.
+      - name: Fetch Node.js (hash-checked)
+        run: |
+          archive=node-v$NODE_VERSION-${{ matrix.node }}.tar.xz
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$archive" "https://nodejs.org/dist/v$NODE_VERSION/$archive"
+          echo "${{ matrix.node_sha256 }}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node/bin"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" "node-v$NODE_VERSION-${{ matrix.node }}/bin/node" "node-v$NODE_VERSION-${{ matrix.node }}/LICENSE"
+          mv "$RUNNER_TEMP/node-v$NODE_VERSION-${{ matrix.node }}/bin/node" "$RUNNER_TEMP/node/bin/node"
+          mv "$RUNNER_TEMP/node-v$NODE_VERSION-${{ matrix.node }}/LICENSE" "$RUNNER_TEMP/node/LICENSE"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then "$RUNNER_TEMP/node/bin/node" --version; fi
       - name: Package
         run: |
           ref=${GITHUB_REF_NAME//\//-}
@@ -80,7 +138,18 @@ jobs:
           deploy=halite-deploy-$ref-linux-${{ matrix.arch }}
           mkdir "$deploy"
           cp target/${{ matrix.target }}/release/halite-deploy "$deploy/"
-          cp packaging/install-deploy.sh packaging/halite-deploy.service packaging/halite-deploy-backup.service packaging/halite-deploy-backup.timer packaging/deploy.config.example.toml LICENSE "$deploy/"
+          cp packaging/install-deploy.sh packaging/halite-deploy.service packaging/halite-deploy-web.service packaging/halite-deploy-backup.service packaging/halite-deploy-backup.timer packaging/deploy.config.example.toml LICENSE "$deploy/"
+          # The pages: the app (built once) and this architecture's Node.js.
+          tar -xf "$RUNNER_TEMP/web.tar" -C "$deploy"
+          cp -a "$RUNNER_TEMP/node" "$deploy/web/node"
+          # The app starts with the bundled Node.js (a smoke test on x86-64).
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            (cd "$deploy/web/app" && HOSTNAME=127.0.0.1 PORT=13999 HALITE_SESSION_COOKIE=halite ../node/bin/node server.js & echo $! > "$RUNNER_TEMP/web.pid")
+            for _ in $(seq 30); do curl -fs -o /dev/null -w '%{http_code}\n' --max-redirs 0 http://127.0.0.1:13999/servers && break; sleep 1; done
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13999/servers)
+            kill "$(cat "$RUNNER_TEMP/web.pid")"
+            [ "$code" = 303 ] || { echo "the pages didn't start (got $code)"; exit 1; }
+          fi
           for name in "$host" "$deploy"; do
             tar -czf "$name.tar.gz" "$name"
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
@@ -109,5 +178,5 @@ jobs:
         run: |
           cat halite-*.sha256 > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "Halite Deploy $GITHUB_REF_NAME" \
-            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\`. Host on each server: unpack halite-host-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy servers add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
+            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\` (it also installs the pages, with their own Node.js $NODE_VERSION). Host on each server: unpack halite-host-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy servers add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
             halite-*.tar.gz SHA256SUMS

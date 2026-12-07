@@ -7,3 +7,7 @@ minimumReleaseAge: 1440
 # fill in a missing peer on its own: it would look on the public registry, where @halite isn't ours.
 autoInstallPeers: false
 strictPeerDependencies: true
+# Next.js's optional image library is native code built per architecture; images aren't
+# optimized here, and without it the build is plain JavaScript, built once for every release.
+ignoredOptionalDependencies:
+  - sharp

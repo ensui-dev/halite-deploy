@@ -1,0 +1,59 @@
+# halite-deploy-web: Halite Deploy's pages (Next.js), beside the control plane. Installed by
+# packaging/install-deploy.sh, with the Node.js runtime bundled in the release. It listens on
+# loopback only and reads the control plane's API on the signed-in person's behalf, with the
+# shared secret both services are given.
+[Unit]
+Description=Halite Deploy pages
+Documentation=https://github.com/ensui-dev/docs-halite/blob/main/deploy/README.md
+Wants=network-online.target halite-deploy.service
+After=network-online.target halite-deploy.service
+
+[Service]
+Type=exec
+User=halite-deploy-web
+Group=halite-deploy-web
+# HALITE_API_URL, HALITE_PUBLIC_URL, HALITE_SESSION_COOKIE, HOSTNAME and PORT, written by the
+# installer from the control plane's config.toml.
+EnvironmentFile=/etc/halite-deploy/web.env
+Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+# The shared secret, handed over by systemd (the file stays readable by root and the control
+# plane only) and put in the environment for this process alone.
+LoadCredential=frontend-secret:/etc/halite-deploy/frontend-secret
+# ($$ is a literal $ for the shell; systemd would expand a single one itself.)
+ExecStart=/bin/sh -c 'HALITE_FRONTEND_SECRET="$$(cat "$${CREDENTIALS_DIRECTORY}/frontend-secret")" exec /usr/local/lib/halite-deploy-web/node/bin/node /usr/local/lib/halite-deploy-web/app/server.js'
+WorkingDirectory=/usr/local/lib/halite-deploy-web/app
+Restart=always
+RestartSec=5
+TimeoutStopSec=15s
+UMask=0077
+# Next.js's runtime cache: app/.next/cache links here (the installer makes the link).
+CacheDirectory=halite-deploy-web
+CacheDirectoryMode=0700
+
+# Sandboxing: it writes only its cache directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# No MemoryDenyWriteExecute: V8's JIT compiler needs writable, executable memory.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
