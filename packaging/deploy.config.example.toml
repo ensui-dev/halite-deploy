@@ -19,6 +19,10 @@ listen = "127.0.0.1:8080"
 public_url = "https://halite.example.net"
 # Behind Cloudflare, the client's real address comes in this header.
 client_ip_header = "CF-Connecting-IP"
+# The web frontend (the Next.js pages on this machine) sends this file's secret with the
+# person's session cookie to read the API as them. At least 32 characters, readable only by
+# the two services. Leave it out until the web frontend is installed.
+# frontend_secret_file = "/etc/halite-deploy/frontend-secret"
 
 [hosts]
 # The host port (mutual TLS), IPv4 and IPv6 ("[::]" accepts both on Linux). Open it in

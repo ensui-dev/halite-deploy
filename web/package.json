@@ -1,0 +1,42 @@
+{
+  "name": "halite-deploy-web",
+  "private": true,
+  "description": "Halite Deploy's pages (Next.js). The Rust app keeps the API and the session.",
+  "license": "MIT",
+  "packageManager": "pnpm@12.22.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "typecheck": "next typegen && tsc --noEmit",
+    "lint": "eslint .",
+    "e2e": "playwright test",
+    "check": "pnpm typecheck && pnpm lint",
+    "sources": "node scripts/check-sources.mjs"
+  },
+  "dependencies": {
+    "@halite/chrome": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/chrome",
+    "@halite/config": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/config",
+    "@halite/icons": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/icons",
+    "@halite/session": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/session",
+    "@halite/tokens": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/tokens",
+    "@halite/ui": "github:ensui-dev/halite-common#8c6ad6b2b4127ebcc65ff0b5f8402ebe769cb76d&path:web/packages/ui",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.16.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}
