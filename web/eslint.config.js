@@ -5,7 +5,7 @@ export default [
   ...shared,
   // Node scripts and test tooling.
   {
-    files: ["e2e/**/*.ts", "e2e/**/*.mjs", "scripts/**/*.mjs", "playwright.config.ts"],
+    files: ["e2e/**/*.ts", "e2e/**/*.mjs", "e2e-real/**/*.ts", "scripts/**/*.mjs", "playwright.config.ts", "playwright.real.config.ts"],
     languageOptions: { globals: { process: "readonly", console: "readonly", URL: "readonly" } },
   },
 ];
