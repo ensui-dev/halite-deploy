@@ -143,3 +143,22 @@ test("a job that doesn't exist is not found", async ({ page }) => {
   await page.goto("/jobs/999");
   await expect(page.getByText("This page could not be found.")).toBeVisible();
 });
+
+test("the project page shows what's live, the versions and the recent jobs", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/projects/shop");
+  await expect(page.getByRole("heading", { level: 1, name: "shop" })).toBeVisible();
+  await expect(page.getByText("Live: v1.4.2 on prod")).toBeVisible();
+  await expect(page.getByText("Last stage of its chain, after shop-qa")).toBeVisible();
+  await expect(page.getByText("prod names other registry repositories.")).toBeVisible();
+  const versions = page.getByRole("table");
+  await expect(versions.getByRole("row", { name: /v2\.0\.0.*Major version/ })).toBeVisible();
+  await expect(versions.getByRole("row", { name: /v1\.4\.2.*Live/ })).toBeVisible();
+  await expect(versions.getByRole("row", { name: /v1\.4\.1.*Previous/ })).toBeVisible();
+  await page.getByRole("link", { name: "Deploy v1.4.2 to shop" }).click();
+  await expect(page).toHaveURL(/\/jobs\/42$/);
+  await page.getByRole("link", { name: "shop", exact: true }).click();
+  await expect(page).toHaveURL(/\/projects\/shop$/);
+  await page.goto("/projects/nothing");
+  await expect(page.getByText("This page could not be found.")).toBeVisible();
+});

@@ -35,6 +35,22 @@ const answers = {
     ],
     next: null,
   },
+  "/api/v1/projects/shop": {
+    name: "shop", server: "prod", display_name: null, description: "The shop's storefront.", timeout: null,
+    pending_images: ["registry.example/shop-new"], current_version: "v1.4.2",
+    last_deploy: { job_id: 42, at: 1765100000, outcome: "succeeded" },
+    versions: [
+      { version: "v2.0.0", candidate: false, published_at: 1765000000, major_from_current: true },
+      { version: "v1.5.0", candidate: false, published_at: 1764900000, major_from_current: false },
+      { version: "v1.4.2", candidate: false, published_at: 1764800000, major_from_current: false },
+      { version: "v1.4.1", candidate: false, published_at: 1764700000, major_from_current: false },
+    ],
+    versions_error: null, versions_read_at: 1765100000, rollback_unavailable: null, rollback_target: "v1.4.1",
+    history: [
+      { id: 42, project: "shop", kind: "deploy", version: "v1.4.2", state: "succeeded", by: "dee", started_at: 1765099958, finished_at: 1765100000, duration_ms: 42000, message: null, abandoned_by: null, abandoned_at: null },
+    ],
+    promoted_from: "shop-qa", promotion: null,
+  },
   "/api/v1/jobs/42": {
     id: 42, project: "shop", kind: "deploy", version: "v1.4.2", state: "succeeded", by: "dee", started_at: 1765099958, finished_at: 1765100000, duration_ms: 42000, message: null, abandoned_by: null, abandoned_at: null,
     live_before: "v1.4.1", live_after: "v1.4.2",
