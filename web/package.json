@@ -19,12 +19,12 @@
     "sources": "node scripts/check-sources.mjs"
   },
   "dependencies": {
-    "@halite/chrome": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/chrome",
-    "@halite/config": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/config",
-    "@halite/icons": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/icons",
-    "@halite/session": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/session",
-    "@halite/tokens": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/tokens",
-    "@halite/ui": "github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/ui",
+    "@halite/chrome": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/chrome",
+    "@halite/config": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/config",
+    "@halite/icons": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/icons",
+    "@halite/session": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/session",
+    "@halite/tokens": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/tokens",
+    "@halite/ui": "github:ensui-dev/halite-common#v0.7.0&path:web/packages/ui",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

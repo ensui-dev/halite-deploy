@@ -176,23 +176,23 @@ importers:
   .:
     dependencies:
       '@halite/chrome':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/chrome
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/chrome(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/chrome
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/chrome(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@halite/config':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/config
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/config(@eslint/js@10.0.1(eslint@10.16.0))(typescript-eslint@8.74.0(eslint@10.16.0)(typescript@6.0.3))
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/config
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/config(@eslint/js@10.0.1(eslint@10.16.0))(typescript-eslint@8.74.0(eslint@10.16.0)(typescript@6.0.3))
       '@halite/icons':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/icons
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1)
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/icons
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1)
       '@halite/session':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/session
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/session(next@16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/session
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/session(next@16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
       '@halite/tokens':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/tokens
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/tokens
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/tokens
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/tokens
       '@halite/ui':
-        specifier: github:ensui-dev/halite-common#c5aa36ca09367facf98f3aad86dd2b892c017e5e&path:web/packages/ui
-        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/ui(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: github:ensui-dev/halite-common#v0.7.0&path:web/packages/ui
+        version: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/ui(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       next:
         specifier: 16.5.0
         version: 16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -275,39 +275,39 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@halite/chrome@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/chrome':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/chrome, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/chrome@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/chrome':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/chrome, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
     peerDependencies:
       '@halite/icons': 0.7.0
       react: 19.3.1
       react-dom: 19.3.1
 
-  '@halite/config@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/config':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/config, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/config@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/config':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/config, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
     peerDependencies:
       '@eslint/js': 10.0.1
       typescript-eslint: 8.74.0
 
-  '@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/icons, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/icons, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
     peerDependencies:
       react: 19.3.1
 
-  '@halite/session@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/session':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/session, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/session@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/session':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/session, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
     peerDependencies:
       next: 16.5.0
 
-  '@halite/tokens@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/tokens':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/tokens, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/tokens@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/tokens':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/tokens, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
 
-  '@halite/ui@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/ui':
-    resolution: {gitHosted: true, integrity: sha512-mvuesqLs9Ukas4kdCsjeLBBxTC1KfmVH91REAHC8xjQ8apZY0afsJzzCG66IxM6+Ac/Jh6YVBfV7anpSCT2Mbw==, path: web/packages/ui, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e}
+  '@halite/ui@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/ui':
+    resolution: {gitHosted: true, integrity: sha512-JlHIDVlduP9GS8UYHgpm6B534SlCGv4AYOSY6F9LYGA2xnAh91XUsqOM2sAQS3baspV6Zsa5QOyH0OCZPw/mNA==, path: web/packages/ui, tarball: https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50}
     version: 0.7.0
     peerDependencies:
       '@halite/icons': 0.7.0
@@ -1037,34 +1037,34 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@halite/chrome@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/chrome(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@halite/chrome@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/chrome(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@halite/icons': https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1)
+      '@halite/icons': https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1)
       react: 19.3.1
       react-aria-components: 1.23.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
       - '@types/react'
 
-  '@halite/config@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/config(@eslint/js@10.0.1(eslint@10.16.0))(typescript-eslint@8.74.0(eslint@10.16.0)(typescript@6.0.3))':
+  '@halite/config@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/config(@eslint/js@10.0.1(eslint@10.16.0))(typescript-eslint@8.74.0(eslint@10.16.0)(typescript@6.0.3))':
     dependencies:
       '@eslint/js': 10.0.1(eslint@10.16.0)
       typescript-eslint: 8.74.0(eslint@10.16.0)(typescript@6.0.3)
 
-  '@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1)':
+  '@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1)':
     dependencies:
       react: 19.3.1
 
-  '@halite/session@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/session(next@16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))':
+  '@halite/session@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/session(next@16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))':
     dependencies:
       next: 16.5.0(@playwright/test@1.65.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       server-only: 0.0.1
 
-  '@halite/tokens@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/tokens': {}
+  '@halite/tokens@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/tokens': {}
 
-  '@halite/ui@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/ui(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@halite/ui@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/ui(@halite/icons@https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@halite/icons': https://codeload.github.com/ensui-dev/halite-common/tar.gz/c5aa36ca09367facf98f3aad86dd2b892c017e5e#path:web/packages/icons(react@19.3.1)
+      '@halite/icons': https://codeload.github.com/ensui-dev/halite-common/tar.gz/511787964d571e4135d5c80a43bc4d031fd3be50#path:web/packages/icons(react@19.3.1)
       react: 19.3.1
       react-aria-components: 1.23.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-dom: 19.3.1(react@19.3.1)
