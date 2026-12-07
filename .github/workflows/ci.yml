@@ -82,6 +82,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The @halite packages come from one halite-common commit on GitHub, never a registry.
       - run: pnpm sources
+      # The API's types are generated from its OpenAPI document (checked by the Rust tests).
+      - run: pnpm api:check
       - run: pnpm check
       # Fails on high or critical advisories; also runs weekly with the schedule.
       - run: pnpm audit --audit-level high

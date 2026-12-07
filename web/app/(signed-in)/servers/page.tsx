@@ -1,12 +1,12 @@
 import { EmptyState, ErrorPanel, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { read } from "@/lib/api";
+import { read, type Api } from "@/lib/api";
 import styles from "./servers.module.css";
 
 export const metadata: Metadata = { title: "Servers" };
 
-type Server = { name: string; online: boolean; host_version: string | null; last_seen: number | null };
+type Server = Api["Server"];
 
 export default function ServersPage() {
   return (

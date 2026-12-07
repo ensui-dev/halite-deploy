@@ -11,3 +11,8 @@ strictPeerDependencies: true
 # optimized here, and without it the build is plain JavaScript, built once for every release.
 ignoredOptionalDependencies:
   - sharp
+# openapi-typescript (generates lib/api/schema.d.ts) asks for TypeScript 5; it only uses the
+# compiler's printer, which TypeScript 6 keeps. `pnpm api:check` proves the output each run.
+peerDependencyRules:
+  allowedVersions:
+    openapi-typescript>typescript: "6"

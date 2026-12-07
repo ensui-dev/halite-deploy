@@ -1,0 +1,2 @@
+# Words the doc-comment lint accepts without backticks ("..": and the defaults).
+doc-valid-idents = ["OpenAPI", "ETags", ".."]

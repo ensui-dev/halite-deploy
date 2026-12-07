@@ -4,7 +4,14 @@ import type { ApiProblem } from "@halite/session";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
-export type Me = { login: string; role: "viewer" | "deployer" | "admin" };
+import type { components } from "./schema";
+
+/**
+ * The API's answers, generated from its OpenAPI document (`openapi.json`, written by the Rust
+ * app's tests): `pnpm api` regenerates `schema.d.ts`, and CI fails if either is stale.
+ */
+export type Api = components["schemas"];
+export type Me = Api["Me"];
 
 /**
  * A GET from the API as the person viewing the page. Signed out (an expired session) goes to

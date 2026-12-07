@@ -1,7 +1,7 @@
 import shared from "@halite/config/eslint";
 
 export default [
-  { ignores: ["node_modules/", ".next/", "next-env.d.ts", "playwright-report/", "test-results/"] },
+  { ignores: ["node_modules/", ".next/", "next-env.d.ts", "playwright-report/", "test-results/", "lib/api/schema.d.ts"] },
   ...shared,
   // Node scripts and test tooling.
   {
