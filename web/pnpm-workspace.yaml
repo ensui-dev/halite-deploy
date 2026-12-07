@@ -1,0 +1,9 @@
+# Exact versions only; an upgrade is a pull request naming what it fixes.
+savePrefix: ""
+# Don't install packages published less than a day ago (a compromised release is usually
+# caught within hours).
+minimumReleaseAge: 1440
+# The @halite packages come only from a halite-common tag, listed in package.json. Never let pnpm
+# fill in a missing peer on its own: it would look on the public registry, where @halite isn't ours.
+autoInstallPeers: false
+strictPeerDependencies: true

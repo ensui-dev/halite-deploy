@@ -58,6 +58,39 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  web:
+    name: web pages (types, lint, sources, audit, build, CSP in a browser)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # The @halite packages come from one halite-common commit on GitHub, never a registry.
+      - run: pnpm sources
+      - run: pnpm check
+      # Fails on high or critical advisories; also runs weekly with the schedule.
+      - run: pnpm audit --audit-level high
+      - run: pnpm build
+        env:
+          HALITE_SESSION_COOKIE: halite
+      # Loads every page in Chromium against a stand-in API and fails on any CSP violation.
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm e2e
+
   deny:
     name: licences, advisories, sources
     runs-on: ubuntu-24.04
