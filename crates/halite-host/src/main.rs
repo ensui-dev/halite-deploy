@@ -13,7 +13,7 @@
 //! - `halite-host project set <name> [same options] [--clear KEY]…`
 //! - `halite-host project remove <name> [--yes]`
 //!
-//! Joining a control plane (as root, with the command `halite-deploy host add` printed):
+//! Joining a control plane (as root, with the command `halite-deploy servers add` printed):
 //! - `halite-host enrol --server HOST:PORT --token hl1_… --ca-sha256 HEX [--config PATH]`
 //!
 //! Break glass, for when the control plane is unavailable (same driver, same project
@@ -154,7 +154,7 @@ fn try_parse(args: &[String]) -> Result<Command, String> {
                 (p.server.clone(), p.token.as_deref(), p.ca_sha256.clone())
             else {
                 return Err(
-                    "enrol needs --server, --token and --ca-sha256 (from `halite-deploy host add`)".into()
+                    "enrol needs --server, --token and --ca-sha256 (from `halite-deploy servers add`)".into(),
                 );
             };
             let token = token.parse().map_err(|e: halite_deploy_proto::InvalidValue| e.to_string())?;

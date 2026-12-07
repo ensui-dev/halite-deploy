@@ -22,7 +22,7 @@ sudoedit /etc/halite-deploy/config.toml       # set public_url and hosts.address
 sudo ./install-deploy.sh --admin <your-login> # starts the service, prints your one-time setup link
 ```
 
-Admin commands run as the service user: `sudo -u halite-deploy halite-deploy host add <server> --config /etc/halite-deploy/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the host port in the firewall only to your hosts' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
+Admin commands run as the service user: `sudo -u halite-deploy halite-deploy servers add <server> --config /etc/halite-deploy/config.toml` (they refuse to run as root, which would leave root-owned files the service can't use). Open the host port in the firewall only to your hosts' addresses; publish the dashboard (loopback) through the Cloudflare Tunnel.
 
 ## Installing the host on a server
 
@@ -32,7 +32,7 @@ Each release (tag `vX.Y.Z`) has static Linux builds for x86-64 and arm64. On the
 tar -xzf halite-host-vX.Y.Z-linux-x86_64.tar.gz && cd halite-host-vX.Y.Z-linux-x86_64
 sha256sum -c ../SHA256SUMS --ignore-missing
 sudo ./install.sh --user deploy        # the account that owns the projects' checkouts and scripts
-sudo halite-host enrol --server … --token … --ca-sha256 …   # the command `halite-deploy host add` printed
+sudo halite-host enrol --server … --token … --ca-sha256 …   # the command `halite-deploy servers add` printed
 sudoedit /etc/halite-host/config.toml # add projects; then: halite-host check, systemctl restart halite-host
 ```
 

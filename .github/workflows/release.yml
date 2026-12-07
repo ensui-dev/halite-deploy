@@ -109,5 +109,5 @@ jobs:
         run: |
           cat halite-*.sha256 > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$REPO" --title "Halite Deploy $GITHUB_REF_NAME" \
-            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\`. Host on each server: unpack halite-host-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy host add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
+            --notes "Static Linux builds (x86-64 and arm64). Control plane: unpack halite-deploy-*, then \`sudo ./install-deploy.sh --admin <login>\`. Host on each server: unpack halite-host-*, then \`sudo ./install.sh --user <account>\` and the enrol command from \`halite-deploy servers add\`. Verify with \`sha256sum -c SHA256SUMS\`." \
             halite-*.tar.gz SHA256SUMS

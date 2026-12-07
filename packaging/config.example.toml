@@ -5,7 +5,7 @@
 # managed by systemd (StateDirectory=halite-host).
 state_dir = "/var/lib/halite-host"
 
-# `halite-host enrol` (the command printed by `halite-deploy host add`) fills in this
+# `halite-host enrol` (the command printed by `halite-deploy servers add`) fills in this
 # section and writes the files it names.
 [server]
 # The control plane's host port, and the name on its certificate.

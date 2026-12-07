@@ -214,7 +214,7 @@ port=$(sed -n 's/^listen = "[^"]*:\([0-9]*\)".*/\1/p' "$config" | tail -1)
 say ""
 say "Remember: open the host port${port:+ ($port)} in the firewall only to your hosts' addresses (IPv4 and IPv6)."
 say "Admin commands run as the service user, e.g.:"
-say "  sudo -u $user halite-deploy host add <server> --config $config"
+say "  sudo -u $user halite-deploy servers add <server> --config $config"
 say "Restore a backup as root: sudo halite-deploy restore <backup dir> --config $config"
 say "Backups run daily into /var/lib/halite-deploy/backups; copy them off this server too, encrypted"
 say "(each holds the CA key and secret.key)."

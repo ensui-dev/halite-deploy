@@ -8,12 +8,12 @@
 //! - `halite-deploy audit [--limit N] [--config PATH]`: the latest audit events (default 50)
 //!
 //! Hosts (servers running halite-host):
-//! - `halite-deploy host add <name> [--config PATH]`: register a server and print its
+//! - `halite-deploy servers add <name> [--config PATH]`: register a server and print its
 //!   one-time enrolment command (valid 15 minutes)
-//! - `halite-deploy host token <name> [--config PATH]`: a new enrolment command, to enrol
+//! - `halite-deploy servers token <name> [--config PATH]`: a new enrolment command, to enrol
 //!   the same server again (e.g. after reinstalling it)
-//! - `halite-deploy host list [--config PATH]`
-//! - `halite-deploy host revoke <name> [--config PATH]`: stop accepting it (a connected
+//! - `halite-deploy servers list [--config PATH]`
+//! - `halite-deploy servers revoke <name> [--config PATH]`: stop accepting it (a connected
 //!   host is disconnected within seconds)
 //!
 //! The hosts' certificate authority:
@@ -277,8 +277,8 @@ fn parse(args: &[String]) -> Command {
                 _ => Command::Usage,
             }
         }
-        // `agent` until 0.7, accepted until the next release (D106).
-        [cmd, sub, rest @ ..] if cmd == "host" || cmd == "agent" => {
+        // `agent` until 0.7, accepted until the next release (D106); `servers` as in the design.
+        [cmd, sub, rest @ ..] if cmd == "servers" || cmd == "agent" => {
             let (action, rest) = match (sub.as_str(), rest) {
                 ("list", rest) => (Some(HostAction::List), rest),
                 (verb @ ("add" | "token" | "revoke"), [name, rest @ ..]) => {
@@ -387,7 +387,7 @@ async fn ca_command(config: &Config, rotate: bool) -> Result<(), String> {
         "Next:\n  1. Start the control plane: systemctl start halite-deploy\n  \
          2. Run each command above on its server, as root. The host picks up its new certificate\n     \
          on its next reconnect (within about a minute); no restart needed. Until then it can't connect.\n     \
-         An expired command can be printed again with: halite-deploy host token <name>\n  \
+         An expired command can be printed again with: halite-deploy servers token <name>\n  \
          3. When every host is back, delete {} (it holds the old CA key; the backups keep a copy).",
         aside.display()
     );
@@ -513,7 +513,7 @@ async fn registry_command(config: &Config, action: RegistryAction) -> Result<(),
 fn usage() -> String {
     format!(
         "usage: {0} --version\n       {0} check [--config PATH]\n       {0} serve [--config PATH]\n       \
-         {0} host add|token|revoke <name> [--config PATH]\n       {0} host list [--config PATH]\n       \
+         {0} servers add|token|revoke <name> [--config PATH]\n       {0} servers list [--config PATH]\n       \
          {0} chain add <name> <project> <project>... [--config PATH]   (first stage first)\n       \
          {0} chain list|remove [<name>] [--config PATH]\n       \
          {0} chain gates <name> --approver admin|deployer --min-hours N [--config PATH]   (N: 0-720)\n       \
@@ -730,7 +730,7 @@ async fn host_command(config: &Config, action: HostAction) -> Result<(), String>
         HostAction::List => {
             let all = hosts::list(&pool).await.map_err(|e| e.to_string())?;
             if all.is_empty() {
-                println!("No hosts yet: add one with `halite-deploy host add <name>`.");
+                println!("No hosts yet: add one with `halite-deploy servers add <name>`.");
             }
             for a in &all {
                 println!("{}", describe(a));
@@ -1061,7 +1061,7 @@ mod tests {
             Command::Serve { config: PathBuf::from("/a") }
         );
         assert_eq!(
-            parse(&args(&["host", "add", "prod", "--config", "/a"])),
+            parse(&args(&["servers", "add", "prod", "--config", "/a"])),
             Command::Host { config: PathBuf::from("/a"), action: HostAction::Add("prod".parse().unwrap()) }
         );
         assert_eq!(
@@ -1114,19 +1114,24 @@ mod tests {
         );
         assert_eq!(parse(&args(&["ca", "burn"])), Command::Usage);
         assert_eq!(
-            parse(&args(&["host", "list"])),
+            parse(&args(&["servers", "list"])),
             Command::Host { config: PathBuf::from(config::DEFAULT_PATH), action: HostAction::List }
+        );
+        assert_eq!(
+            parse(&args(&["agent", "list"])),
+            Command::Host { config: PathBuf::from(config::DEFAULT_PATH), action: HostAction::List },
+            "the 0.7 name, for one release"
         );
         for bad in [
             &[][..],
             &["run"],
             &["serve", "x"],
             &["--version", "x"],
-            &["host"],
-            &["host", "add"],
-            &["host", "add", "Bad Name"],
-            &["host", "remove", "x"],
-            &["host", "list", "x"],
+            &["servers"],
+            &["servers", "add"],
+            &["servers", "add", "Bad Name"],
+            &["servers", "remove", "x"],
+            &["servers", "list", "x"],
         ] {
             assert_eq!(parse(&args(bad)), Command::Usage, "{bad:?}");
         }

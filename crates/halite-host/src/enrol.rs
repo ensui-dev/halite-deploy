@@ -1,5 +1,5 @@
 //! `halite-host enrol`: joins this server to a control plane with the one-time command
-//! printed by `halite-deploy host add`.
+//! printed by `halite-deploy servers add`.
 //!
 //! 1. Generates a key here (it never leaves the server) and a certificate request.
 //! 2. Connects without a client certificate, trusting the control plane only if its
@@ -262,7 +262,7 @@ pub async fn enrol(request: &Request) -> Result<Report, EnrolError> {
     let fingerprint = request.ca_sha256.to_lowercase();
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(EnrolError::Arguments(
-            "--ca-sha256 must be 64 hex digits (copy it from `halite-deploy host add`)".into(),
+            "--ca-sha256 must be 64 hex digits (copy it from `halite-deploy servers add`)".into(),
         ));
     }
     let request = Request { ca_sha256: fingerprint, ..request.clone() };

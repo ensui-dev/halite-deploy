@@ -284,7 +284,7 @@ pub enum HostMessage {
     /// First message of an enrolment connection (no client certificate yet): a one-time
     /// token and a certificate request for a key the host generated itself.
     Enrol {
-        /// The one-time token from `halite-deploy host add`.
+        /// The one-time token from `halite-deploy servers add`.
         token: Token,
         /// Certificate signing request (PEM) for the host's new key.
         csr: Pem,
