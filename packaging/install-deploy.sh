@@ -200,10 +200,14 @@ if [ -f "$here/web/app/server.js" ] && [ -x "$here/web/node/bin/node" ]; then
     (umask 0027 && head -c 36 /dev/urandom | base64 | tr -d '\n=' > "$secret")
     say "made the pages' shared secret in $secret"
   fi
+  # Readable by root and the control plane's group ($user, halite-deploy), which opens it
+  # itself; the pages' service gets it from systemd (LoadCredential, read as root).
   chown root:"$user" "$secret"
   chmod 0640 "$secret"
   if ! grep -q '^ *frontend_secret_file *=' "$config"; then
+    grep -q '^\[web\]' "$config" || die "$config has no [web] section: add one (see $here/deploy.config.example.toml), then run this script again"
     sed -i "/^\[web\]/a frontend_secret_file = \"$secret\"" "$config"
+    grep -q '^ *frontend_secret_file *=' "$config" || die "couldn't set web.frontend_secret_file in $config: set it to \"$secret\" yourself"
     say "set web.frontend_secret_file in $config"
   fi
 
