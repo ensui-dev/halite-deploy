@@ -130,8 +130,10 @@ pub async fn change(
         return Err(ChangeError::Server);
     };
     let set_images = matches!(changes.images, Some(Field::Set(_)));
-    let definition =
-        hub.change_project(p.host_id, &host_project, changes, by).await.map_err(ChangeError::Host)?;
+    let definition = hub
+        .change_project(p.host_id, project, &host_project, changes, by)
+        .await
+        .map_err(ChangeError::Host)?;
     if set_images {
         // An admin's own change, confirmed like an acceptance: no second review (D97 is
         // about lists that come from a host's config).
@@ -174,15 +176,33 @@ pub fn date(at: u64) -> String {
     format!("{day} {name} {year}")
 }
 
-/// "Changed from an app · admin-a · 7 December 2026" for each setting an app changed, keyed
-/// by setting, from a definition's `changed` (JSON).
+/// A date as the design writes it in markers: `7 Dec`, with the year when it isn't `now`'s.
+fn short_date(at: u64, now: u64) -> String {
+    let full = date(at);
+    let mut parts = full.split(' ');
+    let (day, month, year) =
+        (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let month: String = month.chars().take(3).collect();
+    if date(now).ends_with(year) { format!("{day} {month}") } else { format!("{day} {month} {year}") }
+}
+
+/// "Changed in Halite Deploy · admin-a · 7 Dec" for each setting an app changed, keyed by
+/// setting, from a definition's `changed` (JSON). Changes from apps reach a host only through
+/// Halite Deploy until Halite Fleet exists, so the app is Halite Deploy.
 #[must_use]
 pub fn markers(changed_json: Option<&str>) -> std::collections::BTreeMap<String, String> {
+    markers_at(changed_json, crate::ca::unix_now())
+}
+
+fn markers_at(changed_json: Option<&str>, now: u64) -> std::collections::BTreeMap<String, String> {
     let changed: Vec<halite_deploy_proto::AppChange> =
         changed_json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
     changed
         .into_iter()
-        .map(|c| (c.setting.as_str().to_owned(), format!("Changed from an app · {} · {}", c.by, date(c.at))))
+        .map(|c| {
+            let marker = format!("Changed in Halite Deploy · {} · {}", c.by, short_date(c.at, now));
+            (c.setting.as_str().to_owned(), marker)
+        })
         .collect()
 }
 
@@ -226,8 +246,12 @@ mod tests {
         assert_eq!(date(0), "1 January 1970");
         assert_eq!(date(1_796_601_600), "7 December 2026");
         assert_eq!(date(951_782_400), "29 February 2000");
-        let m = markers(Some(r#"[{"setting":"timeout","by":"admin-a","at":1796601600}]"#));
-        assert_eq!(m["timeout"], "Changed from an app · admin-a · 7 December 2026");
+        let json = Some(r#"[{"setting":"timeout","by":"admin-a","at":1796601600}]"#);
+        assert_eq!(markers_at(json, 1_796_700_000)["timeout"], "Changed in Halite Deploy · admin-a · 7 Dec");
+        assert_eq!(
+            markers_at(json, 1_830_000_000)["timeout"],
+            "Changed in Halite Deploy · admin-a · 7 Dec 2026"
+        );
         assert!(markers(None).is_empty());
     }
 

@@ -166,8 +166,23 @@ pub struct Hub {
     job_events: broadcast::Sender<Option<i64>>,
     statuses: Mutex<HashMap<(i64, String), PendingStatus>>,
     project_changes: Mutex<HashMap<u64, (i64, oneshot::Sender<ChangeAnswer>)>>,
+    late_changes: Mutex<HashMap<u64, LateChange>>,
     change_ids: AtomicU64,
 }
+
+/// A change that timed out: a host may still apply it and answer late, and then it's audited
+/// for the person who asked.
+#[derive(Debug)]
+struct LateChange {
+    host_id: i64,
+    project: String,
+    by: String,
+    what: String,
+    since: Instant,
+}
+
+/// How long a timed-out change is remembered for a late answer.
+const LATE_CHANGE_WINDOW: Duration = Duration::from_secs(600);
 
 impl std::fmt::Debug for Hub {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -204,6 +219,7 @@ impl Hub {
             job_events: broadcast::channel(1024).0,
             statuses: Mutex::new(HashMap::new()),
             project_changes: Mutex::new(HashMap::new()),
+            late_changes: Mutex::new(HashMap::new()),
             change_ids: AtomicU64::new(1),
         })
     }
@@ -329,11 +345,19 @@ impl Hub {
     pub async fn change_project(
         &self,
         host_id: i64,
+        target: &str,
         project: &ProjectName,
         changes: halite_deploy_proto::ProjectChanges,
         by: halite_deploy_proto::Login,
     ) -> ChangeAnswer {
         let request_id = self.change_ids.fetch_add(1, Ordering::Relaxed);
+        let late = LateChange {
+            host_id,
+            project: target.to_owned(),
+            by: by.to_string(),
+            what: crate::project_changes::describe(&changes),
+            since: Instant::now(),
+        };
         let (tx, rx) = oneshot::channel();
         self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).insert(request_id, (host_id, tx));
         let message = ServerMessage::ChangeProject { request_id, project: project.clone(), changes, by };
@@ -347,6 +371,11 @@ impl Hub {
             Err(_) => Err(ChangeFailure::Timeout(self.timing.status.as_secs())),
         };
         self.project_changes.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id);
+        if matches!(answer, Err(ChangeFailure::Timeout(_))) {
+            let mut waiting = self.late_changes.lock().unwrap_or_else(PoisonError::into_inner);
+            waiting.retain(|_, l| l.since.elapsed() < LATE_CHANGE_WINDOW);
+            waiting.insert(request_id, late);
+        }
         answer
     }
 
@@ -403,10 +432,35 @@ impl Hub {
             }
             Err(e) => warn!("host {}: cannot record {}'s definition: {e}", host.name, definition.name),
         }
-        self.answer_change(host.id, request_id, Ok(definition));
+        if !self.answer_change(host.id, request_id, Ok(definition)) {
+            self.late_change_applied(host, request_id).await;
+        }
     }
 
-    fn answer_change(&self, host_id: i64, request_id: u64, answer: ChangeAnswer) {
+    /// Audits a change a host applied after the request timed out, for the person who asked.
+    async fn late_change_applied(&self, host: &HostRow, request_id: u64) {
+        let late = {
+            let mut waiting = self.late_changes.lock().unwrap_or_else(PoisonError::into_inner);
+            match waiting.get(&request_id) {
+                Some(l) if l.host_id == host.id => waiting.remove(&request_id),
+                _ => None,
+            }
+        };
+        let Some(late) = late else { return };
+        // The same entry as for a timely answer.
+        let e = Event {
+            actor: &late.by,
+            action: "project.change",
+            target: Some(&late.project),
+            outcome: AuditOutcome::Ok,
+            address: None,
+            detail: Some(&late.what),
+        };
+        audit::record(&self.pool, e).await;
+    }
+
+    /// Answers whoever waits for a change; false if nobody does any more.
+    fn answer_change(&self, host_id: i64, request_id: u64, answer: ChangeAnswer) -> bool {
         let waiter = {
             let mut pending = self.project_changes.lock().unwrap_or_else(PoisonError::into_inner);
             match pending.get(&request_id) {
@@ -414,8 +468,12 @@ impl Hub {
                 _ => None,
             }
         };
-        if let Some((_, tx)) = waiter {
-            let _ = tx.send(answer);
+        match waiter {
+            Some((_, tx)) => {
+                let _ = tx.send(answer);
+                true
+            }
+            None => false,
         }
     }
 

@@ -809,7 +809,7 @@ async fn an_app_changes_a_project_through_its_host() {
         ProjectChanges { timeout: Some(Field::Set("45m".parse().unwrap())), ..ProjectChanges::default() };
     let by: halite_deploy_proto::Login = "admin-a".parse().unwrap();
     assert_eq!(
-        p.hub.change_project(host, &project, changes.clone(), by.clone()).await,
+        p.hub.change_project(host, "vclubroom", &project, changes.clone(), by.clone()).await,
         Err(ChangeFailure::Offline),
         "changes aren't queued"
     );
@@ -819,7 +819,7 @@ async fn an_app_changes_a_project_through_its_host() {
     assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
     let hub = p.hub.clone();
     let (proj, ch, who) = (project.clone(), changes.clone(), by.clone());
-    let asked = tokio::spawn(async move { hub.change_project(host, &proj, ch, who).await });
+    let asked = tokio::spawn(async move { hub.change_project(host, "vclubroom", &proj, ch, who).await });
     let request_id = loop {
         match peer.recv().await {
             ServerMessage::ChangeProject { request_id, project: got, changes: c, by: b } => {
@@ -851,7 +851,7 @@ async fn an_app_changes_a_project_through_its_host() {
 
     let hub = p.hub.clone();
     let (proj, who) = (project.clone(), by.clone());
-    let asked = tokio::spawn(async move { hub.change_project(host, &proj, changes, who).await });
+    let asked = tokio::spawn(async move { hub.change_project(host, "vclubroom", &proj, changes, who).await });
     let request_id = loop {
         match peer.recv().await {
             ServerMessage::ChangeProject { request_id, .. } => break request_id,
@@ -865,6 +865,63 @@ async fn an_app_changes_a_project_through_its_host() {
     })
     .await;
     assert_eq!(asked.await.unwrap(), Err(ChangeFailure::Refused("Nothing to change.".into())));
+}
+
+#[tokio::test]
+async fn a_change_applied_after_the_request_timed_out_is_audited_for_who_asked() {
+    use halite_deploy::hub::ChangeFailure;
+    use halite_deploy_proto::ProjectDefinition;
+    let p = plane(fast()).await;
+    let id = enrol(&p, "prod").await;
+    let host = halite_deploy::hosts::find(&p.pool, &"prod".parse().unwrap()).await.unwrap().id;
+    let mut peer = connect(&p, Some(&id)).await;
+    peer.hello().await;
+    assert_eq!(peer.recv().await, ServerMessage::Welcome { protocol: PROTOCOL_VERSION });
+    let changes: halite_deploy_proto::ProjectChanges =
+        serde_json::from_str(r#"{"timeout":{"set":"45m"}}"#).unwrap();
+    let hub = p.hub.clone();
+    let asked = tokio::spawn(async move {
+        hub.change_project(
+            host,
+            "vclubroom",
+            &"vclubroom".parse().unwrap(),
+            changes,
+            "admin-a".parse().unwrap(),
+        )
+        .await
+    });
+    let request_id = loop {
+        match peer.recv().await {
+            ServerMessage::ChangeProject { request_id, .. } => break request_id,
+            ServerMessage::Ping {} => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(matches!(asked.await.unwrap(), Err(ChangeFailure::Timeout(_))));
+    let definition = ProjectDefinition {
+        name: "vclubroom".parse().unwrap(),
+        display_name: None,
+        description: None,
+        images: vec![],
+        timeout: Some("45m".parse().unwrap()),
+        changed: vec![],
+    };
+    peer.send(&HostMessage::ProjectChanged { request_id, definition }).await;
+    for _ in 0..100 {
+        let found: Option<(String, String)> = sqlx::query_as(
+            "SELECT target, detail FROM audit_log WHERE action = 'project.change' AND actor = 'admin-a'",
+        )
+        .fetch_optional(&p.pool)
+        .await
+        .unwrap();
+        if let Some((target, detail)) = found {
+            assert_eq!(target, "vclubroom");
+            assert!(detail.contains("45m"), "{detail}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the late change wasn't audited");
 }
 
 #[tokio::test]
