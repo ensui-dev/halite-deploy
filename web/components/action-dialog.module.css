@@ -1,0 +1,29 @@
+.reauth {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-2);
+  align-items: flex-start;
+}
+
+.reauth p {
+  margin: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-1);
+}
+
+.input {
+  inline-size: 12ch;
+  min-block-size: var(--halite-size-control-default);
+  padding-inline: var(--halite-space-scale-3);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  color: var(--halite-color-text-default);
+  background: var(--halite-color-surface-input);
+  border: 1px solid var(--halite-color-border-strong);
+  border-radius: var(--halite-radius-control);
+}

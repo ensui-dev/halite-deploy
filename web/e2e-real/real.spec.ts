@@ -46,7 +46,12 @@ test("the pages say what the real API holds", async ({ page }) => {
   await expect(page.getByText("Live: v1.4.2 on prod")).toBeVisible();
   await expect(page.getByRole("region", { name: "Recent jobs" }).locator('a[href^="/jobs/"]')).toHaveCount(3);
 
+  // prod isn't connected: Roll back… says why it's off (pattern 5).
+  await expect(page.getByRole("button", { name: "Roll back to v1.4.1…" })).toBeDisabled();
+  await expect(page.getByText("prod is offline.")).toBeVisible();
+
   await page.goto("/jobs/3");
+  await expect(page.getByRole("button", { name: "Deploy again…" })).toBeVisible();
   await expect(page.getByText("Job 3 · Live before: v1.4.2 · Live after: v1.4.2")).toBeVisible();
   await expect(page.getByText("Health check timed out after 60 s.")).toBeVisible();
   await expect(page.getByText("v1.4.2 is still live.")).toBeVisible();

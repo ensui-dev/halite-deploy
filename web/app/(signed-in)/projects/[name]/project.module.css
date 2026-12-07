@@ -24,3 +24,12 @@
   margin-block: var(--halite-space-scale-2) 0;
   color: var(--halite-color-text-muted);
 }
+
+.hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

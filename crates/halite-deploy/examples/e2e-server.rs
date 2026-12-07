@@ -145,4 +145,11 @@ async fn seed(pool: &PgPool) {
         .execute(pool)
         .await
         .expect("the definitions");
+    // As the server reports: the version before the live one is v1.4.1, so a rollback goes there.
+    sqlx::query(
+        "UPDATE jobs SET previous = 'v1.4.1' WHERE project = 'shop' AND version IN ('v1.4.2', 'v2.0.0')",
+    )
+    .execute(pool)
+    .await
+    .expect("the previous version");
 }
