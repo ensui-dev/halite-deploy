@@ -26,11 +26,19 @@ person's behalf from the same machine. The plan is halite-common's `docs/nextjs-
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm check            # types and lint
+pnpm check            # types, ESLint, stylelint (tokens only) and the Vitest unit tests
 pnpm sources          # @halite packages come from halite-common on GitHub
 pnpm build
 CHROMIUM_PATH=/usr/bin/chromium pnpm e2e   # or let Playwright install its own Chromium
 ```
 
 `pnpm e2e` starts a stand-in API (`e2e/mock-api.mjs`) and the built app; it needs no Rust
-app or database.
+app or database. For every page listed in `e2e/pages.ts` it checks:
+
+- the strict CSP, with no violation (`e2e/csp.spec.ts`);
+- axe (WCAG 2.2 AA) in all four themes: light and dark, each with and without more contrast;
+- the page's JavaScript budget (gzip bytes, set in `e2e/pages.ts`), at most two font files,
+  and layout shift (CLS) under 0.1 (`e2e/quality.spec.ts`).
+
+A new page goes into `e2e/pages.ts` with its budget. Raise a budget only on purpose, in the pull
+request that needs it.
