@@ -4,7 +4,7 @@ members = ["crates/halite-deploy-proto", "crates/halite-host", "crates/halite-de
 exclude = ["prototypes", "fuzz"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
