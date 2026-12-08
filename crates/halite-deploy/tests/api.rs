@@ -670,3 +670,14 @@ async fn ci_uploads_changelogs_and_the_app_reads_them() {
     .unwrap();
     assert_eq!(uploads, 5);
 }
+
+/// Ending a session is the web's Sign out; the app's access token has no session to end.
+#[tokio::test]
+async fn the_app_cannot_end_a_web_session() {
+    let s = site().await;
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
+    let a = post_raw(&s, "/api/v1/session/end", Some(&token), b"{}".to_vec()).await;
+    assert_eq!((a.status, a.body["code"].as_str()), (StatusCode::FORBIDDEN, Some("web_only")));
+    let a = post_raw(&s, "/api/v1/session/end", None, b"{}".to_vec()).await;
+    assert_eq!((a.status, a.body["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_token")));
+}

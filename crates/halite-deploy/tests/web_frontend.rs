@@ -224,3 +224,42 @@ async fn signed_actions_on_the_web_need_a_recent_second_factor() {
     let (status, _) = call(&s, "POST", "/api/v1/session/confirm", Some(&cookie), None).await;
     assert_ne!(status, StatusCode::NO_CONTENT);
 }
+
+/// The web's Sign out ends the forwarded session only, and is audited like the dashboard's own.
+#[tokio::test]
+async fn the_web_signs_its_session_out() {
+    let s = site(Some(SECRET)).await;
+    let (half, cookie, _) = user(&s, "dee", Role::Viewer).await;
+    let sessions = || async {
+        let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM sessions").fetch_one(&s.pool).await.unwrap();
+        n
+    };
+    assert_eq!(sessions().await, 2, "the half-finished sign-in and the full one");
+
+    // The cookie alone (a cross-site request can't know the secret) doesn't sign anyone out.
+    let (status, _) = call(&s, "POST", "/api/v1/session/end", Some(&cookie), None).await;
+    assert_ne!(status, StatusCode::NO_CONTENT);
+    let wrong = "b".repeat(SECRET.len());
+    let (status, body) = call(&s, "POST", "/api/v1/session/end", Some(&cookie), Some(&wrong)).await;
+    assert_eq!((status, body["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_frontend")));
+    assert_eq!(sessions().await, 2);
+
+    let (status, body) = call(&s, "POST", "/api/v1/session/end", Some(&cookie), Some(SECRET)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(sessions().await, 1, "only the caller's session ends");
+    let (status, body) = call(&s, "GET", "/api/v1/me", Some(&cookie), Some(SECRET)).await;
+    assert_eq!((status, body["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_token")));
+
+    // Again, or with a half-finished sign-in: there's no session to end.
+    for c in [cookie.as_str(), half.as_str()] {
+        let (status, body) = call(&s, "POST", "/api/v1/session/end", Some(c), Some(SECRET)).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_token")), "{c}");
+    }
+
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT actor, outcome, detail FROM audit_log WHERE action = 'signout'")
+            .fetch_all(&s.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("dee".to_owned(), "ok".to_owned(), Some("from the web".to_owned()))]);
+}
