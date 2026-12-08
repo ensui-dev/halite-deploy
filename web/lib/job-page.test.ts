@@ -17,6 +17,8 @@ const base: Api["JobDetail"] = {
   abandoned_at: null,
   live_before: "v1.4.2",
   live_after: "v1.5.0",
+  server: "vclubroom-prod-1",
+  running_job: null,
 };
 
 describe("the job page's copy (CD-5)", () => {
