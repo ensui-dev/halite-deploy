@@ -129,7 +129,7 @@ export function resultPanel(job: Detail, viewer: string | undefined): ResultPane
       const reason =
         job.state === "busy"
           ? [`Another job was running on ${job.project}, so nothing ran.`]
-          : [`${job.server} refused${job.message ? `: ${sentence(refusal(job.message))}` : "."}`, `Check \`halite-host\`'s config file on ${job.server}.`];
+          : refusal(job);
       if (job.by === viewer) {
         const what = job.kind === "rollback" ? (job.version ? `Roll back to ${job.version}` : `Roll back ${job.project}`) : `Deploy ${job.version}`;
         return { tone: "calm", glyph: "not-started", first: `${what} didn't start.`, rest: reason.join(" ") };
@@ -144,13 +144,31 @@ export function resultPanel(job: Detail, viewer: string | undefined): ResultPane
   }
 }
 
+const CONFIG = "`halite-host`'s config file";
+
 /**
- * A refusal's reason as pattern 6 words it, the server refusing (J-6): `halite-host`'s "project
- * status-page isn't configured on this host" reads "its `halite-host` doesn't manage this
- * project". Other reasons are the host's own words.
+ * What the page says about a refused job, in sentences (pattern 6, J-6): the server refuses, not
+ * the project. `halite-host`'s own reasons for a setup problem are put in pattern 6's words (the
+ * design review's round 2 decisions); any other reason is the host's own, followed by where to
+ * look. The host's error detail (an OS error, say) isn't shown here.
  */
-export function refusal(message: string): string {
-  return /^project \S+ isn't configured on this host\.?$/.test(message.trim()) ? "its `halite-host` doesn't manage this project" : message;
+export function refusal(job: Pick<Detail, "server" | "project" | "message">): string[] {
+  const { server, project } = job;
+  const message = (job.message ?? "").trim();
+  if (/^project \S+ isn't configured on this host\.?$/.test(message)) {
+    return [`${server} refused: its \`halite-host\` doesn't manage this project.`, `Check ${CONFIG} on ${server}.`];
+  }
+  const candidate = /^\S+ doesn't accept candidate versions such as (\S+): release_candidates isn't set for it in the host's configuration\.?$/.exec(message);
+  if (candidate) {
+    return [`${server} refused: ${project} doesn't take release candidates such as ${candidate[1]}.`, `Set \`release_candidates\` for it in ${CONFIG} on ${server}.`];
+  }
+  if (message.startsWith("cannot start the script")) {
+    return [`${server} couldn't start ${project}'s deploy script.`, `Check its path and permissions in ${CONFIG} on ${server}.`];
+  }
+  if (message.startsWith("the host can't record this job")) {
+    return [`${server} couldn't record the job, so it didn't run it.`, `Check the disk and \`halite-host\`'s state folder on ${server}.`];
+  }
+  return [`${server} refused${message ? `: ${sentence(message)}` : "."}`, `Check ${CONFIG} on ${server}.`];
 }
 
 /** Nothing ran: rejected or busy (pattern 6's "Not started"). */

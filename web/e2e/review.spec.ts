@@ -247,6 +247,19 @@ test("a rejected job names the server and the program; a rollback names its vers
   await expect(page.locator("main p", { hasText: "vclubroom-prod-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
   await expect(page.getByText("Check halite-host's config file on vclubroom-prod-1.")).toBeVisible();
   await expect(page.locator("code", { hasText: "halite-host" }).first()).toHaveCSS("font-family", /mono/i);
+  // halite-host's other setup refusals, in pattern 6's words (round 2 decisions).
+  for (const [id, words] of [
+    [62, "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set release_candidates for it in halite-host's config file on vclubroom-prod-1."],
+    [63, "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in halite-host's config file on vclubroom-prod-1."],
+    [64, "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and halite-host's state folder on vclubroom-prod-1."],
+  ] as const) {
+    await page.goto(`/jobs/${id}`);
+    await expect(page.locator("main p", { hasText: words })).toHaveText(words);
+  }
+  // The host's own error is in the output, not the panel.
+  await page.goto("/jobs/63");
+  await expect(page.getByRole("log", { name: "Output" })).toContainText("Permission denied (os error 13)");
+  await expect(page.locator("main p", { hasText: "os error" })).toHaveCount(0);
   await page.goto("/jobs/57");
   await expect(page.getByRole("heading", { level: 1, name: "Roll back vclubroom-prod to v1.4.1" })).toBeVisible();
   await expect(page.getByText("Rolled back to v1.4.1. vclubroom-prod is running v1.4.1.")).toBeVisible();
