@@ -541,3 +541,23 @@ test("History's What takes the spare width: a long title takes two lines at most
     await request.get(`${MOCK}/rich/off`);
   }
 });
+
+test("a hovered title underlines its version and project too (R-1)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    const link = page.getByRole("table").getByRole("link", { name: "Deploy v1.5.0 to vclubroom-prod" }).first();
+    await link.hover();
+    const decorations = await link.evaluate((a) => {
+      const line = getComputedStyle(a).textDecorationLine;
+      const parts = [...a.querySelectorAll("span")].filter((s) => getComputedStyle(s).display === "inline-block");
+      return { link: line, parts: parts.map((s) => getComputedStyle(s).textDecorationLine) };
+    });
+    expect(decorations.link).toContain("underline");
+    expect(decorations.parts.length).toBeGreaterThan(0);
+    for (const part of decorations.parts) expect(part).toContain("underline");
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});

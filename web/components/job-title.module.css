@@ -1,10 +1,13 @@
 /* A title breaks at its spaces first; a long version or name breaks inside only as a last resort (Z-2). */
 .title {
   overflow-wrap: normal;
+  text-decoration: inherit;
 }
 
+/* A link's underline doesn't reach into inline blocks: each part draws its own, from the link's (R-1). */
 .part {
   display: inline-block;
+  text-decoration: inherit;
   max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
