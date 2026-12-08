@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
     --admin) [ $# -ge 2 ] || die "--admin needs a login"; admin=$2; shift ;;
     --binary) [ $# -ge 2 ] || die "--binary needs a path"; binary=$2; shift ;;
     --no-start) start=0 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
