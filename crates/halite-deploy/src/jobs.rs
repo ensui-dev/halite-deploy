@@ -54,7 +54,8 @@ pub struct JobRow {
     pub project: String,
     /// `deploy` or `rollback`.
     pub action: String,
-    /// The release, for deploys.
+    /// The release, for deploys; for rollbacks since 0.10.1, the version it was asked to
+    /// return to (the previous version recorded when it was requested, if any).
     pub version: Option<String>,
     /// Whether the major-version confirmation was given.
     pub major: bool,
@@ -114,8 +115,13 @@ pub enum StartError {
         project: String,
     },
     /// Another job for this project hasn't finished.
-    #[error("another job for {0} hasn't finished yet")]
-    Busy(String),
+    #[error("another job for {project} hasn't finished yet")]
+    Busy {
+        /// The project.
+        project: String,
+        /// The unfinished job, if it was still there when looked up.
+        job: Option<i64>,
+    },
     /// The connection dropped before the command could be sent.
     #[error("host {0} disconnected before the job could be sent")]
     NotSent(String),
@@ -197,7 +203,8 @@ async fn start_inner(
     }
     let (kind, version, major) = match action {
         Action::Deploy { version, major } => ("deploy", Some(version.to_string()), *major),
-        Action::Rollback => ("rollback", None, false),
+        // The version it returns to, as the API checks it (J-5): shown in titles and file names.
+        Action::Rollback => ("rollback", rollback_target(pool, host_id, project.as_str()).await?, false),
         Action::Export { .. } => ("export", None, false),
         Action::Import { .. } => ("import", None, false),
     };
@@ -216,7 +223,8 @@ async fn start_inner(
     let id = match inserted {
         Ok((id,)) => id,
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            return Err(StartError::Busy(project.to_string()));
+            let job = active(pool, host_id, project.as_str()).await?.map(|j| j.id);
+            return Err(StartError::Busy { project: project.to_string(), job });
         }
         Err(e) => return Err(e.into()),
     };
@@ -322,6 +330,85 @@ pub async fn live_before(pool: &PgPool, job: &JobRow) -> Result<Option<String>, 
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(v,)| v))
+}
+
+/// The version a rollback of the project returns to: the one before the live version, as the
+/// host reported with the last job that changed it (`None` without one).
+///
+/// # Errors
+/// The database error.
+pub async fn rollback_target(
+    pool: &PgPool,
+    host_id: i64,
+    project: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT previous FROM jobs WHERE host_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(host_id)
+    .bind(project)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(v,)| v))
+}
+
+/// The version a job deployed or rolled back to, for titles and file names: a deploy's
+/// version, or a rollback's recorded target. A rollback from before targets were recorded
+/// falls back to what it left live, if it succeeded. `None` when neither is known.
+#[must_use]
+pub fn target_version(job: &JobRow) -> Option<String> {
+    job.version.clone().filter(|v| !v.is_empty()).or_else(|| {
+        (job.action == "rollback" && job.state == "succeeded").then(|| job.live.clone()).flatten()
+    })
+}
+
+/// Another unfinished job (sent, running or lost) of the job's project, not this one.
+///
+/// # Errors
+/// The database error.
+pub async fn other_unfinished(pool: &PgPool, job: &JobRow) -> Result<Option<i64>, sqlx::Error> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM jobs WHERE host_id = $1 AND project = $2 AND id <> $3 \
+         AND state IN ('sent', 'running', 'lost') ORDER BY id DESC LIMIT 1",
+    )
+    .bind(job.host_id)
+    .bind(&job.project)
+    .bind(job.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// The name of the server (host) a job ran on.
+///
+/// # Errors
+/// The database error.
+pub async fn host_name(pool: &PgPool, job: &JobRow) -> Result<String, sqlx::Error> {
+    let (name,): (String,) =
+        sqlx::query_as("SELECT name FROM hosts WHERE id = $1").bind(job.host_id).fetch_one(pool).await?;
+    Ok(name)
+}
+
+/// Output lines from `after` on, at most `limit`, as text for a download: one line each, in the
+/// host's order, with nothing marking the stream (as the web copies them). `None` past the end.
+///
+/// # Errors
+/// The database error.
+pub async fn log_text_page(
+    pool: &PgPool,
+    job_id: i64,
+    after: i64,
+    limit: i64,
+) -> Result<Option<(String, i64, bool)>, sqlx::Error> {
+    let rows = logs_after(pool, job_id, after, limit).await?;
+    let Some(last) = rows.last().map(|r| r.seq) else { return Ok(None) };
+    let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= limit;
+    let mut text = String::with_capacity(rows.iter().map(|r| r.line.len() + 1).sum());
+    for r in &rows {
+        text.push_str(&r.line);
+        text.push('\n');
+    }
+    Ok(Some((text, last, more)))
 }
 
 /// How a job ended, as the host reported it.

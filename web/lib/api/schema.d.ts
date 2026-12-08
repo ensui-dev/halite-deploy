@@ -36,6 +36,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/log.txt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job's whole output as text to save, one line each in the host's order, streamed from
+         *     the database a page at a time. Lines aren't marked by stream (`/log/lines` gives that).
+         */
+        get: operations["log_download"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/log/lines": {
         parameters: {
             query?: never;
@@ -115,6 +135,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** The servers, revoked ones only with `include_revoked=true`. */
         get: operations["servers"];
         put?: never;
         post?: never;
@@ -174,7 +195,10 @@ export interface components {
             started_at: number;
             /** @description Its state. */
             state: components["schemas"]["JobState"];
-            /** @description The version deployed (empty for a rollback). */
+            /**
+             * @description The version deployed, or the one a rollback was asked to return to. An older rollback
+             *     that didn't record it gives what it left live if it succeeded, else it's empty.
+             */
             version: string;
         };
         /** @description A job with the versions live around it, as `GET /jobs/{id}` answers. */
@@ -183,6 +207,14 @@ export interface components {
             live_after: string | null;
             /** @description The version live before it: what the project's previous finished job left live. */
             live_before: string | null;
+            /**
+             * Format: int64
+             * @description Another unfinished job (sent, running or lost) of the same project, if there is one:
+             *     no new job starts for the project until it ends.
+             */
+            running_job: number | null;
+            /** @description The name of the server (host) it ran on. */
+            server: string;
         };
         /**
          * @description What a job does.
@@ -255,6 +287,11 @@ export interface components {
             detail: string;
             /** @description With `validation`: the fields that need a change. */
             errors?: components["schemas"]["FieldError"][] | null;
+            /**
+             * Format: int64
+             * @description With `conflict` because another job of the project hasn't finished: that job's ID.
+             */
+            job_id?: number | null;
             /**
              * Format: int32
              * @description The HTTP status.
@@ -355,7 +392,7 @@ export interface components {
          * @enum {string}
          */
         RoleName: "viewer" | "deployer" | "admin";
-        /** @description A server (revoked ones aren't listed). */
+        /** @description A server (revoked ones are listed only when asked for). */
         Server: {
             /**
              * @deprecated
@@ -373,6 +410,11 @@ export interface components {
             name: string;
             /** @description Whether it's connected now. */
             online: boolean;
+            /**
+             * @description Whether it was revoked (never connects again). Always false unless the list was asked
+             *     for with `include_revoked=true`.
+             */
+            revoked: boolean;
         };
         /**
          * @description Which output stream a line came from.
@@ -466,6 +508,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobDetail"];
+                };
+            };
+            /** @description Not signed in. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There's no such job. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    log_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The job. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The output so far, as a file to save: `Content-Disposition: attachment; filename="deploy-v1.5.0-vclubroom-prod-42.log"` (`rollback-v1.4.1-…` for a rollback, without the version when there's none). */
+            200: {
+                headers: {
+                    /** @description `attachment` with the file name. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain; charset=utf-8": string;
                 };
             };
             /** @description Not signed in. */
@@ -629,7 +714,10 @@ export interface operations {
     };
     servers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Also list revoked servers (`revoked` says which); without it they're left out. */
+                include_revoked?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

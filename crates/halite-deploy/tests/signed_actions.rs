@@ -356,6 +356,15 @@ async fn roles_and_rollback_targets_are_checked() {
     let (status, job) = signed(&s, &deployer, &jti, &phone, &key_id, (rollback, rollback), back, "r-2").await;
     assert_eq!((status, &job["kind"]), (StatusCode::ACCEPTED, &json!("rollback")), "{job}");
     assert!(matches!(next_job(&mut peer).await, ServerMessage::Rollback { .. }));
+    assert_eq!(job["version"], "v1.1.0", "J-5: the version it returns to is recorded");
+
+    // C-4: while it hasn't finished, another job is a conflict naming it.
+    let deploy = "/api/v1/projects/vclubroom/deploy";
+    let body = r#"{"version":"v1.3.0","confirm_major":false}"#;
+    let (status, v) = signed(&s, &deployer, &jti, &phone, &key_id, (deploy, deploy), body, "d-busy").await;
+    assert_eq!((status, &v["code"]), (StatusCode::CONFLICT, &json!("conflict")), "{v}");
+    assert_eq!(v["job_id"], job["id"], "{v}");
+    no_job_sent(&mut peer).await;
 
     // Abandoning is for admins, and only for lost jobs.
     let abandon = format!("/api/v1/jobs/{}/abandon", job["id"]);

@@ -428,7 +428,11 @@ async fn jobs_are_refused_when_offline_unknown_or_busy() {
 
     let first = jobs::start(&p.pool, &p.hub, host_id, &project, &deploy("v1.0.0"), &by).await.unwrap();
     let err = jobs::start(&p.pool, &p.hub, host_id, &project, &deploy("v1.0.1"), &by).await.unwrap_err();
-    assert!(matches!(err, StartError::Busy(_)), "{err}");
+    let in_the_way = i64::try_from(first).ok();
+    assert!(
+        matches!(err, StartError::Busy { job, .. } if job == in_the_way),
+        "names the unfinished job: {err:?}"
+    );
     let _ = peer.recv().await;
     peer.send(&result(first, Outcome::Failed, None)).await;
     wait_state(&p.pool, first, "failed").await;
@@ -449,7 +453,7 @@ async fn a_job_lost_with_its_connection_is_resolved_when_the_host_reports_back()
     drop(peer);
     wait_state(&p.pool, job, "lost").await;
     let err = jobs::start(&p.pool, &p.hub, host_id, &project, &deploy("v2.0.1"), &by).await.unwrap_err();
-    assert!(matches!(err, StartError::Offline(_) | StartError::Busy(_)), "{err}");
+    assert!(matches!(err, StartError::Offline(_) | StartError::Busy { .. }), "{err}");
 
     let mut back = connect(&p, Some(&id)).await;
     back.hello().await;

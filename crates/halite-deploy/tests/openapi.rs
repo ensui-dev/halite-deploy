@@ -30,6 +30,7 @@ fn the_document_describes_the_read_paths() {
         "/api/v1/jobs",
         "/api/v1/jobs/{id}",
         "/api/v1/jobs/{id}/log/lines",
+        "/api/v1/jobs/{id}/log.txt",
     ] {
         assert!(doc["paths"][path]["get"].is_object(), "{path}");
     }
