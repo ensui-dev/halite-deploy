@@ -503,3 +503,18 @@ test("the loading shell's rail already has the Admin section (R-3)", async ({ pa
     await request.get(`${MOCK}/slow/off`);
   }
 });
+
+test("a lost project's last job has its time; waiting and running don't (O-4)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    const projects = page.getByRole("region", { name: "Projects" }).getByRole("table");
+    const lastJob = (project: string) => projects.locator("tbody tr").filter({ has: page.getByRole("link", { name: project, exact: true }) }).locator("td").last();
+    await expect(lastJob("vclubroom-staging")).toHaveText(/^Lost 1\d min ago$/);
+    await expect(lastJob("vclubroom-qa")).toHaveText("Running");
+    await expect(lastJob("vclubroom-production-eu-west-1-blue")).toHaveText("Waiting");
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
