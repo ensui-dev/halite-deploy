@@ -94,8 +94,13 @@ async function tabTo(page: Page, name: string, role: "link" | "button" = "link")
     const shown = await target.evaluateAll((els) => {
       const el = els.find((e) => e === document.activeElement);
       if (!el) return null;
-      const style = getComputedStyle(el);
-      return style.outlineStyle !== "none" || style.boxShadow !== "none";
+      // A row's link rings the whole row (the design review's H-4), so the ring may be the row's.
+      const shows = (e: Element) => {
+        const style = getComputedStyle(e);
+        return style.outlineStyle !== "none" || style.boxShadow !== "none";
+      };
+      const row = el.closest("tr, li");
+      return shows(el) || (row !== null && shows(row));
     });
     if (shown !== null) {
       expect(shown, `focus is visible on "${name}"`).toBe(true);
