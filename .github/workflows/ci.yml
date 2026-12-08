@@ -146,7 +146,8 @@ jobs:
           HALITE_SESSION_COOKIE: halite
       # This job needs the runner's own PostgreSQL programs and Rust, so it stays on the runner
       # and keeps Playwright's Chromium in the cache. The runner image already has Chrome's system
-      # packages; only a cache miss downloads Chromium and installs packages with apt.
+      # libraries, so a cache miss downloads only Chromium: no apt (its mirror can take minutes per
+      # package), and e2e:real compares no screenshots, so Playwright's extra fonts aren't needed.
       - name: Playwright's version
         id: playwright
         working-directory: web
@@ -157,7 +158,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ steps.playwright.outputs.version }}-${{ runner.os }}
       - if: steps.browsers.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install chromium
         working-directory: web
         timeout-minutes: 5
       - run: pnpm e2e:real
