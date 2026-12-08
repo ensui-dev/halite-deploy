@@ -36,12 +36,13 @@ const details = {
 /**
  * Job pages only (never in the lists): halite-host's other refusals (J-6), as the host words
  * them: a release candidate the project doesn't take, a script that couldn't start, a job the
- * host couldn't record.
+ * host couldn't record. lee-m, who the stand-in signs in as, started them, so the panel leads
+ * with "<title> didn't start." as for job 53 (pattern 6).
  */
 const refusals = {
-  62: job(62, { version: "v1.6.0-rc.1", state: "rejected", by: "ana-r", started_at: now - 600, finished_at: now - 600, duration_ms: null, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" }),
-  63: job(63, { state: "rejected", by: "ana-r", started_at: now - 500, finished_at: now - 500, duration_ms: null, message: "cannot start the script: Permission denied (os error 13)" }),
-  64: job(64, { state: "rejected", by: "ana-r", started_at: now - 400, finished_at: now - 400, duration_ms: null, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" }),
+  62: job(62, { version: "v1.6.0-rc.1", state: "rejected", started_at: now - 600, finished_at: now - 600, duration_ms: null, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" }),
+  63: job(63, { state: "rejected", started_at: now - 500, finished_at: now - 500, duration_ms: null, message: "cannot start the script: Permission denied (os error 13)" }),
+  64: job(64, { state: "rejected", started_at: now - 400, finished_at: now - 400, duration_ms: null, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" }),
 };
 const refusalDetail = { live_before: "v2.0.0", live_after: null, server: "vclubroom-prod-1", running_job: null };
 
