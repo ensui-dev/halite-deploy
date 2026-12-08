@@ -182,7 +182,7 @@ test("on a phone the filters are one button and a sheet, with the values in word
   await page.setViewportSize({ width: 390, height: 800 });
   await signIn(page);
   await page.goto("/history?state=failed&by=lee-m");
-  await expect(page.getByText("State: Failed · By: lee-m")).toBeVisible();
+  await expect(page.getByRole("main").getByText("State: Failed · By: lee-m")).toBeVisible();
   await page.getByRole("button", { name: "Filter (2)" }).click();
   const sheet = page.getByRole("dialog", { name: "Filters" });
   await expect(sheet).toBeVisible();
@@ -190,7 +190,7 @@ test("on a phone the filters are one button and a sheet, with the values in word
   await expect(page).toHaveURL(/state=not-started/);
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(sheet).toHaveCount(0);
-  await expect(page.getByText("State: Not started · By: lee-m")).toBeVisible();
+  await expect(page.getByRole("main").getByText("State: Not started · By: lee-m")).toBeVisible();
 });
 
 test("at medium widths History keeps the table and puts Project, By and Took behind Columns (H-9)", async ({ page }) => {
