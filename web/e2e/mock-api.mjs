@@ -1,6 +1,7 @@
 // A stand-in for the Rust app's API, for the end-to-end tests: it answers only with the right
 // frontend secret and session cookie, as the real one does.
 import { createServer } from "node:http";
+import { richDetail, richJobs, richLog, richProjects } from "./mock-rich.mjs";
 
 const secret = process.env.HALITE_FRONTEND_SECRET;
 const cookie = `${process.env.HALITE_SESSION_COOKIE}=e2e-session`;
@@ -95,7 +96,7 @@ const answers = {
 const calls = {};
 
 // Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
-const control = { finished: false, down: false };
+const control = { finished: false, down: false, rich: false };
 const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "dee", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
 function controlled(url, body) {
   if (!control.finished) return body;
@@ -125,6 +126,52 @@ function post(url, req, send) {
   });
 }
 
+/** Answers from the rich data (mock-rich.mjs), errors on purpose, and empty job lists for other filters. */
+function richAnswer(url, res) {
+  const u = new URL(url, "http://mock");
+  const detail = /^\/api\/v1\/jobs\/(\d+)$/.exec(u.pathname);
+  if (detail && richDetail(Number(detail[1]))) return richDetail(Number(detail[1]));
+  const lines = /^\/api\/v1\/jobs\/(\d+)\/log\/lines$/.exec(u.pathname);
+  if (lines && richDetail(Number(lines[1]))) {
+    const id = Number(lines[1]);
+    const after = Number(u.searchParams.get("after_seq") ?? -1);
+    const page = richLog(id).filter((l) => l.seq > after).slice(0, 1000);
+    const state = richDetail(id).state;
+    const running = state === "sent" || state === "running" || state === "lost";
+    return { lines: page, next_seq: page.at(-1)?.seq ?? after, done: !running && page.length < 1000 };
+  }
+  const file = /^\/api\/v1\/jobs\/(\d+)\/log\.txt$/.exec(u.pathname);
+  if (file) {
+    const id = Number(file[1]);
+    const all = richDetail(id) ? richLog(id) : (answers[`/api/v1/jobs/${id}/log/lines?after_seq=-1`]?.lines ?? null);
+    if (!all) return undefined;
+    const j = richDetail(id) ?? answers[`/api/v1/jobs/${id}`];
+    const name = j.kind === "rollback" ? ["rollback", j.version, j.project, id] : ["deploy", j.version, j.project, id];
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-disposition": `attachment; filename="${name.filter(Boolean).join("-")}.log"` });
+    res.end(all.map((l) => l.text).join("\n") + "\n");
+    return "handled";
+  }
+  if (u.pathname === "/api/v1/jobs") {
+    const project = u.searchParams.get("project");
+    if (project === "broken") return undefined; // answered 500 below
+    if (project === "unreachable") {
+      res.socket?.destroy();
+      return "handled";
+    }
+    if (control.rich) {
+      const states = u.searchParams.get("state")?.split(",");
+      const by = u.searchParams.get("requested_by");
+      const before = Number(u.searchParams.get("before") ?? Infinity);
+      const items = richJobs.filter((j) => (!project || j.project === project) && (!states || states.includes(j.state)) && (!by || j.by === by) && j.id < before);
+      const page = items.slice(0, 6);
+      return { items: page, next: items.length > 6 ? String(page.at(-1).id) : null };
+    }
+    if (!(url in answers)) return { items: [], next: null };
+  }
+  if (control.rich && u.pathname === "/api/v1/projects") return richProjects;
+  return undefined;
+}
+
 createServer((req, res) => {
   const send = (status, body) => {
     if (status === 204) {
@@ -139,11 +186,14 @@ createServer((req, res) => {
     control[switched[1]] = switched[2] === "on";
     return send(200, control);
   }
-  if (control.down) return send(503, { code: "unavailable", detail: "Halite Deploy is restarting." });
+  if (control.down || /[?&]project=broken(&|$)/.test(req.url ?? "")) return send(503, { code: "unavailable", detail: "Halite Deploy is restarting." });
   if (req.headers["halite-frontend-secret"] !== secret) return send(401, { code: "invalid_frontend" });
   if (!(req.headers.cookie ?? "").split("; ").includes(cookie)) return send(401, { code: "invalid_token" });
   const url = req.url ?? "";
   if (req.method === "POST") return post(url, req, send);
+  const rich = richAnswer(url, res);
+  if (rich === "handled") return;
+  if (rich !== undefined) return send(200, rich);
   const answer = answers[url];
   calls[url] = (calls[url] ?? 0) + 1;
   const body = controlled(url, typeof answer === "function" ? answer(calls[url] - 1) : answer);

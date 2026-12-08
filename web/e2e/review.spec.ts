@@ -103,3 +103,100 @@ test("the overview's rows, projects and servers read as CD-2 draws them (O-1, O-
   await expect(projects.getByRole("row", { name: /shop prod v1\.4\.2 Succeeded/ })).toBeVisible();
   await expect(page.getByText("3 servers: 1 online, 1 offline, 1 revoked. See the servers")).toBeVisible();
 });
+
+test("History's columns stay on one line, and the long ones give way (H-1)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    const rows = page.getByRole("table").getByRole("row");
+    await expect(rows.nth(1)).toBeVisible();
+    const cells = await page.getByRole("table").locator("tbody tr").first().locator("td").evaluateAll((tds) => tds.map((td) => getComputedStyle(td).whiteSpace));
+    // What, Project (its name truncates), State, By, When, Took.
+    expect(cells.slice(2)).toEqual(["nowrap", "nowrap", "nowrap", "nowrap"]);
+    const project = page.getByRole("table").getByTitle("vclubroom-production-eu-west-1-blue");
+    await expect(project).toHaveCSS("text-overflow", "ellipsis");
+    // A one-line row is the compact control height plus its padding, not doubled.
+    const height = await page.getByRole("row", { name: /Deploy v1\.5\.0 to vclubroom-prod Succeeded/ }).evaluate((tr) => tr.getBoundingClientRect().height);
+    expect(height).toBeLessThan(50);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("History's filter bar stays when the list fails to load (H-2)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/history?project=broken");
+  await expect(page.getByRole("alert")).toContainText("Halite Deploy had a problem");
+  await expect(page.getByLabel("Project")).toHaveValue("broken");
+  await page.getByLabel("Project").selectOption("shop");
+  await expect(page).toHaveURL(/\?project=shop$/);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("Show older jobs adds the next page below and keeps the place in the URL (H-5)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    const links = page.getByRole("table").locator("tbody a");
+    await expect(links).toHaveCount(6);
+    const more = page.getByRole("button", { name: "Show older jobs" });
+    await more.click();
+    await expect(links).toHaveCount(11);
+    await expect(page).toHaveURL(/before=55$/);
+    await expect(page.getByRole("table").getByRole("link", { name: "Deploy v1.4.3 to vclubroom-prod" })).toBeVisible();
+    // The button is gone (no more pages): focus moved to the first new row.
+    await expect(page.getByRole("table").getByRole("link", { name: "Deploy v2.0.0 to vclubroom-prod" })).toBeFocused();
+    // A reload comes back to the same list.
+    await page.reload();
+    await expect(links).toHaveCount(11);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("By applies on Enter, not per keystroke (H-6)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/history");
+  const by = page.getByLabel("By");
+  await expect(by).toHaveAttribute("placeholder", "A login, for example lee-m");
+  await by.pressSequentially("le");
+  await page.waitForTimeout(600);
+  await expect(page).toHaveURL(/\/history$/);
+  await by.pressSequentially("e-m");
+  await by.press("Enter");
+  await expect(page).toHaveURL(/\?by=lee-m$/);
+  await expect(page.getByRole("heading", { name: "No jobs match these filters." })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(/\/history$/);
+});
+
+test("on a phone the filters are one button and a sheet, with the values in words (H-7)", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await signIn(page);
+  await page.goto("/history?state=failed&by=lee-m");
+  await expect(page.getByText("State: Failed · By: lee-m")).toBeVisible();
+  await page.getByRole("button", { name: "Filter (2)" }).click();
+  const sheet = page.getByRole("dialog", { name: "Filters" });
+  await expect(sheet).toBeVisible();
+  await sheet.getByLabel("State").selectOption({ label: "Not started" });
+  await expect(page).toHaveURL(/state=not-started/);
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByText("State: Not started · By: lee-m")).toBeVisible();
+});
+
+test("at medium widths History keeps the table and puts Project, By and Took behind Columns (H-9)", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 800 });
+  await signIn(page);
+  await page.goto("/history");
+  const table = page.getByRole("table");
+  await expect(table).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "What" })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Project" })).toBeHidden();
+  await page.getByText("Columns", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "Project" }).check();
+  await expect(table.getByRole("columnheader", { name: "Project" })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Took" })).toBeHidden();
+});

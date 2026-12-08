@@ -1,0 +1,88 @@
+/* While a filter change loads, the old rows stay, dimmed (H-8). */
+.busy {
+  opacity: 0.6;
+  transition: opacity var(--halite-motion-transition-feedback-duration) var(--halite-motion-transition-feedback-easing);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-2);
+}
+
+/* [Columns] (pattern 8): only at medium widths, where Project, By and Took start hidden. */
+.columns {
+  display: none;
+  position: relative;
+  align-self: flex-end;
+}
+
+.columnsButton {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--halite-size-control-compact);
+  padding-inline: var(--halite-space-inset-control-inline);
+  font-size: var(--halite-type-label-size);
+  font-weight: var(--halite-type-label-weight);
+  color: var(--halite-color-text-default);
+  list-style: none;
+  cursor: pointer;
+  border: 1px solid var(--halite-color-border-strong);
+  border-radius: var(--halite-radius-full);
+}
+
+.columnsButton::-webkit-details-marker {
+  display: none;
+}
+
+.columnsButton:hover {
+  background: var(--halite-color-surface-container);
+}
+
+.columnsMenu {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-1);
+  min-inline-size: 10rem;
+  margin: var(--halite-space-scale-1) 0 0;
+  padding: var(--halite-space-scale-2) var(--halite-space-scale-3);
+  background: var(--halite-color-surface-raised);
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
+
+.columnChoice {
+  display: flex;
+  gap: var(--halite-space-inline);
+  align-items: center;
+  min-block-size: var(--halite-size-target-web);
+}
+
+.hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.failed {
+  margin: var(--halite-space-scale-2) 0 0;
+  color: var(--halite-color-text-muted);
+}
+
+@media (width >= 600px) and (width < 840px) {
+  .columns {
+    display: block;
+  }
+
+  .hide-project .project,
+  .hide-by .by,
+  .hide-took .took {
+    display: none;
+  }
+}

@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
 import { FilterBar } from "@/components/filter-bar";
+import { PendingProvider } from "@/components/pending";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
 import { read, type Api } from "@/lib/api";
@@ -18,9 +19,11 @@ export default function ProjectsPage({ searchParams }: { searchParams: Promise<Q
   return (
     <>
       <PageHeader title="Projects" />
-      <Suspense fallback={<Skeleton rows={5} label="Loading projects" />}>
-        <ProjectList searchParams={searchParams} />
-      </Suspense>
+      <PendingProvider>
+        <Suspense fallback={<Skeleton rows={5} label="Loading projects" />}>
+          <ProjectList searchParams={searchParams} />
+        </Suspense>
+      </PendingProvider>
     </>
   );
 }
@@ -49,13 +52,15 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
         filters={[
           { kind: "select", name: "server", label: "Server", all: "All servers", options: servers.map((s) => ({ value: s, label: s })) },
           { kind: "select", name: "state", label: "Last job", all: "Any state", options: STATE_FILTERS },
-          { kind: "search", name: "q", label: "Search projects" },
+          { kind: "search", name: "q", label: "Search projects", apply: "pause" },
         ]}
+        values={query}
       />
       {shown.length === 0 ? (
         <EmptyState title="No projects match these filters." action={<TextLink href="/projects">Clear filters</TextLink>} />
       ) : (
         <>
+          <div className={`${styles.panel} ${styles.tableOnly}`}>
           <table className={styles.table}>
             <thead>
               <tr>
@@ -82,6 +87,8 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               ))}
             </tbody>
           </table>
+          </div>
+          <div className={`${styles.panel} ${styles.listOnly}`}>
           <ul className={styles.list}>
             {shown.map((p) => (
               <li key={p.name} className={styles.item}>
@@ -100,6 +107,7 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               </li>
             ))}
           </ul>
+          </div>
         </>
       )}
     </>

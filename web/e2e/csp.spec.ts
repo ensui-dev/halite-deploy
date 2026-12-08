@@ -101,9 +101,10 @@ test("the history page names jobs by their action and pages back", async ({ page
   await expect(table.getByRole("link", { name: "Roll back shop" })).toBeVisible();
   await expect(table.getByText("Not started")).toBeVisible();
   await expect(table.getByText("42 s")).toBeVisible();
-  await page.getByRole("link", { name: "Show older jobs" }).click();
+  await page.getByRole("button", { name: "Show older jobs" }).click();
   await expect(page).toHaveURL(/before=41/);
-  await expect(page.getByRole("heading", { name: "No older jobs." })).toBeVisible();
+  await expect(page.getByText("No older jobs.")).toBeVisible();
+  await expect(page.getByText("No older jobs.")).toBeFocused();
   await page.getByLabel("State").selectOption({ label: "Not started" });
   await expect(page).toHaveURL(/state=not-started/);
   await expect(page.getByRole("table").getByRole("link", { name: "Roll back shop" })).toBeVisible();
