@@ -9,7 +9,8 @@ import { Output } from "@/components/output";
 import { useLive } from "@/components/use-live";
 import { ClockTime, When } from "@/components/when";
 import type { Api } from "@/lib/api";
-import { announcement, detailsLine, duration, hasActions, inProgress, jobStatus, notStarted, resultPanel, type JobUpdate } from "@/lib/jobs";
+import { announcement, detailsLine, duration, hasActions, inProgress, jobStatus, notStarted, type JobUpdate } from "@/lib/jobs";
+import { resultPanel } from "@/lib/result";
 import styles from "./job-live.module.css";
 
 type Line = Api["LogLine"];

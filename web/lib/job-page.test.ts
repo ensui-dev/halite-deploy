@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, refusal, resultPanel, sentence, versionStatus } from "./jobs";
+import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, sentence, versionStatus } from "./jobs";
+import { refusal, resultPanel } from "./result";
 
 const base: Api["JobDetail"] = {
   id: 42,
