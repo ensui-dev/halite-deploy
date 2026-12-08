@@ -80,6 +80,7 @@ async function ProjectView({ params }: { params: Params }) {
                   confirmLabel={`Roll back to ${target}`}
                   pendingLabel="Rolling back…"
                   rollbackOf={p.name}
+                  rollbackAfter={live}
                   run={rollBack.bind(null, p.name, target)}
                 >
                   <p>
@@ -158,6 +159,7 @@ async function ProjectView({ params }: { params: Params }) {
                             confirmLabel={`Deploy ${v.version}`}
                             pendingLabel={`Deploying ${v.version}…`}
                             version={v.version}
+                            project={p.name}
                             acknowledgement={v.major_from_current ? majorAcknowledgement(v.version) : undefined}
                             run={deployVersion.bind(null, p.name, v.version)}
                           >
