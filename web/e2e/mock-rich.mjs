@@ -27,7 +27,7 @@ const details = {
   56: { live_before: "v1.4.2", live_after: null, server: "vclubroom-staging-1", running_job: null },
   55: { live_before: "v1.5.0", live_after: null, server: "vclubroom-qa-1", running_job: 61 },
   54: { live_before: "v1.4.2", live_after: "v2.0.0", server: "vclubroom-prod-1", running_job: null },
-  53: { live_before: "v3.1.0", live_after: null, server: "vclubroom-prod-1", running_job: null },
+  53: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   52: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   51: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   50: { live_before: "v1.4.2", live_after: "v1.4.2", server: "vclubroom-prod-1", running_job: null },

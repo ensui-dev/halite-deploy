@@ -244,8 +244,8 @@ test("a rejected job names the server and the program; a rollback names its vers
   await signIn(page);
   await page.goto("/jobs/53");
   // The server refuses, not the project (pattern 6).
-  await expect(page.locator("main p", { hasText: "vclubroom-prod-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
-  await expect(page.getByText("Check halite-host's config file on vclubroom-prod-1.")).toBeVisible();
+  await expect(page.locator("main p", { hasText: "edge-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
+  await expect(page.getByText("Check halite-host's config file on edge-1.")).toBeVisible();
   await expect(page.locator("code", { hasText: "halite-host" }).first()).toHaveCSS("font-family", /mono/i);
   // halite-host's other setup refusals, in pattern 6's words (round 2 decisions).
   for (const [id, words] of [
