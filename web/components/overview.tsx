@@ -1,7 +1,6 @@
 "use client";
 
-import { EmptyState, Section } from "@halite/ui";
-import { StatusGlyph } from "@/components/status";
+import { EmptyState, Section, StatusGlyph } from "@halite/ui";
 import { useState } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
 import { JobTitle } from "@/components/job-title";

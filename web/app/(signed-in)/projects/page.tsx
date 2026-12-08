@@ -1,5 +1,4 @@
-import { EmptyState, PageHeader, Skeleton } from "@halite/ui";
-import { Status } from "@/components/status";
+import { EmptyState, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
