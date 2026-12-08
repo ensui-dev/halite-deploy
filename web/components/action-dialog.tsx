@@ -28,8 +28,6 @@ type Props = {
   rollbackOf?: string | undefined;
   /** For a rollback: the version that can be deployed again afterwards, for the re-asked body. */
   rollbackAfter?: string | null | undefined;
-  /** The project the action is on: after a `conflict`, the confirm button is off naming it (C-4). */
-  project?: string | undefined;
   children: ReactNode;
   /** The Server Action, bound to its target: gets the idempotency key and the acknowledgement. */
   run: (key: string, acknowledged: boolean) => Promise<ActionResult>;
@@ -61,7 +59,7 @@ function FocusConfirm() {
  * account that signs in with Halite ID confirms there and comes back to this confirmation. On
  * success the job page opens (pattern 6).
  */
-export function ActionDialog({ trigger, triggerVariant = "secondary", unavailable, run, children, version, acknowledgement, rollbackOf, rollbackAfter, project, ...dialog }: Props) {
+export function ActionDialog({ trigger, triggerVariant = "secondary", unavailable, run, children, version, acknowledgement, rollbackOf, rollbackAfter, ...dialog }: Props) {
   const [ack, setAck] = useState(acknowledgement);
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState("");
@@ -219,8 +217,8 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
 
   const confirmLabel = reauth === "halite-id" ? "Confirm with Halite ID" : (retarget?.confirmLabel ?? dialog.confirmLabel);
   const pendingLabel = phase === "confirming" ? "Confirming…" : retarget ? "Rolling back…" : dialog.pendingLabel;
-  const busyProject = project ?? rollbackOf;
-  const busyReason = busyWith === undefined ? undefined : `${busyProject ?? "The project"} is busy with job ${busyWith}.`;
+  // The red line above says what's in the way and links it; the button's reason says what to do (C-4).
+  const busyReason = busyWith === undefined ? undefined : `Close this and try again once job ${busyWith} finishes.`;
   return (
     <>
       {typeof unavailable === "object" ? (
