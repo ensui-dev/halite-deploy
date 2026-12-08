@@ -1,9 +1,10 @@
-import { ErrorPanel, PageHeader, Section, Skeleton } from "@halite/ui";
+import { PageHeader, Section, Skeleton } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { OverviewLive } from "@/components/overview";
 import styles from "@/components/overview.module.css";
 import { loadOverview } from "@/lib/overview";
+import { HoleError } from "@/components/hole-error";
 
 export const metadata: Metadata = { title: "Overview" };
 
@@ -46,7 +47,7 @@ function OverviewShell() {
 async function Overview() {
   const r = await loadOverview();
   if ("problem" in r) {
-    return <ErrorPanel title="Couldn't load the overview" {...(r.problem.detail ? { message: r.problem.detail } : {})} />;
+    return <HoleError problem={r.problem} />;
   }
   return <OverviewLive initial={r.data} />;
 }

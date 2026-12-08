@@ -110,13 +110,21 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
     reset(/^[0-9a-f-]{36}$/.test(resumeKey) ? resumeKey : crypto.randomUUID());
     setOpen(true);
     const ticked = saved.acknowledged;
-    // After the dialog's own focus on open: tick the box again, then focus the primary.
-    setTimeout(() => {
-      const box = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"], [role="alertdialog"] input[type="checkbox"]');
+    // Once the dialog has opened (and done its own focus and reset): tick the box again, then
+    // focus the primary. Polled, because the dialog mounts a little later.
+    let waited = 0;
+    const restore = () => {
+      const dialogEl = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+      if (!dialogEl) {
+        waited += 50;
+        if (waited < 3_000) setTimeout(restore, 50);
+        return;
+      }
+      const box = dialogEl.querySelector<HTMLInputElement>('input[type="checkbox"]');
       if (ticked && box && !box.checked) box.click();
-      const anyButton = document.querySelector<HTMLElement>('[role="dialog"] button, [role="alertdialog"] button');
-      confirmButton(anyButton)?.focus();
-    }, 50);
+      confirmButton(dialogEl.querySelector("button"))?.focus();
+    };
+    setTimeout(restore, 100);
     // Runs once, on arrival.
   }, []);
 

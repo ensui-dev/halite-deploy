@@ -1,4 +1,4 @@
-import { ErrorPanel } from "@halite/ui";
+
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { JobLive } from "@/components/job-live";
@@ -7,6 +7,8 @@ import styles from "@/components/job-live.module.css";
 import { jobDetail, me } from "@/lib/api";
 import { jobTitle } from "@/lib/jobs";
 import { tail } from "@/lib/output";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 type Params = Promise<{ id: string }>;
 
@@ -57,7 +59,7 @@ async function JobView({ params }: { params: Params }) {
   const [job, viewer] = await Promise.all([jobDetail(id), me()]);
   if ("problem" in job) {
     if (job.problem.code === "not_found") return <NoJob id={id} />;
-    return <ErrorPanel title="Couldn't load the job" {...(job.problem.detail ? { message: job.problem.detail } : {})} />;
+    return <HoleError problem={problemOf(job.problem)} />;
   }
   // The last 2,000 lines; the page polls for the rest while the job runs (L-1).
   const output = await tail(id);

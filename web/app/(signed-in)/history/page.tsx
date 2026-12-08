@@ -1,4 +1,4 @@
-import { EmptyState, ErrorPanel, PageHeader, Skeleton } from "@halite/ui";
+import { EmptyState, PageHeader, Skeleton } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { TextLink } from "@/components/app-link";
@@ -9,6 +9,7 @@ import table from "@/components/table.module.css";
 import { read, type Api } from "@/lib/api";
 import { historyUpTo, type HistoryQuery } from "@/lib/history";
 import { STATE_FILTERS } from "@/lib/jobs";
+import { HoleError } from "@/components/hole-error";
 
 export const metadata: Metadata = { title: "History" };
 
@@ -73,7 +74,7 @@ async function JobList({ searchParams }: { searchParams: Params }) {
   const query = await searchParams;
   const jobs = await historyUpTo(query);
   if ("problem" in jobs) {
-    return <ErrorPanel title="Couldn't load the history" {...(jobs.problem.detail ? { message: jobs.problem.detail } : {})} />;
+    return <HoleError problem={jobs.problem} />;
   }
   const filtered = Boolean(query.project || query.state || query.by);
   if (jobs.data.items.length === 0) {

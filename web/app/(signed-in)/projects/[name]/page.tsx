@@ -1,4 +1,4 @@
-import { Banner, Button, ErrorPanel, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
+import { Banner, Button, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -12,6 +12,8 @@ import { me, read, type Api } from "@/lib/api";
 import { chainLine, inProgress, majorAcknowledgement, versionStatus } from "@/lib/jobs";
 import { exact } from "@/lib/time";
 import page from "./project.module.css";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 export const metadata: Metadata = { title: "Project" };
 
@@ -43,7 +45,7 @@ async function ProjectView({ params }: { params: Params }) {
     return (
       <>
         <PageHeader title={decoded} back={{ href: "/projects", label: "Projects", reload: true }} />
-        <ErrorPanel title="Couldn't load the project" {...(r.problem.detail ? { message: r.problem.detail } : {})} />
+        <HoleError problem={problemOf(r.problem)} />
       </>
     );
   }

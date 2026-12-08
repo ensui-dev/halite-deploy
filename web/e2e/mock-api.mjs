@@ -1,6 +1,7 @@
 // A stand-in for the Rust app's API, for the end-to-end tests: it answers only with the right
 // frontend secret and session cookie, as the real one does.
 import { createServer } from "node:http";
+import { setTimeout } from "node:timers";
 import { richDetail, richJobs, richLog, richProjects } from "./mock-rich.mjs";
 
 const secret = process.env.HALITE_FRONTEND_SECRET;
@@ -96,7 +97,8 @@ const answers = {
 const calls = {};
 
 // Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
-const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false };
+// slow: every answer waits 4 s (loading shells); empty: no projects or servers yet.
+const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false, slow: false, empty: false };
 const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "dee", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
 function controlled(url, body) {
   if (!control.finished) return body;
@@ -181,7 +183,7 @@ function richAnswer(url, res) {
   return undefined;
 }
 
-createServer((req, res) => {
+function handle(req, res, waited = false) {
   const send = (status, body) => {
     if (status === 204) {
       res.writeHead(204);
@@ -195,6 +197,11 @@ createServer((req, res) => {
     control[switched[1]] = switched[2] === "on";
     return send(200, control);
   }
+  if (control.slow && !waited && !(req.url ?? "").includes("/session/")) {
+    setTimeout(() => handle(req, res, true), 4_000);
+    return;
+  }
+  if (control.empty && (req.url === "/api/v1/projects" || req.url?.startsWith("/api/v1/servers"))) return send(200, []);
   if (control.down || /[?&]project=broken(&|$)/.test(req.url ?? "")) return send(503, { code: "unavailable", detail: "Halite Deploy is restarting." });
   if (req.headers["halite-frontend-secret"] !== secret) return send(401, { code: "invalid_frontend" });
   if (!(req.headers.cookie ?? "").split("; ").includes(cookie)) return send(401, { code: "invalid_token" });
@@ -207,4 +214,6 @@ createServer((req, res) => {
   calls[url] = (calls[url] ?? 0) + 1;
   const body = controlled(url, typeof answer === "function" ? answer(calls[url] - 1) : answer);
   return body ? send(200, body) : send(404, { code: "not_found" });
-}).listen(Number(process.env.MOCK_API_PORT), "127.0.0.1");
+}
+
+createServer((req, res) => handle(req, res)).listen(Number(process.env.MOCK_API_PORT), "127.0.0.1");

@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Status } from "@halite/ui";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
 import { JobTitle } from "@/components/job-title";
 import { Busy } from "@/components/pending";
@@ -35,6 +35,7 @@ export function HistoryList({ initial, next: firstNext, query, now }: { initial:
   const [shown, setShown] = useState<ReadonlySet<Column>>(new Set());
   const endRef = useRef<HTMLParagraphElement>(null);
   const firstNew = useRef<number | null>(null);
+  const moveFocus = useRef(false);
 
   const older = async () => {
     if (!next) return;
@@ -55,13 +56,18 @@ export function HistoryList({ initial, next: firstNext, query, now }: { initial:
     if (!r.data.next) {
       // The button goes away: focus moves on to what replaced it.
       setEnded(r.data.items.length === 0);
-      requestAnimationFrame(() => {
-        // The table or the list, whichever is shown at this width.
-        const link = [...document.querySelectorAll<HTMLElement>(`[data-job="${firstNew.current}"] a`)].find((a) => a.offsetParent !== null);
-        (link ?? endRef.current)?.focus();
-      });
+      moveFocus.current = true;
     }
   };
+
+  // After the new rows are on the page (not before React has committed them).
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    // The table or the list, whichever is shown at this width.
+    const link = [...document.querySelectorAll<HTMLElement>(`[data-job="${firstNew.current}"] a`)].find((a) => a.offsetParent !== null);
+    (link ?? endRef.current)?.focus();
+  }, [items, next, ended]);
 
   const hidden = OPTIONAL.filter((c) => !shown.has(c.id)).map((c) => styles[`hide-${c.id}`] ?? "");
   const newest = new URLSearchParams();

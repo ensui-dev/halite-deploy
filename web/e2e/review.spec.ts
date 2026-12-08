@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
+import { MOCK_CONTROL } from "../playwright.config";
 import { signIn } from "./pages";
 
 // The behaviours the design review of the web pages asked for, beyond what each page shows.
+
+/** Waits until the page is hydrated and its lazy parts have loaded, before pressing anything. */
+const ready = (page: Page) => page.waitForLoadState("networkidle");
 
 /** Marks the window, so a full page load (which makes a new one) can be told from a client-side move. */
 async function mark(page: Page) {
@@ -61,7 +65,7 @@ test("the top bar shows Deploy's mark and the tab its favicon set (F-1, F-2)", a
   }
 });
 
-const MOCK = "http://127.0.0.1:18080/__control";
+const MOCK = MOCK_CONTROL;
 
 test("the overview updates in place, and says when live updates pause (O-2)", async ({ page, request }) => {
   await signIn(page);
@@ -246,6 +250,7 @@ test("a rejected job names the server and the program; a rollback names its vers
 test("a long output shows its last 2,000 lines, loads earlier ones, and downloads in full (L-1)", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/54");
+  await ready(page);
   const output = page.getByRole("log", { name: "Output" });
   await expect(output.locator("[data-seq]")).toHaveCount(2000);
   await expect(page.getByText("Showing the last 2,000 lines.")).toBeVisible();
@@ -265,6 +270,7 @@ test("Copy says how many lines it copied, or that it couldn't (L-5)", async ({ p
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await signIn(page);
   await page.goto("/jobs/42");
+  await ready(page);
   await page.getByRole("button", { name: "Copy" }).click();
   await expect(page.getByRole("button", { name: "Copied 3 lines" })).toBeVisible();
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("refused")) } }));
@@ -275,6 +281,7 @@ test("Copy says how many lines it copied, or that it couldn't (L-5)", async ({ p
 test("Follow is a toggle in the output's header while the job runs (L-2)", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/61");
+  await ready(page);
   const follow = page.getByRole("button", { name: "Follow" });
   await expect(follow).toHaveAttribute("aria-pressed", "true");
   await follow.click();
@@ -288,6 +295,7 @@ test("the confirmation's role and focus follow pattern 2 (C-2, C-6, C-7)", async
   await signIn(page);
   // A deploy is a plain dialog: focus on its first field (the acknowledgement here).
   await page.goto("/projects/shop");
+  await ready(page);
   await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
   const deploy = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
   await expect(deploy).toBeVisible();
@@ -305,6 +313,7 @@ test("the confirmation's role and focus follow pattern 2 (C-2, C-6, C-7)", async
   await expect(page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" })).toBeFocused();
   // Abandon is danger: an alertdialog with focus on its question.
   await page.goto("/jobs/56");
+  await ready(page);
   await page.getByRole("button", { name: "Abandon job…" }).click();
   const abandon = page.getByRole("alertdialog", { name: "Abandon job 56 on vclubroom-staging?" });
   await expect(abandon).toBeVisible();
@@ -316,6 +325,7 @@ test("a conflict links the job that holds the project (C-4)", async ({ page, req
   try {
     await signIn(page);
     await page.goto("/jobs/50");
+    await ready(page);
     await page.getByRole("button", { name: "Deploy again…" }).click();
     const dialog = page.getByRole("dialog", { name: "Deploy v1.4.3 to vclubroom-prod again?" });
     await dialog.getByRole("button", { name: "Deploy v1.4.3" }).click();
@@ -331,6 +341,7 @@ test("a moved rollback target is refetched and offered (C-4)", async ({ page, re
   try {
     await signIn(page);
     await page.goto("/jobs/54");
+    await ready(page);
     await page.getByRole("button", { name: "Roll back to v1.4.2…" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Roll back to v1.4.2" }).click();
     const moved = page.getByRole("dialog", { name: "The version before the live one is now v1.4.0. Roll back to v1.4.0?" });
@@ -354,6 +365,7 @@ test("a Halite ID account confirms there and comes back to the same confirmation
       return route.fulfill({ status: 303, headers: { location: next } });
     });
     await page.goto("/projects/shop?from=test");
+    await ready(page);
     await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
     const dialog = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
     await dialog.getByRole("checkbox").check();
@@ -376,3 +388,43 @@ test("a Halite ID account confirms there and comes back to the same confirmation
     await request.get(`${MOCK}/idAccount/off`);
   }
 });
+
+test("a failed hole says what happened and tries again, by itself and on request (E-1)", async ({ page, request }) => {
+  await request.get(`${MOCK}/down/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    const failed = page.getByRole("alert").filter({ hasText: "Halite Deploy had a problem" });
+    await expect(failed).toContainText("Halite Deploy is restarting. Try again in a moment.");
+    await request.get(`${MOCK}/down/off`);
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await expect(failed).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Projects" })).toBeVisible();
+
+    // By itself, 5 s after it failed.
+    await request.get(`${MOCK}/down/on`);
+    await page.reload();
+    await expect(failed).toBeVisible();
+    await request.get(`${MOCK}/down/off`);
+    await expect(failed).toHaveCount(0, { timeout: 9_000 });
+  } finally {
+    await request.get(`${MOCK}/down/off`);
+  }
+  // Can't reach is calm, with a warning glyph.
+  await page.goto("/history?project=unreachable");
+  const away = page.getByRole("alert").filter({ hasText: "Couldn't reach Halite Deploy" });
+  await expect(away).toContainText("It didn't answer in 20 s. Check that it's running, then try again.");
+  await expect(away.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+test("offline, a failed hole says so and has no button (E-1)", async ({ page, context }) => {
+  await signIn(page);
+  await page.goto("/history?project=unreachable");
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't reach Halite Deploy" })).toBeVisible();
+  await context.setOffline(true);
+  const offline = page.getByRole("alert").filter({ hasText: "You're offline" });
+  await expect(offline).toContainText("Halite Deploy needs a connection to load this. It loads as soon as you're back online.");
+  await expect(offline.getByRole("button")).toHaveCount(0);
+  await context.setOffline(false);
+});
+

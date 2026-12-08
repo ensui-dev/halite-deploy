@@ -1,4 +1,4 @@
-import { EmptyState, ErrorPanel, PageHeader, Skeleton, Status } from "@halite/ui";
+import { EmptyState, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
@@ -8,6 +8,8 @@ import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
 import { read, type Api } from "@/lib/api";
 import { STATE_FILTERS, filterStates, jobStatus } from "@/lib/jobs";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 export const metadata: Metadata = { title: "Projects" };
 
@@ -31,7 +33,7 @@ export default function ProjectsPage({ searchParams }: { searchParams: Promise<Q
 async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
   const [r, query] = await Promise.all([read<Project[]>("/api/v1/projects"), searchParams]);
   if ("problem" in r) {
-    return <ErrorPanel title="Couldn't load the projects" {...(r.problem.detail ? { message: r.problem.detail } : {})} />;
+    return <HoleError problem={problemOf(r.problem)} />;
   }
   if (r.data.length === 0) {
     return <EmptyState title="No projects yet">Projects appear once a server connects and lists them.</EmptyState>;

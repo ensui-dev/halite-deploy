@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { defineConfig } from "@playwright/test";
 
-const API_PORT = 18080;
+// The stand-in API's port; E2E_API_PORT moves it when another program holds 18080.
+const API_PORT = Number(process.env.E2E_API_PORT ?? 18080);
+/** Where a test flips the stand-in API's switches (/__control/<name>/<on|off>). */
+export const MOCK_CONTROL = `http://127.0.0.1:${API_PORT}/__control`;
 const WEB_PORT = 13000;
 export const SESSION_COOKIE = "halite";
 // Workers load this file again; the secret must stay the same as the servers', so it's passed

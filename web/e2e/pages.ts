@@ -12,7 +12,9 @@ export const PAGES: Record<string, { jsGzipBudget: number }> = {
   "/projects": { jsGzipBudget: 215_000 },
   "/history": { jsGzipBudget: 215_000 },
   "/projects/shop": { jsGzipBudget: 215_000 },
-  "/jobs/42": { jsGzipBudget: 215_000 },
+  // The job page's output keeps a 2,000-line window with earlier lines on request, follows,
+  // copies and polls (the design review's L-1, L-2, L-5): about 2 KB more than the others.
+  "/jobs/42": { jsGzipBudget: 220_000 },
 };
 
 export async function signIn(page: Page) {

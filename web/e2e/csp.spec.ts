@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { SESSION_COOKIE } from "../playwright.config";
+import { MOCK_CONTROL, SESSION_COOKIE } from "../playwright.config";
 import { PAGES, signIn } from "./pages";
 
 /** Records CSP violations and script errors from the moment the page starts. */
@@ -180,7 +180,7 @@ test("the overview says what needs attention first", async ({ page }) => {
 test("deploying asks once, then for the second factor inline, then opens the job", async ({ page, request }) => {
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(e.message));
-  await request.get("http://127.0.0.1:18080/__control/confirmed/off");
+  await request.get(`${MOCK_CONTROL}/confirmed/off`);
   await signIn(page);
   await page.goto("/projects/shop");
   await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
