@@ -443,3 +443,55 @@ test("relative times keep up without a reload (T-1)", async ({ page, request }) 
     await request.get(`${MOCK}/rich/off`);
   }
 });
+
+test("Sign out posting: it ends the session, clears the cookie and goes to sign-in (F-4)", async ({ page, request }) => {
+  const before = ((await (await request.get(`${MOCK.replace("/__control", "")}/__ended`)).json()) as { ended: number }).ended;
+  await signIn(page);
+  // Sign-in is the Rust app's page.
+  await page.route("**/login", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign in</title><h1>Sign in</h1>" }));
+  await page.goto("/");
+  await ready(page);
+  await page.getByRole("button", { name: "lee-m Your role: admin" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Your account" })).toHaveAttribute("href", "/account");
+  // Not a link any more: an action that posts.
+  await expect(menu.getByRole("menuitem", { name: "Sign out" })).not.toHaveAttribute("href", /./);
+  await menu.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect((await page.context().cookies()).filter((c) => c.name === "halite")).toEqual([]);
+  const after = ((await (await request.get(`${MOCK.replace("/__control", "")}/__ended`)).json()) as { ended: number }).ended;
+  expect(after).toBe(before + 1);
+});
+
+test("when the account can't load, the slot keeps its place and its menu; Admin waits for the role (R-2)", async ({ page, request }) => {
+  await request.get(`${MOCK}/down/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    await expect(page.getByRole("alert").filter({ hasText: "Halite Deploy had a problem" })).toBeVisible();
+    const slot = page.getByRole("button", { name: "Your account didn't load" });
+    await expect(slot).toBeVisible();
+    await slot.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem", { name: "Your account" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+  } finally {
+    await request.get(`${MOCK}/down/off`);
+  }
+});
+
+test("the loading shell's rail already has the Admin section (R-3)", async ({ page, request }) => {
+  await request.get(`${MOCK}/slow/on`);
+  try {
+    await signIn(page);
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.getByRole("status", { name: /^Loading/ }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Users" }).first()).toBeAttached();
+    await expect(page.getByRole("button", { name: "lee-m Your role: admin" })).toBeVisible();
+  } finally {
+    await request.get(`${MOCK}/slow/off`);
+  }
+});
