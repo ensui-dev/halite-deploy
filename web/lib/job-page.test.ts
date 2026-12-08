@@ -23,8 +23,8 @@ const base: Api["JobDetail"] = {
 
 describe("the job page's copy (CD-5)", () => {
   it("says what a success left live, in one panel", () => {
-    expect(resultPanel(base, "dee")).toEqual({ tone: "success", glyph: "succeeded", first: "Deployed v1.5.0.", rest: "vclubroom-prod is running it." });
-    expect(resultPanel({ ...base, kind: "rollback", version: "v1.4.1", live_after: "v1.4.1" }, "dee")).toMatchObject({
+    expect(resultPanel(base, "ana-r")).toEqual({ tone: "success", glyph: "succeeded", first: "Deployed v1.5.0.", rest: "vclubroom-prod is running it." });
+    expect(resultPanel({ ...base, kind: "rollback", version: "v1.4.1", live_after: "v1.4.1" }, "ana-r")).toMatchObject({
       first: "Rolled back to v1.4.1.",
       rest: "vclubroom-prod is running v1.4.1.",
     });
@@ -32,14 +32,14 @@ describe("the job page's copy (CD-5)", () => {
 
   it("says a failure kept the previous version live, unless the job left another one", () => {
     const failed = { ...base, state: "failed" as const, message: "Health check timed out after 60 s" };
-    expect(resultPanel({ ...failed, live_after: "v1.4.2" }, "dee")).toEqual({
+    expect(resultPanel({ ...failed, live_after: "v1.4.2" }, "ana-r")).toEqual({
       tone: "danger",
       glyph: "failed",
       first: "Health check timed out after 60 s.",
       rest: "v1.4.2 is still live.",
     });
-    expect(resultPanel(failed, "dee")?.rest).toBe("vclubroom-prod is now running v1.5.0.");
-    expect(resultPanel({ ...failed, live_after: null }, "dee")?.rest).toBe("v1.4.2 is still live.");
+    expect(resultPanel(failed, "ana-r")?.rest).toBe("vclubroom-prod is now running v1.5.0.");
+    expect(resultPanel({ ...failed, live_after: null }, "ana-r")?.rest).toBe("v1.4.2 is still live.");
   });
 
   it("tells the person who started it plainly that it didn't start, and others calmly", () => {
@@ -50,20 +50,22 @@ describe("the job page's copy (CD-5)", () => {
       first: "Deploy v1.5.0 didn't start.",
       rest: "Another job was running on vclubroom-prod, so nothing ran.",
     });
-    expect(resultPanel(busy, "dee")).toEqual({ tone: "calm", glyph: "not-started", first: "Another job was running on vclubroom-prod, so nothing ran." });
-    const refused = resultPanel({ ...busy, state: "rejected", message: "it doesn't manage this project" }, "dee");
+    expect(resultPanel(busy, "ana-r")).toEqual({ tone: "calm", glyph: "not-started", first: "Another job was running on vclubroom-prod, so nothing ran." });
+    // The server refuses, not the project (J-6); halite-host's own reason reads as pattern 6.
+    const refused = resultPanel({ ...busy, state: "rejected", message: "project vclubroom-prod isn't configured on this host" }, "ana-r");
     expect(refused).toMatchObject({
-      first: "vclubroom-prod refused: it doesn't manage this project.",
+      first: "vclubroom-prod-1 refused: its `halite-host` doesn't manage this project.",
       rest: "Check `halite-host`'s config file on vclubroom-prod-1.",
     });
+    expect(resultPanel({ ...busy, state: "rejected", message: "job 11 was already used for project blog" }, "ana-r")?.first).toBe("vclubroom-prod-1 refused: job 11 was already used for project blog.");
     expect(resultPanel({ ...busy, kind: "rollback", version: "v1.4.1" }, "lee-m")?.first).toBe("Roll back to v1.4.1 didn't start.");
   });
 
   it("explains lost and broken jobs, and leaves abandoned ones to the page", () => {
-    expect(resultPanel({ ...base, state: "lost" }, "dee")).toMatchObject({ tone: "warning", first: "The server disconnected during the job." });
-    expect(resultPanel({ ...base, state: "broken", message: "the host restarted" }, "dee")?.first).toBe("The job stopped and can't finish: the host restarted.");
-    expect(resultPanel({ ...base, state: "broken", abandoned_by: "dee", abandoned_at: 5 }, "dee")?.abandoned).toEqual({ by: "dee", at: 5 });
-    expect(resultPanel({ ...base, state: "running" }, "dee")).toBeNull();
+    expect(resultPanel({ ...base, state: "lost" }, "ana-r")).toMatchObject({ tone: "warning", first: "The server disconnected during the job." });
+    expect(resultPanel({ ...base, state: "broken", message: "the host restarted" }, "ana-r")?.first).toBe("The job stopped and can't finish: the host restarted.");
+    expect(resultPanel({ ...base, state: "broken", abandoned_by: "ana-r", abandoned_at: 5 }, "ana-r")?.abandoned).toEqual({ by: "ana-r", at: 5 });
+    expect(resultPanel({ ...base, state: "running" }, "ana-r")).toBeNull();
   });
 
   it("writes the details line, with what's live when nothing ran (J-4)", () => {

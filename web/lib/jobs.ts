@@ -129,7 +129,7 @@ export function resultPanel(job: Detail, viewer: string | undefined): ResultPane
       const reason =
         job.state === "busy"
           ? [`Another job was running on ${job.project}, so nothing ran.`]
-          : [`${job.project} refused${job.message ? `: ${sentence(job.message)}` : "."}`, `Check \`halite-host\`'s config file on ${job.server}.`];
+          : [`${job.server} refused${job.message ? `: ${sentence(refusal(job.message))}` : "."}`, `Check \`halite-host\`'s config file on ${job.server}.`];
       if (job.by === viewer) {
         const what = job.kind === "rollback" ? (job.version ? `Roll back to ${job.version}` : `Roll back ${job.project}`) : `Deploy ${job.version}`;
         return { tone: "calm", glyph: "not-started", first: `${what} didn't start.`, rest: reason.join(" ") };
@@ -142,6 +142,15 @@ export function resultPanel(job: Detail, viewer: string | undefined): ResultPane
         ? { tone: "danger", glyph: "failed", first: "", abandoned: { by: job.abandoned_by, at: job.abandoned_at } }
         : { tone: "danger", glyph: "failed", first: `The job stopped and can't finish${job.message ? `: ${sentence(job.message)}` : "."}` };
   }
+}
+
+/**
+ * A refusal's reason as pattern 6 words it, the server refusing (J-6): `halite-host`'s "project
+ * status-page isn't configured on this host" reads "its `halite-host` doesn't manage this
+ * project". Other reasons are the host's own words.
+ */
+export function refusal(message: string): string {
+  return /^project \S+ isn't configured on this host\.?$/.test(message.trim()) ? "its `halite-host` doesn't manage this project" : message;
 }
 
 /** Nothing ran: rejected or busy (pattern 6's "Not started"). */
