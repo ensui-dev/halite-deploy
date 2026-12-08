@@ -1,28 +1,8 @@
-import { AccountSkeleton, AccountSlot, AdminNav, AppFrame, type NavItem } from "@halite/chrome";
-import {
-  ClockIcon,
-  DesktopIcon,
-  DiamondIcon,
-  ShieldCheckIcon,
-  SquaresFourIcon,
-  UserCircleIcon,
-} from "@halite/icons";
-import { headers } from "next/headers";
+import { AccountSkeleton, AccountSlot } from "@halite/chrome";
 import { connection } from "next/server";
 import { Suspense, type ReactNode } from "react";
+import { DeployAdminNav, DeployFrame } from "@/components/frame";
 import { me } from "@/lib/api";
-
-const NAV: readonly NavItem[] = [
-  { href: "/", label: "Overview", icon: { regular: <SquaresFourIcon />, fill: <SquaresFourIcon weight="fill" /> } },
-  { href: "/projects", label: "Projects", icon: { regular: <DiamondIcon />, fill: <DiamondIcon weight="fill" /> } },
-  { href: "/servers", label: "Servers", icon: { regular: <DesktopIcon />, fill: <DesktopIcon weight="fill" /> } },
-  { href: "/history", label: "History", icon: { regular: <ClockIcon />, fill: <ClockIcon weight="fill" /> } },
-];
-
-const ADMIN: readonly NavItem[] = [
-  { href: "/audit", label: "Audit log", short: "Audit", icon: { regular: <ShieldCheckIcon />, fill: <ShieldCheckIcon weight="fill" /> } },
-  { href: "/users", label: "Users", icon: { regular: <UserCircleIcon />, fill: <UserCircleIcon weight="fill" /> } },
-];
 
 /**
  * Signed-in pages render per request (option B): waiting for the request here makes every page
@@ -39,13 +19,8 @@ export default function SignedInLayout({ children }: { children: ReactNode }) {
 
 async function PerRequest({ children }: { children: ReactNode }) {
   await connection();
-  const current = (await headers()).get("x-halite-path") ?? undefined;
   return (
-    <AppFrame
-      app="deploy"
-      {...(current ? { current } : {})}
-      mark={<DiamondIcon weight="fill" />}
-      nav={NAV}
+    <DeployFrame
       account={
         <Suspense fallback={<AccountSkeleton />}>
           <Account />
@@ -53,23 +28,25 @@ async function PerRequest({ children }: { children: ReactNode }) {
       }
       admin={
         <Suspense fallback={null}>
-          <Admin {...(current ? { current } : {})} />
+          <Admin />
         </Suspense>
       }
     >
       {children}
-    </AppFrame>
+    </DeployFrame>
   );
 }
 
 async function Account() {
   const who = await me();
   if ("problem" in who) return null;
+  // Sign out still opens Your account: the Rust app signs out only on a form POST with the
+  // session's CSRF token, which this app never sees, and the API has no way to end a session yet.
   return <AccountSlot name={who.data.login} role={`Your role: ${who.data.role}`} accountHref="/account" signOutHref="/account" />;
 }
 
-async function Admin({ current }: { current?: string }) {
+async function Admin() {
   const who = await me();
   if ("problem" in who || who.data.role !== "admin") return null;
-  return <AdminNav items={ADMIN} {...(current ? { current } : {})} />;
+  return <DeployAdminNav />;
 }
