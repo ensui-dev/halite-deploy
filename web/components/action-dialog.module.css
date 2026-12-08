@@ -38,3 +38,11 @@
 .reason {
   color: var(--halite-color-text-muted);
 }
+
+/* The code's error, right under its field (pattern 4). */
+.codeError {
+  display: flex;
+  gap: var(--halite-space-scale-1);
+  align-items: center;
+  color: var(--halite-color-danger);
+}

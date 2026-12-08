@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, chainLine, detailsLine, inProgress, logFileName, resultPanel, sentence, versionStatus } from "./jobs";
+import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, resultPanel, sentence, versionStatus } from "./jobs";
 
 const base: Api["JobDetail"] = {
   id: 42,
@@ -112,5 +112,19 @@ describe("the project page's words (CD-4)", () => {
     expect(chainLine({ promoted_from: null, promotion })).toBe("First stage of the shop chain, before shop-prod");
     expect(chainLine({ promoted_from: "shop-qa", promotion: null })).toBe("Last stage of its chain, after shop-qa");
     expect(chainLine({ promoted_from: null, promotion: null })).toBeNull();
+  });
+});
+
+describe("hasActions (pattern 6)", () => {
+  const job = { kind: "deploy" as const, version: "v1.5.0", live_before: "v1.4.2", live_after: "v1.4.2" };
+  it("offers Deploy again or Roll back after a failure, and Deploy again when nothing started", () => {
+    expect(hasActions({ ...job, state: "failed" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "failed", kind: "rollback", live_after: "v1.5.0" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "busy" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "succeeded" }, true)).toBe(false);
+  });
+  it("offers Abandon on a lost job to admins only", () => {
+    expect(hasActions({ ...job, state: "lost" }, true)).toBe(true);
+    expect(hasActions({ ...job, state: "lost" }, false)).toBe(false);
   });
 });

@@ -96,7 +96,7 @@ const answers = {
 const calls = {};
 
 // Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
-const control = { finished: false, down: false, rich: false };
+const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false };
 const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "dee", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
 function controlled(url, body) {
   if (!control.finished) return body;
@@ -106,21 +106,29 @@ function controlled(url, body) {
 }
 
 // Writes: the web needs a recent second factor ("Confirm it's you"), then the action starts job 42.
-let confirmed = false;
 function post(url, req, send) {
   let raw = "";
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
     const body = raw ? JSON.parse(raw) : {};
     if (url === "/api/v1/session/confirm") {
+      if (control.idAccount) return send(409, { code: "confirm_with_halite_id", detail: "Your account signs in with Halite ID: confirm it's you there." });
       if (body.code === "123456") {
-        confirmed = true;
+        control.confirmed = true;
         return send(204, null);
       }
       return send(400, { code: "validation", detail: "Check the field.", errors: [{ field: "code", message: "That code didn't work. Enter the current one from your authenticator app." }] });
     }
     if (!req.headers["idempotency-key"]) return send(400, { code: "idempotency_key_required", detail: "Send an Idempotency-Key." });
-    if (!confirmed) return send(401, { code: "reauthentication_required", detail: "Confirm it's you." });
+    if (!control.confirmed) return send(401, { code: "reauthentication_required", detail: "Confirm it's you." });
+    // The design review's confirmation states: another job holds the project; the rollback target moved.
+    if (url === "/api/v1/projects/vclubroom-prod/deploy") {
+      return send(409, { code: "conflict", detail: "Another job for vclubroom-prod hasn't finished yet.", job_id: 61 });
+    }
+    if (url === "/api/v1/projects/vclubroom-prod/rollback") {
+      if (body.version === "v1.4.0") return send(202, { id: 58 });
+      return send(409, { code: "rollback_target_changed", detail: "The version before the live one is now v1.4.0." });
+    }
     if (url === "/api/v1/projects/shop/deploy" || url === "/api/v1/projects/shop/rollback") return send(202, { id: 42 });
     return send(404, { code: "not_found", detail: "There's nothing here." });
   });
@@ -169,6 +177,7 @@ function richAnswer(url, res) {
     if (!(url in answers)) return { items: [], next: null };
   }
   if (control.rich && u.pathname === "/api/v1/projects") return richProjects;
+  if (u.pathname === "/api/v1/projects/vclubroom-prod") return { ...richProjects[0], versions: [], versions_error: null, versions_read_at: null, rollback_unavailable: null, rollback_target: "v1.4.0", history: [], promoted_from: null, promotion: null };
   return undefined;
 }
 

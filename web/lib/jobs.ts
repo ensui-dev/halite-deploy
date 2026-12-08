@@ -223,3 +223,11 @@ export function chainLine(p: Pick<Api["Project"], "promoted_from" | "promotion">
 export function majorAcknowledgement(version: string): string {
   return `${version} is a new major version. I've checked its release notes and the review is done.`;
 }
+
+/** Whether a job page offers an action (pattern 6): see JobActions for which. */
+export function hasActions(job: Pick<Api["JobDetail"], "state" | "kind" | "version" | "live_before" | "live_after">, admin: boolean): boolean {
+  if (job.state === "lost") return admin;
+  const changed = !!job.live_after && !!job.live_before && job.live_after !== job.live_before;
+  if (job.state === "failed" && changed) return true;
+  return (job.state === "failed" || notStarted(job.state)) && job.kind === "deploy" && !!job.version;
+}

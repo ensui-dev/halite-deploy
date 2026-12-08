@@ -77,6 +77,7 @@ async function ProjectView({ params }: { params: Params }) {
                   title={`Roll back ${p.name} from ${live ?? "the live version"} to ${target}?`}
                   confirmLabel={`Roll back to ${target}`}
                   pendingLabel="Rolling back…"
+                  rollbackOf={p.name}
                   run={rollBack.bind(null, p.name, target)}
                 >
                   <p>

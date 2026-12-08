@@ -177,13 +177,14 @@ test("the overview says what needs attention first", async ({ page }) => {
   await expect(page.getByText("3 servers: 1 online, 1 offline, 1 revoked.")).toBeVisible();
 });
 
-test("deploying asks once, then for the second factor inline, then opens the job", async ({ page }) => {
+test("deploying asks once, then for the second factor inline, then opens the job", async ({ page, request }) => {
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(e.message));
+  await request.get("http://127.0.0.1:18080/__control/confirmed/off");
   await signIn(page);
   await page.goto("/projects/shop");
   await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Deploy v1.5.0 to shop?" });
+  const dialog = page.getByRole("dialog", { name: "Deploy v1.5.0 to shop?" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("shop restarts with v1.5.0. Requests may fail for a few seconds. You can roll back to v1.4.2 afterwards.");
   await page.keyboard.press("Escape");
@@ -192,11 +193,17 @@ test("deploying asks once, then for the second factor inline, then opens the job
   await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
   await dialog.getByRole("button", { name: "Deploy v1.5.0" }).click();
   await expect(dialog.getByText("Confirm it's you")).toBeVisible();
-  await dialog.getByLabel("The 6-digit code from your authenticator app").fill("000000");
-  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("That code didn't work. Enter the current one from your authenticator app.");
-  await dialog.getByLabel("The 6-digit code from your authenticator app").fill("123456");
-  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  const field = dialog.getByLabel("The 6-digit code from your authenticator app");
+  // One primary button, no second Confirm (C-1); focus moves to the field (C-2).
+  await expect(dialog.getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
+  await expect(field).toBeFocused();
+  await field.fill("000000");
+  await dialog.getByRole("button", { name: "Deploy v1.5.0" }).click();
+  // The error is under the field and describes it; the code stays, selected (C-3).
+  await expect(field).toHaveAccessibleDescription("That code didn't work. Enter the current one from your authenticator app.");
+  await expect(field).toHaveValue("000000");
+  await field.fill("123456");
+  await field.press("Enter");
   await expect(page).toHaveURL(/\/jobs\/42$/);
   expect(problems).toEqual([]);
 });
@@ -205,7 +212,7 @@ test("a major version needs its acknowledgement before it can be deployed", asyn
   await signIn(page);
   await page.goto("/projects/shop");
   await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Deploy v2.0.0 to shop?" });
+  const dialog = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
   const deploy = dialog.getByRole("button", { name: "Deploy v2.0.0" });
   await expect(deploy).toBeDisabled();
   await expect(dialog.getByText("Tick the box above first.")).toBeVisible();

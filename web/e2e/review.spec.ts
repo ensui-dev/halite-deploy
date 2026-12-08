@@ -117,7 +117,7 @@ test("History's columns stay on one line, and the long ones give way (H-1)", asy
     const project = page.getByRole("table").getByTitle("vclubroom-production-eu-west-1-blue");
     await expect(project).toHaveCSS("text-overflow", "ellipsis");
     // A one-line row is the compact control height plus its padding, not doubled.
-    const height = await page.getByRole("row", { name: /Deploy v1\.5\.0 to vclubroom-prod Succeeded/ }).evaluate((tr) => tr.getBoundingClientRect().height);
+    const height = await page.getByRole("row", { name: /^Deploy v1\.5\.0 to vclubroom-prod vclubroom-prod Succeeded/ }).evaluate((tr) => tr.getBoundingClientRect().height);
     expect(height).toBeLessThan(50);
   } finally {
     await request.get(`${MOCK}/rich/off`);
@@ -127,11 +127,13 @@ test("History's columns stay on one line, and the long ones give way (H-1)", asy
 test("History's filter bar stays when the list fails to load (H-2)", async ({ page }) => {
   await signIn(page);
   await page.goto("/history?project=broken");
-  await expect(page.getByRole("alert")).toContainText("Halite Deploy had a problem");
+  const failed = page.getByRole("alert").filter({ hasText: "Halite Deploy had a problem" });
+  await expect(failed).toContainText("Halite Deploy is restarting. Try again in a moment.");
+  await expect(failed.getByRole("button", { name: "Try again" })).toBeVisible();
   await expect(page.getByLabel("Project")).toHaveValue("broken");
   await page.getByLabel("Project").selectOption("shop");
   await expect(page).toHaveURL(/\?project=shop$/);
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(failed).toHaveCount(0);
 });
 
 test("Show older jobs adds the next page below and keeps the place in the URL (H-5)", async ({ page, request }) => {
@@ -159,7 +161,7 @@ test("Show older jobs adds the next page below and keeps the place in the URL (H
 test("By applies on Enter, not per keystroke (H-6)", async ({ page }) => {
   await signIn(page);
   await page.goto("/history");
-  const by = page.getByLabel("By");
+  const by = page.getByRole("searchbox", { name: "By" });
   await expect(by).toHaveAttribute("placeholder", "A login, for example lee-m");
   await by.pressSequentially("le");
   await page.waitForTimeout(600);
@@ -279,4 +281,98 @@ test("Follow is a toggle in the output's header while the job runs (L-2)", async
   await expect(follow).toHaveAttribute("aria-pressed", "false");
   await page.goto("/jobs/58");
   await expect(page.getByRole("button", { name: "Follow" })).toHaveCount(0);
+});
+
+test("the confirmation's role and focus follow pattern 2 (C-2, C-6, C-7)", async ({ page, request }) => {
+  await request.get(`${MOCK}/confirmed/off`);
+  await signIn(page);
+  // A deploy is a plain dialog: focus on its first field (the acknowledgement here).
+  await page.goto("/projects/shop");
+  await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+  const deploy = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
+  await expect(deploy).toBeVisible();
+  await expect(deploy.getByRole("checkbox")).toBeFocused();
+  // The disabled reason sits on its own line above the buttons.
+  const reason = deploy.getByText("Tick the box above first.");
+  const reasonBox = await reason.boundingBox();
+  const cancelBox = await deploy.getByRole("button", { name: "Cancel" }).boundingBox();
+  expect((reasonBox?.y ?? 0) + (reasonBox?.height ?? 0)).toBeLessThanOrEqual(cancelBox?.y ?? 0);
+  await page.keyboard.press("Escape");
+  // Without a field, the confirm button.
+  await page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+  await expect(page.getByRole("dialog", { name: "Deploy v1.5.0 to shop?" }).getByRole("button", { name: "Deploy v1.5.0" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("row", { name: /v1\.5\.0/ }).getByRole("button", { name: "Deploy…" })).toBeFocused();
+  // Abandon is danger: an alertdialog with focus on its question.
+  await page.goto("/jobs/56");
+  await page.getByRole("button", { name: "Abandon job…" }).click();
+  const abandon = page.getByRole("alertdialog", { name: "Abandon job 56 on vclubroom-staging?" });
+  await expect(abandon).toBeVisible();
+  await expect(abandon.getByRole("heading", { name: "Abandon job 56 on vclubroom-staging?" })).toBeFocused();
+});
+
+test("a conflict links the job that holds the project (C-4)", async ({ page, request }) => {
+  await request.get(`${MOCK}/confirmed/on`);
+  try {
+    await signIn(page);
+    await page.goto("/jobs/50");
+    await page.getByRole("button", { name: "Deploy again…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Deploy v1.4.3 to vclubroom-prod again?" });
+    await dialog.getByRole("button", { name: "Deploy v1.4.3" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Another job for vclubroom-prod hasn't finished yet. See job 61");
+    await expect(dialog.getByRole("link", { name: "See job 61" })).toHaveAttribute("href", "/jobs/61");
+  } finally {
+    await request.get(`${MOCK}/confirmed/off`);
+  }
+});
+
+test("a moved rollback target is refetched and offered (C-4)", async ({ page, request }) => {
+  await request.get(`${MOCK}/confirmed/on`);
+  try {
+    await signIn(page);
+    await page.goto("/jobs/54");
+    await page.getByRole("button", { name: "Roll back to v1.4.2…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Roll back to v1.4.2" }).click();
+    const moved = page.getByRole("dialog", { name: "The version before the live one is now v1.4.0. Roll back to v1.4.0?" });
+    await expect(moved).toBeVisible();
+    await moved.getByRole("button", { name: "Roll back to v1.4.0" }).click();
+    await expect(page).toHaveURL(/\/jobs\/58$/);
+  } finally {
+    await request.get(`${MOCK}/confirmed/off`);
+  }
+});
+
+test("a Halite ID account confirms there and comes back to the same confirmation (C-8)", async ({ page, request }) => {
+  await request.get(`${MOCK}/confirmed/off`);
+  await request.get(`${MOCK}/idAccount/on`);
+  try {
+    await signIn(page);
+    // The Rust app's /auth/again sends the person back to `next` once Halite ID confirms.
+    let next = "";
+    await page.route("**/auth/again?*", (route) => {
+      next = new URL(route.request().url()).searchParams.get("next") ?? "";
+      return route.fulfill({ status: 303, headers: { location: next } });
+    });
+    await page.goto("/projects/shop?from=test");
+    await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
+    await dialog.getByRole("checkbox").check();
+    await dialog.getByRole("button", { name: "Deploy v2.0.0" }).click();
+    await dialog.getByLabel("The 6-digit code from your authenticator app").fill("123456");
+    await dialog.getByRole("button", { name: "Deploy v2.0.0" }).click();
+    await expect(dialog.getByText("Your account signs in with Halite ID, so you confirm it's you there. You come back to this confirmation afterwards.")).toBeVisible();
+    const viaId = dialog.getByRole("button", { name: "Confirm with Halite ID" });
+    await expect(viaId).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Deploy v2.0.0" })).toHaveCount(0);
+    await viaId.click();
+    await expect(page).toHaveURL(/\/projects\/shop\?from=test$/);
+    expect(next).toMatch(/^\/projects\/shop\?from=test#resume-[0-9a-f-]{36}$/);
+    const back = page.getByRole("dialog", { name: "Deploy v2.0.0 to shop?" });
+    await expect(back).toBeVisible();
+    await expect(back.getByRole("checkbox")).toBeChecked();
+    await expect(back.getByRole("button", { name: "Deploy v2.0.0" })).toBeFocused();
+    expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("halite-deploy-resume-")))).toEqual([]);
+  } finally {
+    await request.get(`${MOCK}/idAccount/off`);
+  }
 });
