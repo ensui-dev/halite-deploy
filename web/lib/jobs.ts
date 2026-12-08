@@ -6,7 +6,16 @@ type JobState = Api["JobState"];
 
 /** The job's title is its action, not its number (pattern 6): "Deploy v1.5.0 to vclubroom-prod". */
 export function jobTitle(job: Pick<Job, "kind" | "version" | "project">): string {
-  return job.kind === "rollback" ? `Roll back ${job.project}` : `Deploy ${job.version} to ${job.project}`;
+  return titleParts(job)
+    .map((p) => p.text)
+    .join("");
+}
+
+/** The title in parts, the version and project marked as names (they're kept whole where they fit). */
+export function titleParts(job: Pick<Job, "kind" | "version" | "project">): { text: string; name?: true }[] {
+  return job.kind === "rollback"
+    ? [{ text: "Roll back " }, { text: job.project, name: true }]
+    : [{ text: "Deploy " }, { text: job.version, name: true }, { text: " to " }, { text: job.project, name: true }];
 }
 
 const STATES: Record<JobState, { kind: StatusKind; word: string }> = {

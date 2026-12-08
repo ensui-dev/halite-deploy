@@ -171,8 +171,8 @@ test("the overview says what needs attention first", async ({ page }) => {
   await expect(attention.getByRole("link", { name: "Deploy v1.0.0 to shop failed" })).toHaveCount(0);
   await expect(attention.getByRole("link", { name: "edge is offline" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Projects" }).getByText("v1.4.2 on prod")).toBeVisible();
-  await expect(page.getByText("2 servers: 1 online, 1 offline.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Projects" }).getByRole("row", { name: /shop prod v1\.4\.2/ })).toBeVisible();
+  await expect(page.getByText("3 servers: 1 online, 1 offline, 1 revoked.")).toBeVisible();
 });
 
 test("deploying asks once, then for the second factor inline, then opens the job", async ({ page }) => {

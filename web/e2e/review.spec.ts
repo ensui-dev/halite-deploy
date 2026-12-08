@@ -60,3 +60,46 @@ test("the top bar shows Deploy's mark and the tab its favicon set (F-1, F-2)", a
     expect((await page.request.get(href)).status()).toBe(200);
   }
 });
+
+const MOCK = "http://127.0.0.1:18080/__control";
+
+test("the overview updates in place, and says when live updates pause (O-2)", async ({ page, request }) => {
+  await signIn(page);
+  await page.goto("/");
+  const running = page.getByRole("region", { name: "Running now" });
+  await expect(running.getByRole("link", { name: "Deploy v0.3.0 to blog" })).toBeVisible();
+  await mark(page);
+  try {
+    await request.get(`${MOCK}/finished/on`);
+    const attention = page.getByRole("region", { name: "Needs attention" });
+    await expect(attention.getByRole("link", { name: "Deploy v0.3.0 to blog failed" })).toBeVisible({ timeout: 12_000 });
+    await expect(running).toHaveCount(0);
+    await expect(page.getByRole("status", { name: /^Loading/ })).toHaveCount(0);
+
+    await request.get(`${MOCK}/down/on`);
+    await expect(page.getByText("Live updates paused; reconnecting.")).toBeVisible({ timeout: 12_000 });
+    // The data stays while paused.
+    await expect(attention.getByRole("link", { name: "Deploy v0.3.0 to blog failed" })).toBeVisible();
+    await request.get(`${MOCK}/down/off`);
+    await expect(page.getByText("Live updates paused; reconnecting.")).toHaveCount(0, { timeout: 12_000 });
+    expect(await kept(page)).toBe("kept");
+  } finally {
+    await request.get(`${MOCK}/down/off`);
+    await request.get(`${MOCK}/finished/off`);
+  }
+});
+
+test("the overview's rows, projects and servers read as CD-2 draws them (O-1, O-3, O-4)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  const attention = page.getByRole("region", { name: "Needs attention" });
+  const failed = attention.getByRole("link", { name: "Deploy v2.0.0 to shop failed" });
+  await expect(failed).toHaveAccessibleDescription(/^Health check timed out\. v1\.4\.2 is still live\. · 2 h ago/);
+  await expect(attention.getByRole("link", { name: "See the job" })).toHaveAttribute("href", "/jobs/45");
+  await expect(attention.getByRole("link", { name: "edge is offline" })).toHaveAccessibleDescription("Never connected");
+  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toHaveAccessibleDescription(/^Running for (\d+ min )?\d+ s · by dee$/);
+  const projects = page.getByRole("region", { name: "Projects" }).getByRole("table");
+  await expect(projects.getByRole("columnheader")).toHaveText(["Project", "Server", "Live", "Last job"]);
+  await expect(projects.getByRole("row", { name: /shop prod v1\.4\.2 Succeeded/ })).toBeVisible();
+  await expect(page.getByText("3 servers: 1 online, 1 offline, 1 revoked. See the servers")).toBeVisible();
+});

@@ -7,8 +7,13 @@ const cookie = `${process.env.HALITE_SESSION_COOKIE}=e2e-session`;
 const answers = {
   "/api/v1/me": { login: "dee", role: "admin" },
   "/api/v1/servers": [
-    { name: "prod", online: true, host_version: "0.9.0", last_seen: 1765100000 },
-    { name: "edge", online: false, host_version: null, last_seen: null },
+    { name: "prod", online: true, revoked: false, host_version: "0.9.0", agent_version: null, last_seen: 1765100000 },
+    { name: "edge", online: false, revoked: false, host_version: null, agent_version: null, last_seen: null },
+  ],
+  "/api/v1/servers?include_revoked=true": [
+    { name: "prod", online: true, revoked: false, host_version: "0.9.0", agent_version: null, last_seen: 1765100000 },
+    { name: "edge", online: false, revoked: false, host_version: null, agent_version: null, last_seen: null },
+    { name: "old-box", online: false, revoked: true, host_version: "0.8.0", agent_version: null, last_seen: 1764000000 },
   ],
   "/api/v1/projects": [
     {
@@ -89,6 +94,16 @@ const answers = {
 };
 const calls = {};
 
+// Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
+const control = { finished: false, down: false };
+const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "dee", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
+function controlled(url, body) {
+  if (!control.finished) return body;
+  if (url === "/api/v1/jobs?state=sent%2Crunning") return { items: [], next: null };
+  if (url === "/api/v1/jobs?state=failed%2Clost") return { ...body, items: [blogFailed, ...body.items] };
+  return body;
+}
+
 // Writes: the web needs a recent second factor ("Confirm it's you"), then the action starts job 42.
 let confirmed = false;
 function post(url, req, send) {
@@ -119,12 +134,18 @@ createServer((req, res) => {
     res.writeHead(status, { "content-type": status < 400 ? "application/json" : "application/problem+json" });
     res.end(JSON.stringify(body));
   };
+  const switched = /^\/__control\/(\w+)\/(on|off)$/.exec(req.url ?? "");
+  if (switched) {
+    control[switched[1]] = switched[2] === "on";
+    return send(200, control);
+  }
+  if (control.down) return send(503, { code: "unavailable", detail: "Halite Deploy is restarting." });
   if (req.headers["halite-frontend-secret"] !== secret) return send(401, { code: "invalid_frontend" });
   if (!(req.headers.cookie ?? "").split("; ").includes(cookie)) return send(401, { code: "invalid_token" });
   const url = req.url ?? "";
   if (req.method === "POST") return post(url, req, send);
   const answer = answers[url];
   calls[url] = (calls[url] ?? 0) + 1;
-  const body = typeof answer === "function" ? answer(calls[url] - 1) : answer;
+  const body = controlled(url, typeof answer === "function" ? answer(calls[url] - 1) : answer);
   return body ? send(200, body) : send(404, { code: "not_found" });
 }).listen(Number(process.env.MOCK_API_PORT), "127.0.0.1");

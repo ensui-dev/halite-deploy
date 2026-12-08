@@ -1,0 +1,50 @@
+.calm {
+  margin-block: 0 var(--halite-space-section);
+}
+
+/* Pattern 4b: a quiet line at the top of the live area. */
+.paused {
+  margin-block: 0 var(--halite-space-scale-4);
+  color: var(--halite-color-text-muted);
+}
+
+.servers {
+  margin: 0;
+}
+
+.lastJob {
+  display: inline-flex;
+  gap: var(--halite-space-scale-1);
+  align-items: center;
+  font-weight: var(--halite-type-label-weight);
+}
+
+/* Pattern 9's one primary action, as a link (it opens the servers page): a primary button's look. */
+.primaryLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--halite-size-control-default);
+  padding-block: var(--halite-space-inset-control-block);
+  padding-inline: var(--halite-space-inset-control-inline);
+  font-size: var(--halite-type-label-size);
+  font-weight: var(--halite-type-label-weight);
+  line-height: var(--halite-type-label-line-height);
+  color: var(--halite-color-action-primary-on);
+  text-decoration: none;
+  background: var(--halite-color-action-primary);
+  border-radius: var(--halite-radius-full);
+  transition: background-color var(--halite-motion-transition-feedback-duration) var(--halite-motion-transition-feedback-easing);
+}
+
+.primaryLink:hover {
+  background: var(--halite-color-action-primary-hover);
+}
+
+/* The shell's row skeletons on their panels, lined up with the real rows (CD-2 loading). */
+.shellPanel {
+  padding-inline: calc(2 * var(--halite-space-scale-3));
+  background: var(--halite-color-surface-raised);
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
