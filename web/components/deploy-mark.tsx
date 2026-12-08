@@ -3,13 +3,15 @@ import styles from "./deploy-mark.module.css";
 /**
  * Halite Deploy's mark (D25, D27): the "dp" monogram on its tile, 24 × 24 px, inlined from the
  * design's `web/proposals/marks/working/web/deploy-mark.svg` so its colours come from
- * `--halite-mark-tile` and `--halite-mark-ink` and follow the theme menu. Hidden from screen
- * readers: the home link already says "Halite Deploy".
+ * `--halite-mark-tile` and `--halite-mark-ink` and follow the theme menu. In dark the tile has a
+ * 1 px inside edge from `--halite-mark-edge` (light sets none). Hidden from screen readers: the
+ * home link already says "Halite Deploy".
  */
 export function DeployMark() {
   return (
     <svg className={styles.mark} viewBox="0 0 32 32" width="24" height="24" aria-hidden="true" focusable="false">
       <rect className={styles.tile} width="32" height="32" rx="8" />
+      <rect className={styles.edge} x="0.667" y="0.667" width="30.667" height="30.667" rx="7.333" strokeWidth="1.333" />
       <g transform="translate(-11.360 -11.851) scale(0.50667)">
         <path
           className={styles.ink}
