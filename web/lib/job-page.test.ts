@@ -82,11 +82,26 @@ describe("the job page's copy (CD-5)", () => {
     for (const message of ["job 11 was already used for project blog", "cannot use the lock file /var/lib/halite-host/locks/vclubroom-prod.lock: Permission denied (os error 13)", "✖ failed: tag not found"]) {
       expect(refusal({ ...job, message })[0]).toBe(`vclubroom-prod-1 refused: ${message.replace(/[.]?$/, ".")}`);
     }
-    // In the starter's panel, after "… didn't start.".
-    const started = resultPanel({ ...busy, by: "lee-m", state: "rejected", message: "cannot start the script: No such file or directory (os error 2)" }, "lee-m");
-    expect(started).toMatchObject({
+    // In the starter's panel, all of them as job 53: the lead "<title> didn't start." (in label
+    // weight), then the refusal sentence and its check line.
+    const started = (message: string, version = "v1.5.0") => resultPanel({ ...busy, by: "lee-m", version, state: "rejected", message }, "lee-m");
+    expect(started("vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration", "v1.6.0-rc.1")).toEqual({
+      tone: "calm",
+      glyph: "not-started",
+      first: "Deploy v1.6.0-rc.1 didn't start.",
+      rest: "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set `release_candidates` for it in `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(started("cannot start the script: No such file or directory (os error 2)")).toMatchObject({
       first: "Deploy v1.5.0 didn't start.",
       rest: "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(started("the host can't record this job, so it won't run it: No space left on device (os error 28)")).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and `halite-host`'s state folder on vclubroom-prod-1.",
+    });
+    expect(started("project vclubroom-prod isn't configured on this host")).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 refused: its `halite-host` doesn't manage this project. Check `halite-host`'s config file on vclubroom-prod-1.",
     });
     expect(resultPanel({ ...busy, kind: "rollback", version: "v1.4.1" }, "lee-m")?.first).toBe("Roll back to v1.4.1 didn't start.");
   });

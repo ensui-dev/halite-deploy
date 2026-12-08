@@ -244,17 +244,21 @@ test("a rejected job names the server and the program; a rollback names its vers
   await signIn(page);
   await page.goto("/jobs/53");
   // The server refuses, not the project (pattern 6).
+  // The starter's panel: the bold lead "<title> didn't start.", then the refusal and its check line.
+  await expect(page.locator("main p strong", { hasText: "Deploy v1.5.0 didn't start." })).toBeVisible();
   await expect(page.locator("main p", { hasText: "edge-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
   await expect(page.getByText("Check halite-host's config file on edge-1.")).toBeVisible();
   await expect(page.locator("code", { hasText: "halite-host" }).first()).toHaveCSS("font-family", /mono/i);
-  // halite-host's other setup refusals, in pattern 6's words (round 2 decisions).
-  for (const [id, words] of [
-    [62, "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set release_candidates for it in halite-host's config file on vclubroom-prod-1."],
-    [63, "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in halite-host's config file on vclubroom-prod-1."],
-    [64, "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and halite-host's state folder on vclubroom-prod-1."],
+  // halite-host's other setup refusals, in pattern 6's words (round 2 decisions), with the same lead.
+  for (const [id, lead, words] of [
+    [62, "Deploy v1.6.0-rc.1 didn't start.", "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set release_candidates for it in halite-host's config file on vclubroom-prod-1."],
+    [63, "Deploy v1.5.0 didn't start.", "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in halite-host's config file on vclubroom-prod-1."],
+    [64, "Deploy v1.5.0 didn't start.", "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and halite-host's state folder on vclubroom-prod-1."],
   ] as const) {
     await page.goto(`/jobs/${id}`);
-    await expect(page.locator("main p", { hasText: words })).toHaveText(words);
+    const panel = page.locator("main p", { hasText: words });
+    await expect(panel).toHaveText(`${lead} ${words}`);
+    await expect(panel.locator("strong")).toHaveText(lead);
   }
   // The host's own error is in the output, not the panel.
   await page.goto("/jobs/63");
