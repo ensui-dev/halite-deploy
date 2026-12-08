@@ -1,6 +1,7 @@
 "use client";
 
-import { EmptyState, Section, StatusGlyph } from "@halite/ui";
+import { EmptyState, Section } from "@halite/ui";
+import { StatusGlyph } from "@/components/status";
 import { useState } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
 import { JobTitle } from "@/components/job-title";
@@ -9,8 +10,8 @@ import table from "@/components/table.module.css";
 import { useLive } from "@/components/use-live";
 import { ClockTime, When } from "@/components/when";
 import { inProgress, jobStatus } from "@/lib/jobs";
-import type { OverviewData } from "@/lib/overview";
 import type { Api } from "@/lib/api";
+import type { OverviewData } from "@/lib/overview";
 import { attentionDetail, runningDetail, serversLine } from "@/lib/overview-copy";
 import { refreshOverview } from "@/lib/refresh";
 import styles from "./overview.module.css";

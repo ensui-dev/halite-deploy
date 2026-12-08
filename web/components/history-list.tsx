@@ -1,6 +1,7 @@
 "use client";
 
-import { Button, Status } from "@halite/ui";
+import { Button } from "@halite/ui";
+import { Status } from "@/components/status";
 import { useEffect, useRef, useState } from "react";
 import { AppLink, TextLink } from "@/components/app-link";
 import { JobTitle } from "@/components/job-title";
