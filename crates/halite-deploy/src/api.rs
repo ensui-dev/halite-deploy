@@ -81,6 +81,9 @@
 //! a `validation` problem on `code`), or Halite ID again (`/auth/again`) for an account that
 //! signs in there (`confirm_with_halite_id`, 409). The audit log says "from the web".
 //! Registering a phone's key stays refused on the web (`not_available_on_web`).
+//! `POST /session/end` signs the caller's session out (204), as the dashboard's own Sign out
+//! does, audited as `signout` "from the web"; the frontend then clears the cookie. Only the web
+//! calls it (`web_only`, 403, for an access token); a session already ended is `invalid_token`.
 //!
 //! **Promotion** (epic E7, story S4c, D68): a project's `promotion` says, for a stage with
 //! a next one, whether its live version passes the gates to the next stage; a later
@@ -162,6 +165,7 @@ pub fn routes() -> Router<AppState> {
     let v1 = Router::new()
         .route("/me", get(me))
         .route("/session/confirm", post(confirm_session))
+        .route("/session/end", post(end_session))
         .route("/servers", get(servers))
         .route("/servers/{name}/revoke", post(revoke_server))
         .route("/projects", get(project_list))
@@ -1949,6 +1953,35 @@ async fn confirm_session(
         }
         Err(e) => server_error(&e),
     }
+}
+
+/// The web's Sign out: ends the session whose cookie the frontend forwards, as the dashboard's
+/// own `POST /logout` does (that one needs the form's CSRF token; here the frontend secret
+/// stands in for it). The frontend clears the cookie and sends the person to sign in.
+async fn end_session(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
+    let caller = match caller(&state, &headers, &origin).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    if !caller.via_web {
+        return problem(StatusCode::FORBIDDEN, "web_only", "Only the web signs out this way.");
+    }
+    let Some((token, _)) = crate::signin::current(&state, &headers).await else {
+        return problem(StatusCode::UNAUTHORIZED, "invalid_token", "Sign in again.");
+    };
+    if let Err(e) = accounts::sign_out(&state.db, &token).await {
+        return server_error(&e);
+    }
+    let event = Event {
+        actor: &caller.login,
+        action: "signout",
+        target: None,
+        outcome: Outcome::Ok,
+        address: origin.address.as_deref(),
+        detail: Some("from the web"),
+    };
+    audit::record(&state.db, event).await;
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn abandon(
