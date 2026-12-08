@@ -72,7 +72,7 @@ const answers = {
   },
   "/api/v1/jobs/42": {
     id: 42, project: "shop", kind: "deploy", version: "v1.4.2", state: "succeeded", by: "dee", started_at: 1765099958, finished_at: 1765100000, duration_ms: 42000, message: null, abandoned_by: null, abandoned_at: null,
-    live_before: "v1.4.1", live_after: "v1.4.2",
+    live_before: "v1.4.1", live_after: "v1.4.2", server: "prod", running_job: null,
   },
   "/api/v1/jobs/42/log/lines?after_seq=-1": {
     lines: [
@@ -85,7 +85,7 @@ const answers = {
   },
   // Job 44 runs on the first read and has failed by the next: the job page's live updates.
   "/api/v1/jobs/44": (n) => ({
-    id: 44, project: "shop", kind: "deploy", version: "v2.0.0", by: "dee", started_at: 1765100100, abandoned_by: null, abandoned_at: null, live_before: "v1.4.2",
+    id: 44, project: "shop", kind: "deploy", version: "v2.0.0", by: "dee", started_at: 1765100100, abandoned_by: null, abandoned_at: null, live_before: "v1.4.2", server: "prod", running_job: null,
     ...(n === 0
       ? { state: "running", finished_at: null, duration_ms: null, message: null, live_after: null }
       : { state: "failed", finished_at: 1765100160, duration_ms: 60000, message: "Health check timed out after 60 s", live_after: "v1.4.2" }),

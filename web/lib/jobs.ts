@@ -13,9 +13,13 @@ export function jobTitle(job: Pick<Job, "kind" | "version" | "project">): string
 
 /** The title in parts, the version and project marked as names (they're kept whole where they fit). */
 export function titleParts(job: Pick<Job, "kind" | "version" | "project">): { text: string; name?: true }[] {
-  return job.kind === "rollback"
-    ? [{ text: "Roll back " }, { text: job.project, name: true }]
-    : [{ text: "Deploy " }, { text: job.version, name: true }, { text: " to " }, { text: job.project, name: true }];
+  // A rollback names the version it returns to (J-5); older rollbacks without one just the project.
+  if (job.kind === "rollback") {
+    return job.version
+      ? [{ text: "Roll back " }, { text: job.project, name: true }, { text: " to " }, { text: job.version, name: true }]
+      : [{ text: "Roll back " }, { text: job.project, name: true }];
+  }
+  return [{ text: "Deploy " }, { text: job.version, name: true }, { text: " to " }, { text: job.project, name: true }];
 }
 
 const STATES: Record<JobState, { kind: StatusKind; word: string }> = {
@@ -75,9 +79,9 @@ export function sentence(text: string): string {
   return /[.!?…]$/.test(t) ? t : `${t}.`;
 }
 
-/** The output's file name (pattern 7): `deploy-v1.5.0-vclubroom-prod-42.log`. */
+/** The output's file name (pattern 7): `deploy-v1.5.0-vclubroom-prod-42.log`, `rollback-v1.4.1-vclubroom-prod-53.log`. */
 export function logFileName(job: Pick<Job, "id" | "kind" | "version" | "project">): string {
-  const parts = job.kind === "rollback" ? ["rollback", job.project, job.id] : ["deploy", job.version, job.project, job.id];
+  const parts = [job.kind === "rollback" ? "rollback" : "deploy", job.version, job.project, job.id].filter((p) => p !== "");
   return `${parts.join("-").replace(/[^\w.-]+/g, "_")}.log`;
 }
 
@@ -86,53 +90,82 @@ type Detail = Api["JobDetail"];
 /** What the job page's poll gets (`/jobs/{id}/live`): the job, and its output after `after_seq`. */
 export type JobUpdate = { job: Detail; output: Api["LogLines"] };
 
+/** A finished job's result panel (CD-5): its tone, glyph, first sentence (in `label` weight) and the rest. */
+export type ResultPanel = {
+  tone: "success" | "danger" | "warning" | "calm";
+  glyph: StatusKind;
+  /** Text in backticks is a program's name, set in `mono`: "Check `halite-host`'s config file". */
+  first: string;
+  rest?: string;
+  /** An abandoned job: the page writes "Abandoned by lee-m, 3 min ago." with the time. */
+  abandoned?: { by: string; at: number | null };
+};
+
 /**
- * What the job page says about the result (CD-5, pattern 6): an optional title, said plainly to
- * the person who started a job that didn't start, then sentences. Abandoned jobs are left to the
- * page, which writes the time.
+ * What the job page says about the result (CD-5, pattern 6), or null while there's nothing to
+ * say yet (waiting or running: the status row says it). The person who started a job that
+ * didn't start is told plainly: "Deploy v1.5.0 didn't start."
  */
-export function resultCopy(job: Detail, viewer: string | undefined): { title?: string; lines: string[] } {
+export function resultPanel(job: Detail, viewer: string | undefined): ResultPanel | null {
   const live = job.live_after ?? job.live_before;
   switch (job.state) {
     case "sent":
-      return { lines: [`Waiting for ${job.project}.`] };
     case "running":
-      return { lines: [] };
+      return null;
     case "lost":
-      return { lines: ["The server disconnected during the job. It reports the result when it reconnects."] };
+      return { tone: "warning", glyph: "lost", first: "The server disconnected during the job.", rest: "It reports the result when it reconnects." };
     case "succeeded":
-      return {
-        lines: [
-          job.kind === "rollback"
-            ? `Rolled back. ${job.project} is running ${job.live_after ?? "the previous version"}.`
-            : `Deployed ${job.version}. ${job.project} is running it.`,
-        ],
-      };
+      return job.kind === "rollback"
+        ? { tone: "success", glyph: "succeeded", first: job.version ? `Rolled back to ${job.version}.` : "Rolled back.", rest: `${job.project} is running ${job.live_after ?? job.version ?? "the previous version"}.` }
+        : { tone: "success", glyph: "succeeded", first: `Deployed ${job.version}.`, rest: `${job.project} is running it.` };
     case "failed": {
-      const lines = job.message ? [sentence(job.message)] : [];
-      if (job.live_after && job.live_before && job.live_after !== job.live_before) {
-        lines.push(`${job.project} is now running ${job.live_after}.`);
-      } else if (live) {
-        lines.push(`${live} is still live.`);
-      }
-      return { lines };
+      const first = job.message ? sentence(job.message) : job.kind === "rollback" ? "The rollback failed." : "The deploy failed.";
+      const changed = job.live_after && job.live_before && job.live_after !== job.live_before;
+      const rest = changed ? `${job.project} is now running ${job.live_after}.` : live ? `${live} is still live.` : undefined;
+      return rest ? { tone: "danger", glyph: "failed", first, rest } : { tone: "danger", glyph: "failed", first };
     }
     case "rejected":
     case "busy": {
-      const what = job.kind === "rollback" ? `Roll back ${job.project}` : `Deploy ${job.version}`;
       const reason =
         job.state === "busy"
-          ? `Another job was running on ${job.project}, so nothing ran.`
-          : `${job.project} refused${job.message ? `: ${sentence(job.message)}` : "."} Check halite-host's config file on its server.`;
-      return job.by === viewer ? { title: `${what} didn't start`, lines: [reason] } : { lines: [reason] };
+          ? [`Another job was running on ${job.project}, so nothing ran.`]
+          : [`${job.project} refused${job.message ? `: ${sentence(job.message)}` : "."}`, `Check \`halite-host\`'s config file on ${job.server}.`];
+      if (job.by === viewer) {
+        const what = job.kind === "rollback" ? (job.version ? `Roll back to ${job.version}` : `Roll back ${job.project}`) : `Deploy ${job.version}`;
+        return { tone: "calm", glyph: "not-started", first: `${what} didn't start.`, rest: reason.join(" ") };
+      }
+      const [first = "", ...rest] = reason;
+      return rest.length ? { tone: "calm", glyph: "not-started", first, rest: rest.join(" ") } : { tone: "calm", glyph: "not-started", first };
     }
     case "broken":
-      return { lines: job.abandoned_by ? [] : [`The job stopped and can't finish${job.message ? `: ${sentence(job.message)}` : "."}`] };
+      return job.abandoned_by
+        ? { tone: "danger", glyph: "failed", first: "", abandoned: { by: job.abandoned_by, at: job.abandoned_at } }
+        : { tone: "danger", glyph: "failed", first: `The job stopped and can't finish${job.message ? `: ${sentence(job.message)}` : "."}` };
   }
 }
 
+/** Nothing ran: rejected or busy (pattern 6's "Not started"). */
+export function notStarted(state: JobState): boolean {
+  return state === "rejected" || state === "busy";
+}
+
+/**
+ * The job's details line (CD-5): "Job 54 · Live before: v1.4.2 · Live after: v2.0.0"; when nothing
+ * ran, what's live: "Job 55 · Live: v1.4.2" (J-4).
+ */
+export function detailsLine(job: Pick<Detail, "id" | "state" | "live_before" | "live_after">): string {
+  const parts = [`Job ${job.id}`];
+  if (notStarted(job.state)) {
+    if (job.live_before) parts.push(`Live: ${job.live_before}`);
+  } else {
+    if (job.live_before) parts.push(`Live before: ${job.live_before}`);
+    if (job.live_after) parts.push(`Live after: ${job.live_after}`);
+  }
+  return parts.join(" · ");
+}
+
 /** What the page's one live region says when a job's state changes (pattern 6), never otherwise. */
-export function announcement(job: Pick<Job, "kind" | "version" | "project" | "state" | "message">): string {
+export function announcement(job: Pick<Job, "kind" | "version" | "project" | "state" | "message" | "abandoned_by">): string {
   const title = jobTitle(job);
   switch (job.state) {
     case "sent":
@@ -140,7 +173,7 @@ export function announcement(job: Pick<Job, "kind" | "version" | "project" | "st
     case "running":
       return `${title} started`;
     case "lost":
-      return `${title} lost`;
+      return `${title} lost: the server disconnected`;
     case "succeeded":
       return `${title} succeeded`;
     case "failed":
@@ -149,7 +182,8 @@ export function announcement(job: Pick<Job, "kind" | "version" | "project" | "st
     case "busy":
       return `${title} didn't start`;
     case "broken":
-      return `${title} broken`;
+      if (job.abandoned_by) return `${title} abandoned by ${job.abandoned_by}`;
+      return job.message ? `${title} broke: ${job.message}` : `${title} broke`;
   }
 }
 

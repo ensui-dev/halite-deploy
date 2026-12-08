@@ -2,7 +2,7 @@
 
 import { Button, ConfirmDialog } from "@halite/ui";
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type ReactNode } from "react";
+import { useId, useState, useTransition, type ReactNode } from "react";
 import { confirmCode, type ActionResult } from "@/lib/actions";
 import { majorAcknowledgement } from "@/lib/jobs";
 import styles from "./action-dialog.module.css";
@@ -11,8 +11,11 @@ type Props = {
   /** The button that opens it, with an ellipsis: "Deploy…", "Roll back to v1.4.1…". */
   trigger: string;
   triggerVariant?: "primary" | "secondary" | "quiet";
-  /** Why it can't be done now (pattern 5): the trigger is disabled with this reason. */
-  unavailable?: string | undefined;
+  /**
+   * Why it can't be done now (pattern 5): the trigger is disabled with this reason. With `node`,
+   * the reason is shown as that (with a link, say) and `text` is what the button is described by.
+   */
+  unavailable?: string | { text: string; node: ReactNode } | undefined;
   title: string;
   confirmLabel: string;
   pendingLabel: string;
@@ -41,6 +44,7 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
   const [pending, start] = useTransition();
   const [acknowledged, setAcknowledged] = useState(false);
   const router = useRouter();
+  const reasonId = useId();
 
   const openDialog = () => {
     setKey(crypto.randomUUID());
@@ -91,9 +95,20 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
   const here = typeof window === "undefined" ? "/" : window.location.pathname;
   return (
     <>
-      <Button variant={triggerVariant} onPress={openDialog} {...(unavailable ? { disabledReason: unavailable } : {})}>
-        {trigger}
-      </Button>
+      {typeof unavailable === "object" ? (
+        <span className={styles.withReason}>
+          <Button variant={triggerVariant} onPress={openDialog} disabledReason={unavailable.text} disabledReasonId={reasonId}>
+            {trigger}
+          </Button>
+          <span id={reasonId} className={`${styles.reason} detail`}>
+            {unavailable.node}
+          </span>
+        </span>
+      ) : (
+        <Button variant={triggerVariant} onPress={openDialog} {...(unavailable ? { disabledReason: unavailable } : {})}>
+          {trigger}
+        </Button>
+      )}
       <ConfirmDialog
         isOpen={open}
         onOpenChange={setOpen}

@@ -1,15 +1,59 @@
 /* Live output (pattern 7). */
-.output {
+.section {
   display: flex;
   flex-direction: column;
-  gap: var(--halite-space-scale-2);
+  gap: var(--halite-space-stack);
+  margin-block-end: var(--halite-space-section);
+}
+
+/* The "Output" heading on the left, the actions on the right (CD-5). */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--halite-space-scale-2) var(--halite-space-scale-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.heading {
+  margin: 0;
 }
 
 .bar {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--halite-space-scale-2);
+  gap: var(--halite-space-scale-2) var(--halite-space-scale-4);
   align-items: center;
+}
+
+.textActions {
+  display: inline-flex;
+  gap: var(--halite-space-scale-1);
+  align-items: center;
+  color: var(--halite-color-text-muted);
+}
+
+/* Quiet text buttons, underlined like the drawing's "Jump to first error · Copy". */
+.textButton {
+  min-block-size: var(--halite-size-target-web);
+  padding: 0;
+  font: inherit;
+  font-size: var(--halite-type-detail-size);
+  color: var(--halite-color-text-default);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+  background: none;
+  border: none;
+}
+
+.textButton:hover {
+  color: var(--halite-color-action-primary);
+}
+
+.textButton:disabled {
+  color: var(--halite-color-text-muted);
+  cursor: progress;
 }
 
 .wrap {
@@ -17,8 +61,25 @@
   gap: var(--halite-space-scale-2);
   align-items: center;
   min-block-size: var(--halite-size-control-compact);
-  margin-inline-start: auto;
   color: var(--halite-color-text-default);
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--halite-color-surface-sunken);
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
+
+/* "Showing the last 2,000 lines. Show earlier lines · Download output" at the top of the box. */
+.window {
+  max-inline-size: none;
+  margin: 0;
+  padding: var(--halite-space-scale-1) var(--halite-space-scale-3);
+  color: var(--halite-color-text-muted);
+  border-block-end: 1px solid var(--halite-color-border-subtle);
 }
 
 /* Sunken in both themes, with its edge: dark sunken vs page is only 1.03:1. */
@@ -26,6 +87,15 @@
   max-block-size: 70vh;
   overflow: auto;
   padding-block: var(--halite-space-scale-2);
+}
+
+.frame .box {
+  background: none;
+}
+
+.empty {
+  min-block-size: 180px;
+  padding: var(--halite-space-scale-3);
   background: var(--halite-color-surface-sunken);
   border: 1px solid var(--halite-color-border-subtle);
   border-radius: var(--halite-radius-container);
@@ -45,6 +115,7 @@
 }
 
 .stderr {
+  color: var(--halite-color-danger);
   border-inline-start-color: var(--halite-color-danger);
 }
 
@@ -68,11 +139,6 @@
 .none {
   margin: 0;
   color: var(--halite-color-text-muted);
-}
-
-.follow {
-  display: flex;
-  justify-content: center;
 }
 
 .hidden {

@@ -1,47 +1,69 @@
-import { ErrorPanel, Skeleton } from "@halite/ui";
+import { ErrorPanel } from "@halite/ui";
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { JobLive } from "@/components/job-live";
-import { me, read, type Api } from "@/lib/api";
+import { NoJob } from "@/components/no-job";
+import styles from "@/components/job-live.module.css";
+import { jobDetail, me } from "@/lib/api";
+import { jobTitle } from "@/lib/jobs";
+import { tail } from "@/lib/output";
 
-export const metadata: Metadata = { title: "Job" };
+type Params = Promise<{ id: string }>;
 
-/** Output lines per API call (the API's own page size). */
-const PAGE = 1000;
+const VALID = /^\d{1,18}$/;
+
+/** The tab names the job (J-10): "Deploy v1.5.0 to vclubroom-prod · Halite Deploy". */
+export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
+  const { id } = await params;
+  if (!VALID.test(id)) return { title: "Not found" };
+  const job = await jobDetail(id);
+  if ("problem" in job) return { title: job.problem.code === "not_found" ? "Not found" : `Job ${id}` };
+  return { title: jobTitle(job.data) };
+}
 
 /** CD-5: follow a deploy or rollback, understand the result, act on it. */
-export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
+export default function JobPage({ params }: { params: Params }) {
   return (
-    <Suspense fallback={<Skeleton lines={4} label="Loading the job" />}>
+    <Suspense fallback={<JobShell />}>
       <JobView params={params} />
     </Suspense>
   );
 }
 
-async function JobView({ params }: { params: Promise<{ id: string }> }) {
+/**
+ * CD-5's shell (J-11): the breadcrumb, the title and the status row as bones, then the "Output"
+ * heading and the output box's frame; the data fills in.
+ */
+function JobShell() {
+  return (
+    <div role="status" aria-label="Loading the job">
+      <div className={styles.shell}>
+        <span className={`${styles.bone} ${styles.boneBack}`} />
+        <span className={`${styles.bone} ${styles.boneTitle}`} />
+        <span className={`${styles.bone} ${styles.boneStatus}`} />
+        <span className={`${styles.bone} ${styles.boneDetails}`} />
+      </div>
+      <div className={styles.shellOutput}>
+        <h2 className="title-section">Output</h2>
+        <div className={styles.shellBox} />
+      </div>
+    </div>
+  );
+}
+
+async function JobView({ params }: { params: Params }) {
   const { id } = await params;
-  if (!/^\d{1,18}$/.test(id)) notFound();
-  const [job, viewer] = await Promise.all([read<Api["JobDetail"]>(`/api/v1/jobs/${id}`), me()]);
+  if (!VALID.test(id)) return <NoJob id={id} />;
+  const [job, viewer] = await Promise.all([jobDetail(id), me()]);
   if ("problem" in job) {
-    if (job.problem.code === "not_found") notFound();
+    if (job.problem.code === "not_found") return <NoJob id={id} />;
     return <ErrorPanel title="Couldn't load the job" {...(job.problem.detail ? { message: job.problem.detail } : {})} />;
   }
-  // The output so far, a page at a time; the page polls for the rest while the job runs.
-  const lines: Api["LogLine"][] = [];
-  let nextSeq = -1;
-  let done = false;
-  for (;;) {
-    const page = await read<Api["LogLines"]>(`/api/v1/jobs/${id}/log/lines?after_seq=${nextSeq}`);
-    if ("problem" in page) break;
-    lines.push(...page.data.lines);
-    nextSeq = page.data.next_seq;
-    done = page.data.done;
-    if (page.data.lines.length < PAGE) break;
-  }
+  // The last 2,000 lines; the page polls for the rest while the job runs (L-1).
+  const output = await tail(id);
   return (
     <JobLive
-      initial={{ job: job.data, lines, nextSeq, done }}
+      initial={{ job: job.data, ...output }}
       now={Date.now()}
       {...("data" in viewer ? { viewer: viewer.data.login, role: viewer.data.role } : {})}
     />

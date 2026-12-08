@@ -123,7 +123,7 @@ test("the job page says the result and shows the output", async ({ page }) => {
   await expect(output).toContainText("started v1.4.2");
   await expect(output.getByText("error:", { exact: false })).toHaveCount(1);
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download output" }).click();
+  await page.getByRole("link", { name: "Download output" }).click();
   expect((await download).suggestedFilename()).toBe("deploy-v1.4.2-shop-42.log");
 });
 
@@ -142,7 +142,8 @@ test("a job that doesn't exist is not found", async ({ page }) => {
   await signIn(page);
   // The page has started streaming by then, so the status stays 200; the content says it.
   await page.goto("/jobs/999");
-  await expect(page.getByText("This page could not be found.")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "There's no job 999." })).toBeVisible();
+  await expect(page.getByRole("link", { name: "See the history" })).toHaveAttribute("href", "/history");
 });
 
 test("the project page shows what's live, the versions and the recent jobs", async ({ page }) => {

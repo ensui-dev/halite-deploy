@@ -26,3 +26,6 @@ export async function read<T>(path: string): Promise<{ data: T } | { problem: Ap
 
 /** Who's viewing, asked once per request however many holes need it. */
 export const me = cache(() => read<Me>("/api/v1/me"));
+
+/** A job, asked once per request: the page and its title both need it. */
+export const jobDetail = cache((id: string) => read<Api["JobDetail"]>(`/api/v1/jobs/${id}`));

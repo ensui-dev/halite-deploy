@@ -200,3 +200,83 @@ test("at medium widths History keeps the table and puts Project, By and Took beh
   await expect(table.getByRole("columnheader", { name: "Project" })).toBeVisible();
   await expect(table.getByRole("columnheader", { name: "Took" })).toBeHidden();
 });
+
+test("the job page is laid out as CD-5: status row, result panel, actions in a row (J-1 to J-4, J-10)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/54");
+  await expect(page).toHaveTitle("Deploy v2.0.0 to vclubroom-prod · Halite Deploy");
+  const header = page.locator("main header");
+  await expect(header.getByText(/^by lee-m · started \d\d:\d\d · took 1 min 4 s$/)).toBeVisible();
+  await expect(header.getByText("Job 54 · Live before: v1.4.2 · Live after: v2.0.0")).toBeVisible();
+  // One panel, no "Result" heading.
+  await expect(page.getByRole("heading", { name: "Result" })).toHaveCount(0);
+  await expect(page.getByText("Health check timed out after 60 s. vclubroom-prod is now running v2.0.0.")).toBeVisible();
+  // The main action is primary and doesn't stretch.
+  const rollBack = page.getByRole("button", { name: "Roll back to v1.4.2…" });
+  const width = (await rollBack.boundingBox())?.width ?? 0;
+  expect(width).toBeLessThan(300);
+  await expect(page.getByRole("link", { name: "Download output" }).first()).toBeVisible();
+
+  await page.goto("/jobs/55");
+  await expect(page.locator("main header").getByText(/^by lee-m · 2 h ago$/)).toBeVisible();
+  await expect(page.locator("main header").getByText("Job 55 · Live: v1.5.0")).toBeVisible();
+});
+
+test("busy: Deploy again is off while the other job runs, with a link to it (J-7)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/55");
+  const again = page.getByRole("button", { name: "Deploy again…" });
+  await expect(again).toBeDisabled();
+  await expect(again).toHaveAccessibleDescription("Deploy is off while job 61 is running.");
+  await expect(page.getByRole("link", { name: "job 61" })).toHaveAttribute("href", "/jobs/61");
+});
+
+test("a rejected job names the server and the program; a rollback names its version (J-5, J-6)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/53");
+  await expect(page.getByText("Check halite-host's config file on vclubroom-prod-1.")).toBeVisible();
+  await expect(page.locator("code", { hasText: "halite-host" })).toHaveCSS("font-family", /mono/i);
+  await page.goto("/jobs/57");
+  await expect(page.getByRole("heading", { level: 1, name: "Roll back vclubroom-prod to v1.4.1" })).toBeVisible();
+  await expect(page.getByText("Rolled back to v1.4.1. vclubroom-prod is running v1.4.1.")).toBeVisible();
+});
+
+test("a long output shows its last 2,000 lines, loads earlier ones, and downloads in full (L-1)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/54");
+  const output = page.getByRole("log", { name: "Output" });
+  await expect(output.locator("[data-seq]")).toHaveCount(2000);
+  await expect(page.getByText("Showing the last 2,000 lines.")).toBeVisible();
+  await expect(output.locator("[data-seq]").first()).toHaveAttribute("data-seq", "1501");
+  await page.getByRole("button", { name: "Show earlier lines" }).click();
+  await expect(output.locator("[data-seq]")).toHaveCount(3500);
+  await expect(page.getByText("Showing the last")).toHaveCount(0);
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download output" }).first().click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("deploy-v2.0.0-vclubroom-prod-54.log");
+  const text = await (await file.createReadStream()).toArray();
+  expect(Buffer.concat(text).toString().split("\n").filter(Boolean)).toHaveLength(3500);
+});
+
+test("Copy says how many lines it copied, or that it couldn't (L-5)", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await signIn(page);
+  await page.goto("/jobs/42");
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(page.getByRole("button", { name: "Copied 3 lines" })).toBeVisible();
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("refused")) } }));
+  await page.getByRole("button", { name: "Copy" }).click({ timeout: 5_000 });
+  await expect(page.getByRole("button", { name: "Couldn't copy. Select the text instead." })).toBeVisible();
+});
+
+test("Follow is a toggle in the output's header while the job runs (L-2)", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/61");
+  const follow = page.getByRole("button", { name: "Follow" });
+  await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await page.goto("/jobs/58");
+  await expect(page.getByRole("button", { name: "Follow" })).toHaveCount(0);
+});

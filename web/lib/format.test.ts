@@ -5,6 +5,8 @@ import { exact, relative } from "./time";
 describe("jobs (pattern 6)", () => {
   it("titles a job by its action", () => {
     expect(jobTitle({ kind: "deploy", version: "v1.5.0", project: "vclubroom-prod" })).toBe("Deploy v1.5.0 to vclubroom-prod");
+    expect(jobTitle({ kind: "rollback", version: "v1.4.1", project: "vclubroom-prod" })).toBe("Roll back vclubroom-prod to v1.4.1");
+    // An older rollback, from before the API recorded its version.
     expect(jobTitle({ kind: "rollback", version: "", project: "vclubroom-prod" })).toBe("Roll back vclubroom-prod");
   });
 
@@ -40,6 +42,13 @@ describe("time (voice rule 7)", () => {
     // 23:30 UTC on the 6th is 08:30 on the 7th in Tokyo, and "now" (15:00 UTC) is already the 8th there.
     expect(relative(at(Date.UTC(2026, 11, 6, 23, 30)), now, "Asia/Tokyo")).toBe("yesterday at 08:30");
     expect(relative(at(Date.UTC(2026, 11, 6, 23, 30)), now, "UTC")).toBe("yesterday at 23:30");
+  });
+
+  it("writes a finished thing's time as a clock time, with the date when not today", async () => {
+    const { clock } = await import("./time");
+    expect(clock(at(Date.UTC(2026, 11, 7, 12, 31)), now, "UTC")).toBe("12:31");
+    expect(clock(at(Date.UTC(2026, 11, 6, 12, 31)), now, "UTC")).toBe("6 Dec, 12:31");
+    expect(clock(at(Date.UTC(2025, 11, 7, 12, 31)), now, "UTC")).toBe("7 Dec 2025, 12:31");
   });
 
   it("gives the exact time with its zone", () => {
