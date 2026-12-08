@@ -286,8 +286,21 @@ test("Follow is a toggle in the output's header while the job runs (L-2)", async
   await ready(page);
   const follow = page.getByRole("button", { name: "Follow" });
   await expect(follow).toHaveAttribute("aria-pressed", "true");
+  // On is selected (the accent tint), not an outlined "press me"; off is quiet.
+  const subtle = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--halite-color-accent-subtle)";
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  });
+  await expect(follow).toHaveCSS("background-color", subtle);
+  await expect(follow).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
   await follow.click();
   await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await page.mouse.move(0, 0);
+  await expect(follow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.goto("/jobs/58");
   await expect(page.getByRole("button", { name: "Follow" })).toHaveCount(0);
 });
