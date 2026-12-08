@@ -331,6 +331,11 @@ test("a conflict links the job that holds the project (C-4)", async ({ page, req
     await dialog.getByRole("button", { name: "Deploy v1.4.3" }).click();
     await expect(dialog.getByRole("alert")).toContainText("Another job for vclubroom-prod hasn't finished yet. See job 61");
     await expect(dialog.getByRole("link", { name: "See job 61" })).toHaveAttribute("href", "/jobs/61");
+    // Sending again can't work until job 61 ends: the confirm button is off, saying why.
+    const confirm = dialog.getByRole("button", { name: "Deploy v1.4.3" });
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toHaveAccessibleDescription("vclubroom-prod is busy with job 61.");
+    await expect(dialog.getByText("vclubroom-prod is busy with job 61.")).toBeVisible();
   } finally {
     await request.get(`${MOCK}/confirmed/off`);
   }
@@ -346,6 +351,9 @@ test("a moved rollback target is refetched and offered (C-4)", async ({ page, re
     await page.getByRole("dialog").getByRole("button", { name: "Roll back to v1.4.2" }).click();
     const moved = page.getByRole("dialog", { name: "The version before the live one is now v1.4.0. Roll back to v1.4.0?" });
     await expect(moved).toBeVisible();
+    // The body names the new target too.
+    await expect(moved.getByText("The server restarts vclubroom-prod with v1.4.0. You can deploy v2.0.0 again afterwards.")).toBeVisible();
+    await expect(moved.getByText(/with v1\.4\.2/)).toHaveCount(0);
     await moved.getByRole("button", { name: "Roll back to v1.4.0" }).click();
     await expect(page).toHaveURL(/\/jobs\/58$/);
   } finally {

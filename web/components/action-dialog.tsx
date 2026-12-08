@@ -26,6 +26,10 @@ type Props = {
   version?: string | undefined;
   /** For a rollback: the project, so a changed target (`rollback_target_changed`) can be refetched and offered. */
   rollbackOf?: string | undefined;
+  /** For a rollback: the version that can be deployed again afterwards, for the re-asked body. */
+  rollbackAfter?: string | null | undefined;
+  /** The project the action is on: after a `conflict`, the confirm button is off naming it (C-4). */
+  project?: string | undefined;
   children: ReactNode;
   /** The Server Action, bound to its target: gets the idempotency key and the acknowledgement. */
   run: (key: string, acknowledged: boolean) => Promise<ActionResult>;
@@ -57,7 +61,7 @@ function FocusConfirm() {
  * account that signs in with Halite ID confirms there and comes back to this confirmation. On
  * success the job page opens (pattern 6).
  */
-export function ActionDialog({ trigger, triggerVariant = "secondary", unavailable, run, children, version, acknowledgement, rollbackOf, ...dialog }: Props) {
+export function ActionDialog({ trigger, triggerVariant = "secondary", unavailable, run, children, version, acknowledgement, rollbackOf, rollbackAfter, project, ...dialog }: Props) {
   const [ack, setAck] = useState(acknowledgement);
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState("");
@@ -70,6 +74,8 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
   const [pending, start] = useTransition();
   const [acknowledged, setAcknowledged] = useState(false);
   const [retarget, setRetarget] = useState<{ title: string; confirmLabel: string; target: string }>();
+  // The job holding the project after a `conflict`: sending again can't work until it ends.
+  const [busyWith, setBusyWith] = useState<number>();
   const router = useRouter();
   const reasonId = useId();
   const codeId = useId();
@@ -86,6 +92,7 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
     setAcknowledged(false);
     setAck(acknowledgement);
     setRetarget(undefined);
+    setBusyWith(undefined);
   };
   const openDialog = () => {
     reset(crypto.randomUUID());
@@ -157,6 +164,7 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
       }
     }
     if (r.code === "conflict" && r.jobId !== undefined) {
+      setBusyWith(r.jobId);
       setError(
         <>
           {r.detail} <TextLink href={`/jobs/${r.jobId}`}>See job {r.jobId}</TextLink>
@@ -211,6 +219,8 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
 
   const confirmLabel = reauth === "halite-id" ? "Confirm with Halite ID" : (retarget?.confirmLabel ?? dialog.confirmLabel);
   const pendingLabel = phase === "confirming" ? "Confirming…" : retarget ? "Rolling back…" : dialog.pendingLabel;
+  const busyProject = project ?? rollbackOf;
+  const busyReason = busyWith === undefined ? undefined : `${busyProject ?? "The project"} is busy with job ${busyWith}.`;
   return (
     <>
       {typeof unavailable === "object" ? (
@@ -238,6 +248,7 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
         title={retarget?.title ?? dialog.title}
         confirmLabel={confirmLabel}
         pendingLabel={pendingLabel}
+        {...(busyReason ? { disabledReason: busyReason } : {})}
         {...(ack ? { acknowledgement: ack, onAcknowledge: setAcknowledged } : {})}
         {...(reauth
           ? {
@@ -286,7 +297,14 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
             }
           : {})}
       >
-        {children}
+        {retarget && rollbackOf ? (
+          // Asked again: the body names the new target, as the title does (C-4).
+          <p>
+            The server restarts {rollbackOf} with {retarget.target}.{rollbackAfter ? ` You can deploy ${rollbackAfter} again afterwards.` : ""}
+          </p>
+        ) : (
+          children
+        )}
       </ConfirmDialog>
     </>
   );
