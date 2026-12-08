@@ -1,7 +1,6 @@
 "use client";
 
-import { PageHeader } from "@halite/ui";
-import { StatusGlyph } from "@/components/status";
+import { PageHeader, StatusGlyph } from "@halite/ui";
 import dynamic from "next/dynamic";
 import { useState, useRef, type ReactNode } from "react";
 import { JobTitle } from "@/components/job-title";

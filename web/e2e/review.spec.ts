@@ -595,20 +595,24 @@ test("a hovered title underlines its version and project too (R-1)", async ({ pa
   }
 });
 
-test("the running glyph keeps the same gap to its word as the others (R-4)", async ({ page, request }) => {
+test("every state's glyph keeps the same gap to its word, Running included (R-4, S-2)", async ({ page, request }) => {
   await request.get(`${MOCK}/rich/on`);
   try {
     await signIn(page);
     await page.goto("/history");
-    // The visible gap: from the glyph's outer edge (the running arc reaches 0.15em past it) to the word.
-    const gap = (word: string) =>
-      page.getByRole("table").getByText(word, { exact: true }).first().evaluate((label) => {
-        const glyph = label.previousElementSibling ?? label.parentElement?.previousElementSibling;
-        const g = glyph?.querySelector("svg")?.getBoundingClientRect();
-        const reach = getComputedStyle(glyph as Element, "::after").content === "none" ? 0 : 0.15 * parseFloat(getComputedStyle(label).fontSize);
-        return Math.round(label.getBoundingClientRect().left - ((g?.right ?? 0) + reach));
-      });
-    expect(Math.abs((await gap("Running")) - (await gap("Succeeded")))).toBeLessThanOrEqual(1);
+    // The glyph's box holds all of it now (the running arc is drawn inside), so the gap is from the box to the word.
+    const gaps = await page.getByRole("table").locator("tbody td:nth-child(3)").evaluateAll((tds) =>
+      tds.map((td) => {
+        const word = [...td.querySelectorAll("span")].find((s) => s.children.length === 0 && s.textContent);
+        const glyph = word?.previousElementSibling;
+        const box = glyph?.getBoundingClientRect();
+        const svg = glyph?.querySelector("svg")?.getBoundingClientRect();
+        const overshoot = getComputedStyle(glyph as Element, "::after").content !== "none";
+        return { word: word?.textContent, gap: Math.round((word?.getBoundingClientRect().left ?? 0) - (box?.right ?? 0)), inside: !!svg && !!box && svg.left >= box.left - 0.5 && svg.right <= box.right + 0.5, overshoot };
+      }),
+    );
+    expect(new Set(gaps.map((g) => g.word))).toContain("Running");
+    for (const g of gaps) expect(g, g.word ?? "").toMatchObject({ gap: gaps[0]?.gap, inside: true, overshoot: false });
   } finally {
     await request.get(`${MOCK}/rich/off`);
   }

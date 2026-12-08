@@ -1,5 +1,4 @@
-import type { StatusKind } from "@halite/ui";
-import { StatusGlyph } from "@/components/status";
+import { StatusGlyph, type StatusKind } from "@halite/ui";
 import { useId, type ReactNode } from "react";
 import { AppLink } from "@/components/app-link";
 import { JobTitle } from "@/components/job-title";
