@@ -70,7 +70,6 @@ export function JobActions({ job, admin }: { job: Api["JobDetail"]; admin: boole
         confirmLabel={`Deploy ${job.version}`}
         pendingLabel={`Deploying ${job.version}…`}
         version={job.version}
-        project={job.project}
         run={(key, ack) => deployVersion(job.project, job.version, key, ack)}
       >
         <p>

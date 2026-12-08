@@ -362,11 +362,13 @@ test("a conflict links the job that holds the project (C-4)", async ({ page, req
     await dialog.getByRole("button", { name: "Deploy v1.4.3" }).click();
     await expect(dialog.getByRole("alert")).toContainText("Another job for vclubroom-prod hasn't finished yet. See job 61");
     await expect(dialog.getByRole("link", { name: "See job 61" })).toHaveAttribute("href", "/jobs/61");
-    // Sending again can't work until job 61 ends: the confirm button is off, saying why.
+    // Sending again can't work until job 61 ends: the confirm button is off, saying what to do; the
+    // conflict itself is said once, in the red line.
     const confirm = dialog.getByRole("button", { name: "Deploy v1.4.3" });
     await expect(confirm).toBeDisabled();
-    await expect(confirm).toHaveAccessibleDescription("vclubroom-prod is busy with job 61.");
-    await expect(dialog.getByText("vclubroom-prod is busy with job 61.")).toBeVisible();
+    await expect(confirm).toHaveAccessibleDescription("Close this and try again once job 61 finishes.");
+    await expect(dialog.getByText("Close this and try again once job 61 finishes.")).toBeVisible();
+    await expect(dialog.getByText(/busy|hasn.t finished/)).toHaveCount(1);
   } finally {
     await request.get(`${MOCK}/confirmed/off`);
   }
