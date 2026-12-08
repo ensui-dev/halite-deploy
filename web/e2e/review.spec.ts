@@ -5,7 +5,12 @@ import { signIn } from "./pages";
 // The behaviours the design review of the web pages asked for, beyond what each page shows.
 
 /** Waits until the page is hydrated and its lazy parts have loaded, before pressing anything. */
-const ready = (page: Page) => page.waitForLoadState("networkidle");
+async function ready(page: Page) {
+  await page.waitForLoadState("networkidle");
+  // networkidle can have fired before React hydrated what the server sent; a button pressed then
+  // does nothing. React sets its props on an element when it hydrates it.
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].every((b) => Object.keys(b).some((k) => k.startsWith("__reactProps$"))));
+}
 
 /** Marks the window, so a full page load (which makes a new one) can be told from a client-side move. */
 async function mark(page: Page) {
