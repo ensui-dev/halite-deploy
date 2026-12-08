@@ -55,8 +55,8 @@ for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme.colorScheme, contrast: theme.contrast });
     await page.goto("/projects/shop");
     await page.getByRole("row", { name: /v2\.0\.0/ }).getByRole("button", { name: "Deploy…" }).click();
-    await expect(page.getByRole("alertdialog")).toBeVisible();
-    const results = await new AxeBuilder({ page }).include("[role=alertdialog]").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    const results = await new AxeBuilder({ page }).include("[role=dialog]").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
   });
 }

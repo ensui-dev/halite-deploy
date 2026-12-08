@@ -1,9 +1,12 @@
+.wrap {
+  margin-block-end: var(--halite-space-scale-4);
+}
+
 .bar {
-  display: flex;
+  display: none;
   flex-wrap: wrap;
   gap: var(--halite-space-scale-3) var(--halite-space-scale-4);
   align-items: end;
-  margin-block-end: var(--halite-space-scale-4);
 }
 
 .field {
@@ -11,6 +14,10 @@
   flex-direction: column;
   gap: var(--halite-space-scale-1);
   min-inline-size: 10rem;
+}
+
+.search {
+  min-inline-size: 15rem;
 }
 
 .label {
@@ -29,12 +36,80 @@
   border-radius: var(--halite-radius-control);
 }
 
+.control::placeholder {
+  color: var(--halite-color-text-muted);
+}
+
 .clear {
+  display: flex;
+  align-items: center;
   min-block-size: var(--halite-size-control-default);
-  padding-inline: var(--halite-space-scale-3);
-  font: inherit;
-  color: var(--halite-color-action-primary);
-  background: none;
+}
+
+/* Compact (< 600 px): one [Filter] button and the active values in words (pattern 8b). */
+.compact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--halite-space-inline);
+  align-items: center;
+}
+
+.summary {
+  color: var(--halite-color-text-muted);
+}
+
+/* The sheet: a bottom sheet over a see-through scrim. */
+.sheet {
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin: auto 0 0;
+  padding: var(--halite-space-inset-panel-compact);
+  color: var(--halite-color-text-default);
+  background: var(--halite-color-surface-raised);
   border: none;
-  cursor: pointer;
+  border-start-start-radius: var(--halite-radius-container);
+  border-start-end-radius: var(--halite-radius-container);
+}
+
+.sheet[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-stack);
+  align-items: flex-start;
+}
+
+.sheet::backdrop {
+  background: color-mix(in srgb, var(--halite-color-overlay-scrim) 55%, transparent);
+}
+
+.sheetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  align-self: stretch;
+}
+
+.sheetHead h2 {
+  margin: 0;
+}
+
+.sheetFields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--halite-space-scale-3);
+  align-self: stretch;
+}
+
+.sheetFields .control {
+  inline-size: 100%;
+}
+
+@media (width >= 600px) {
+  .bar {
+    display: flex;
+  }
+
+  .compact {
+    display: none;
+  }
 }

@@ -1,8 +1,11 @@
-import { EmptyState, ErrorPanel, PageHeader, Skeleton, Status } from "@halite/ui";
+import { EmptyState, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { read, type Api } from "@/lib/api";
 import styles from "./servers.module.css";
+import { AppLink } from "@/components/app-link";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 export const metadata: Metadata = { title: "Servers" };
 
@@ -22,7 +25,7 @@ export default function ServersPage() {
 async function ServerList() {
   const r = await read<Server[]>("/api/v1/servers");
   if ("problem" in r) {
-    return <ErrorPanel title="Couldn't load the servers" {...(r.problem.detail ? { message: r.problem.detail } : {})} />;
+    return <HoleError problem={problemOf(r.problem)} />;
   }
   if (r.data.length === 0) {
     return <EmptyState title="No servers yet">An admin adds one from the Halite app or the command line.</EmptyState>;
@@ -31,9 +34,9 @@ async function ServerList() {
     <ul className={styles.list}>
       {r.data.map((s) => (
         <li key={s.name} className={styles.row}>
-          <a className={styles.name} href={`/servers/${encodeURIComponent(s.name)}`}>
+          <AppLink className={styles.name} href={`/servers/${encodeURIComponent(s.name)}`}>
             {s.name}
-          </a>
+          </AppLink>
           <Status kind={s.online ? "online" : "offline"} word={s.online ? "Online" : "Offline"} {...(s.online ? {} : { detail: lastSeen(s.last_seen) })} />
           <span className={`${styles.version} detail`}>{s.host_version ? `Host ${s.host_version}` : "Host version unknown"}</span>
         </li>

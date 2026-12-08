@@ -1,10 +1,15 @@
 "use server";
 
-import { api } from "@halite/session/next";
+import { apiRequest } from "@halite/session";
+import { api, apiSettings } from "@halite/session/next";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-/** What an action's dialog gets back: the job it started, or the API's problem in words. */
-export type ActionResult = { ok: true; jobId?: number } | { ok: false; code: string; detail: string };
+/**
+ * What an action's dialog gets back: the job it started, or the API's problem in words. A
+ * `conflict` with another unfinished job of the project carries that job (`jobId`).
+ */
+export type ActionResult = { ok: true; jobId?: number } | { ok: false; code: string; detail: string; jobId?: number };
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
@@ -19,11 +24,26 @@ const refused = (detail = "That didn't work. Check what you entered."): ActionRe
  */
 async function send(path: string, body: unknown, key: string): Promise<ActionResult> {
   if (!KEY.test(key)) return refused();
-  const r = await api<{ id?: number }>("POST", path, { body, idempotencyKey: key });
+  // The shared client keeps a problem's code, detail and field errors; the conflict's job_id is
+  // read from the same answer here.
+  const s = apiSettings();
+  const jar = await cookies();
+  let problem: Promise<unknown> | undefined;
+  const r = await apiRequest<{ id?: number }>(s, jar.get(s.cookieName)?.value, "POST", path, {
+    body,
+    idempotencyKey: key,
+    fetch: async (url, init) => {
+      const res = await fetch(url, init);
+      if (!res.ok) problem = res.clone().json().catch(() => undefined);
+      return res;
+    },
+  });
   if (r.ok) return r.data.id === undefined ? { ok: true } : { ok: true, jobId: r.data.id };
+  const blocking = (await problem) as { job_id?: unknown } | undefined;
+  const jobId = typeof blocking?.job_id === "number" ? { jobId: blocking.job_id } : {};
   if (r.problem.kind === "signed-out" && r.problem.code !== "reauthentication_required") redirect("/login");
   if (r.problem.kind === "unreachable") return { ok: false, code: "unreachable", detail: "Halite Deploy didn't answer. Try again in a moment." };
-  return { ok: false, code: r.problem.code ?? r.problem.kind, detail: r.problem.detail ?? "That didn't work. Try again." };
+  return { ok: false, code: r.problem.code ?? r.problem.kind, detail: r.problem.detail ?? "That didn't work. Try again.", ...jobId };
 }
 
 /** Deploy a version (CD-4's Deploy…; CD-5's Deploy again…). */
@@ -53,4 +73,12 @@ export async function confirmCode(code: string): Promise<ActionResult> {
   if (r.problem.kind === "signed-out") redirect("/login");
   const detail = r.problem.errors?.[0]?.message ?? r.problem.detail ?? "That didn't work. Try again.";
   return { ok: false, code: r.problem.code ?? r.problem.kind, detail };
+}
+
+/** The project's rollback target now, after `rollback_target_changed` (pattern 2): refetched before retrying. */
+export async function rollbackTarget(project: string): Promise<string | null> {
+  if (!NAME.test(project)) return null;
+  const r = await api<{ rollback_target: string | null }>("GET", `/api/v1/projects/${project}`);
+  if (!r.ok && r.problem.kind === "signed-out") redirect("/login");
+  return r.ok ? r.data.rollback_target : null;
 }

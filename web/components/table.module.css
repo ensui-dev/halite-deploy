@@ -1,6 +1,20 @@
-/* Lists (pattern 8): a table on wide screens, a list of title and detail lines on compact ones. */
-.table {
+/*
+ * Lists (pattern 8): a table on wide screens, a list of title and detail lines on compact ones,
+ * both on a raised panel (CD-2, CD-6). `.medium` keeps the table from 600 px instead of 840 px.
+ */
+.panel {
+  overflow: hidden;
+  padding-inline: var(--halite-space-scale-3);
+  background: var(--halite-color-surface-raised);
+  border: 1px solid var(--halite-color-border-subtle);
+  border-radius: var(--halite-radius-container);
+}
+
+.tableOnly {
   display: none;
+}
+
+.table {
   inline-size: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
@@ -12,6 +26,7 @@
   font-weight: var(--halite-type-label-weight);
   color: var(--halite-color-text-muted);
   text-align: start;
+  white-space: nowrap;
   border-block-end: 1px solid var(--halite-color-border-strong);
 }
 
@@ -21,13 +36,25 @@
   border-block-end: 1px solid var(--halite-color-border-subtle);
 }
 
-/* The whole row opens its detail: the key cell's link covers the row. */
-.table tr {
+.table tbody tr:last-child td {
+  border-block-end: none;
+}
+
+/*
+ * The whole row opens its detail: the key cell's link stretches over the row. Its cell is the
+ * containing block (WebKit doesn't make a row one), and the link reaches the panel's end, which
+ * clips it, so it covers the row in every engine.
+ */
+.table td:first-child {
   position: relative;
 }
 
+.table tbody tr {
+  transition: background-color var(--halite-motion-transition-feedback-duration) var(--halite-motion-transition-feedback-easing);
+}
+
 .table tbody tr:hover {
-  background: var(--halite-color-surface-sunken);
+  background: var(--halite-color-surface-container);
 }
 
 .key {
@@ -36,9 +63,9 @@
   text-decoration: none;
 }
 
-.key::after {
+.table .key::after {
   position: absolute;
-  inset: 0;
+  inset: 0 -100vw 0 0;
   content: "";
 }
 
@@ -46,8 +73,36 @@
   text-decoration: underline;
 }
 
+/* Focus rings the whole row, the target, not just the title text (pattern 8). */
+.key:focus-visible {
+  outline: none;
+}
+
+.table tbody tr:has(.key:focus-visible),
+.item:has(.key:focus-visible) {
+  outline: var(--halite-size-focus-width) solid var(--halite-color-accent-focus);
+  outline-offset: calc(-1 * var(--halite-size-focus-width));
+}
+
 .muted {
   color: var(--halite-color-text-muted);
+}
+
+/* State, By, When and Took never wrap; What takes the rest. */
+.nowrap {
+  white-space: nowrap;
+}
+
+.fill {
+  inline-size: 100%;
+}
+
+.truncate {
+  display: block;
+  max-inline-size: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .list {
@@ -56,8 +111,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--halite-color-border-subtle);
-  border-radius: var(--halite-radius-container);
 }
 
 .item {
@@ -65,7 +118,18 @@
   display: flex;
   flex-direction: column;
   gap: var(--halite-space-scale-1);
-  padding: var(--halite-space-scale-3) var(--halite-space-scale-4);
+  padding: var(--halite-space-scale-3);
+  transition: background-color var(--halite-motion-transition-feedback-duration) var(--halite-motion-transition-feedback-easing);
+}
+
+.item:hover {
+  background: var(--halite-color-surface-container);
+}
+
+.item .key::after {
+  position: absolute;
+  inset: 0;
+  content: "";
 }
 
 .item + .item {
@@ -73,15 +137,25 @@
 }
 
 .more {
-  margin-block-start: var(--halite-space-scale-4);
+  margin-block: var(--halite-space-scale-4) 0;
+}
+
+@media (width >= 600px) {
+  .medium .tableOnly {
+    display: block;
+  }
+
+  .medium .listOnly {
+    display: none;
+  }
 }
 
 @media (width >= 840px) {
-  .table {
-    display: table;
+  .tableOnly {
+    display: block;
   }
 
-  .list {
+  .listOnly {
     display: none;
   }
 }

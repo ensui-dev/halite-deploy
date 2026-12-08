@@ -1,11 +1,15 @@
-import { EmptyState, ErrorPanel, Link, PageHeader, Skeleton, Status } from "@halite/ui";
+import { EmptyState, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { AppLink, TextLink } from "@/components/app-link";
 import { FilterBar } from "@/components/filter-bar";
+import { PendingProvider } from "@/components/pending";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
 import { read, type Api } from "@/lib/api";
 import { STATE_FILTERS, filterStates, jobStatus } from "@/lib/jobs";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 export const metadata: Metadata = { title: "Projects" };
 
@@ -17,9 +21,11 @@ export default function ProjectsPage({ searchParams }: { searchParams: Promise<Q
   return (
     <>
       <PageHeader title="Projects" />
-      <Suspense fallback={<Skeleton rows={5} label="Loading projects" />}>
-        <ProjectList searchParams={searchParams} />
-      </Suspense>
+      <PendingProvider>
+        <Suspense fallback={<Skeleton rows={5} label="Loading projects" />}>
+          <ProjectList searchParams={searchParams} />
+        </Suspense>
+      </PendingProvider>
     </>
   );
 }
@@ -27,7 +33,7 @@ export default function ProjectsPage({ searchParams }: { searchParams: Promise<Q
 async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
   const [r, query] = await Promise.all([read<Project[]>("/api/v1/projects"), searchParams]);
   if ("problem" in r) {
-    return <ErrorPanel title="Couldn't load the projects" {...(r.problem.detail ? { message: r.problem.detail } : {})} />;
+    return <HoleError problem={problemOf(r.problem)} />;
   }
   if (r.data.length === 0) {
     return <EmptyState title="No projects yet">Projects appear once a server connects and lists them.</EmptyState>;
@@ -48,13 +54,15 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
         filters={[
           { kind: "select", name: "server", label: "Server", all: "All servers", options: servers.map((s) => ({ value: s, label: s })) },
           { kind: "select", name: "state", label: "Last job", all: "Any state", options: STATE_FILTERS },
-          { kind: "search", name: "q", label: "Search projects" },
+          { kind: "search", name: "q", label: "Search projects", apply: "pause" },
         ]}
+        values={query}
       />
       {shown.length === 0 ? (
-        <EmptyState title="No projects match these filters." action={<Link href="/projects">Clear filters</Link>} />
+        <EmptyState title="No projects match these filters." action={<TextLink href="/projects">Clear filters</TextLink>} />
       ) : (
         <>
+          <div className={`${styles.panel} ${styles.tableOnly}`}>
           <table className={styles.table}>
             <thead>
               <tr>
@@ -68,9 +76,9 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               {shown.map((p) => (
                 <tr key={p.name}>
                   <td>
-                    <a className={styles.key} href={href(p)}>
+                    <AppLink className={styles.key} href={href(p)}>
                       {p.name}
-                    </a>
+                    </AppLink>
                   </td>
                   <td>{p.server}</td>
                   <td>{p.current_version ?? <span className={styles.muted}>Not known yet</span>}</td>
@@ -81,12 +89,14 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               ))}
             </tbody>
           </table>
+          </div>
+          <div className={`${styles.panel} ${styles.listOnly}`}>
           <ul className={styles.list}>
             {shown.map((p) => (
               <li key={p.name} className={styles.item}>
-                <a className={styles.key} href={href(p)}>
+                <AppLink className={styles.key} href={href(p)}>
                   {p.name}
-                </a>
+                </AppLink>
                 <span className="detail">
                   {p.current_version ? `${p.current_version} on ${p.server}` : `On ${p.server}`}
                   {p.last_deploy ? (
@@ -99,6 +109,7 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               </li>
             ))}
           </ul>
+          </div>
         </>
       )}
     </>

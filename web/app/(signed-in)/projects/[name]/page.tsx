@@ -1,8 +1,9 @@
-import { Banner, Button, ErrorPanel, Link, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
+import { Banner, Button, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { ActionDialog } from "@/components/action-dialog";
+import { TextLink } from "@/components/app-link";
 import { JobRows } from "@/components/job-rows";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
@@ -11,6 +12,8 @@ import { me, read, type Api } from "@/lib/api";
 import { chainLine, inProgress, majorAcknowledgement, versionStatus } from "@/lib/jobs";
 import { exact } from "@/lib/time";
 import page from "./project.module.css";
+import { HoleError } from "@/components/hole-error";
+import { problemOf } from "@/lib/overview";
 
 export const metadata: Metadata = { title: "Project" };
 
@@ -41,8 +44,8 @@ async function ProjectView({ params }: { params: Params }) {
     if (r.problem.code === "not_found") notFound();
     return (
       <>
-        <PageHeader title={decoded} back={{ href: "/projects", label: "Projects" }} />
-        <ErrorPanel title="Couldn't load the project" {...(r.problem.detail ? { message: r.problem.detail } : {})} />
+        <PageHeader title={decoded} back={{ href: "/projects", label: "Projects", reload: true }} />
+        <HoleError problem={problemOf(r.problem)} />
       </>
     );
   }
@@ -66,7 +69,7 @@ async function ProjectView({ params }: { params: Params }) {
     <>
       <PageHeader
         title={p.display_name ?? p.name}
-        back={{ href: "/projects", label: "Projects" }}
+        back={{ href: "/projects", label: "Projects", reload: true }}
         {...(deployer
           ? {
               actions: target ? (
@@ -76,6 +79,7 @@ async function ProjectView({ params }: { params: Params }) {
                   title={`Roll back ${p.name} from ${live ?? "the live version"} to ${target}?`}
                   confirmLabel={`Roll back to ${target}`}
                   pendingLabel="Rolling back…"
+                  rollbackOf={p.name}
                   run={rollBack.bind(null, p.name, target)}
                 >
                   <p>
@@ -186,7 +190,7 @@ async function ProjectView({ params }: { params: Params }) {
           <>
             <JobRows jobs={p.history.slice(0, 10)} now={now} />
             <p className={styles.more}>
-              <Link href={`/history?project=${encodeURIComponent(p.name)}`}>See all in History</Link>
+              <TextLink href={`/history?project=${encodeURIComponent(p.name)}`}>See all in History</TextLink>
             </p>
           </>
         )}

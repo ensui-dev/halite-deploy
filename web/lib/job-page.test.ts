@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, chainLine, inProgress, logFileName, resultCopy, sentence, versionStatus } from "./jobs";
+import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, resultPanel, sentence, versionStatus } from "./jobs";
 
 const base: Api["JobDetail"] = {
   id: 42,
@@ -22,51 +22,68 @@ const base: Api["JobDetail"] = {
 };
 
 describe("the job page's copy (CD-5)", () => {
-  it("says what a success left live", () => {
-    expect(resultCopy(base, "dee").lines).toEqual(["Deployed v1.5.0. vclubroom-prod is running it."]);
-    expect(resultCopy({ ...base, kind: "rollback", version: "", live_after: "v1.4.1" }, "dee").lines).toEqual([
-      "Rolled back. vclubroom-prod is running v1.4.1.",
-    ]);
+  it("says what a success left live, in one panel", () => {
+    expect(resultPanel(base, "dee")).toEqual({ tone: "success", glyph: "succeeded", first: "Deployed v1.5.0.", rest: "vclubroom-prod is running it." });
+    expect(resultPanel({ ...base, kind: "rollback", version: "v1.4.1", live_after: "v1.4.1" }, "dee")).toMatchObject({
+      first: "Rolled back to v1.4.1.",
+      rest: "vclubroom-prod is running v1.4.1.",
+    });
   });
 
   it("says a failure kept the previous version live, unless the job left another one", () => {
     const failed = { ...base, state: "failed" as const, message: "Health check timed out after 60 s" };
-    expect(resultCopy({ ...failed, live_after: "v1.4.2" }, "dee").lines).toEqual([
-      "Health check timed out after 60 s.",
-      "v1.4.2 is still live.",
-    ]);
-    expect(resultCopy(failed, "dee").lines).toEqual(["Health check timed out after 60 s.", "vclubroom-prod is now running v1.5.0."]);
-    expect(resultCopy({ ...failed, live_after: null }, "dee").lines[1]).toBe("v1.4.2 is still live.");
+    expect(resultPanel({ ...failed, live_after: "v1.4.2" }, "dee")).toEqual({
+      tone: "danger",
+      glyph: "failed",
+      first: "Health check timed out after 60 s.",
+      rest: "v1.4.2 is still live.",
+    });
+    expect(resultPanel(failed, "dee")?.rest).toBe("vclubroom-prod is now running v1.5.0.");
+    expect(resultPanel({ ...failed, live_after: null }, "dee")?.rest).toBe("v1.4.2 is still live.");
   });
 
   it("tells the person who started it plainly that it didn't start, and others calmly", () => {
     const busy = { ...base, state: "busy" as const, live_after: null };
-    expect(resultCopy(busy, "lee-m")).toEqual({
-      title: "Deploy v1.5.0 didn't start",
-      lines: ["Another job was running on vclubroom-prod, so nothing ran."],
+    expect(resultPanel(busy, "lee-m")).toEqual({
+      tone: "calm",
+      glyph: "not-started",
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "Another job was running on vclubroom-prod, so nothing ran.",
     });
-    expect(resultCopy(busy, "dee").title).toBeUndefined();
-    const refused = resultCopy({ ...busy, state: "rejected", message: "it doesn't manage this project" }, "dee");
-    expect(refused.lines[0]).toBe("vclubroom-prod refused: it doesn't manage this project. Check halite-host's config file on its server.");
+    expect(resultPanel(busy, "dee")).toEqual({ tone: "calm", glyph: "not-started", first: "Another job was running on vclubroom-prod, so nothing ran." });
+    const refused = resultPanel({ ...busy, state: "rejected", message: "it doesn't manage this project" }, "dee");
+    expect(refused).toMatchObject({
+      first: "vclubroom-prod refused: it doesn't manage this project.",
+      rest: "Check `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(resultPanel({ ...busy, kind: "rollback", version: "v1.4.1" }, "lee-m")?.first).toBe("Roll back to v1.4.1 didn't start.");
   });
 
-  it("explains lost and broken jobs", () => {
-    expect(resultCopy({ ...base, state: "lost" }, "dee").lines[0]).toMatch(/^The server disconnected/);
-    expect(resultCopy({ ...base, state: "broken", message: "the host restarted" }, "dee").lines).toEqual([
-      "The job stopped and can't finish: the host restarted.",
-    ]);
-    expect(resultCopy({ ...base, state: "broken", abandoned_by: "dee" }, "dee").lines).toEqual([]);
+  it("explains lost and broken jobs, and leaves abandoned ones to the page", () => {
+    expect(resultPanel({ ...base, state: "lost" }, "dee")).toMatchObject({ tone: "warning", first: "The server disconnected during the job." });
+    expect(resultPanel({ ...base, state: "broken", message: "the host restarted" }, "dee")?.first).toBe("The job stopped and can't finish: the host restarted.");
+    expect(resultPanel({ ...base, state: "broken", abandoned_by: "dee", abandoned_at: 5 }, "dee")?.abandoned).toEqual({ by: "dee", at: 5 });
+    expect(resultPanel({ ...base, state: "running" }, "dee")).toBeNull();
   });
 
-  it("announces state changes only, with the job's title", () => {
+  it("writes the details line, with what's live when nothing ran (J-4)", () => {
+    expect(detailsLine(base)).toBe("Job 42 · Live before: v1.4.2 · Live after: v1.5.0");
+    expect(detailsLine({ ...base, state: "rejected", live_after: null })).toBe("Job 42 · Live: v1.4.2");
+  });
+
+  it("announces state changes only, with the job's title (T-3)", () => {
     expect(announcement({ ...base, state: "running" })).toBe("Deploy v1.5.0 to vclubroom-prod started");
-    expect(announcement({ ...base, state: "failed", message: "health check timed out" })).toBe(
-      "Deploy v1.5.0 to vclubroom-prod failed: health check timed out",
+    expect(announcement({ ...base, state: "failed", message: "health check timed out" })).toBe("Deploy v1.5.0 to vclubroom-prod failed: health check timed out");
+    expect(announcement({ ...base, project: "status-page", version: "v3.2.0", state: "broken", message: "the host restarted" })).toBe(
+      "Deploy v3.2.0 to status-page broke: the host restarted",
     );
+    expect(announcement({ ...base, state: "lost" })).toBe("Deploy v1.5.0 to vclubroom-prod lost: the server disconnected");
+    expect(announcement({ ...base, state: "broken", abandoned_by: "lee-m" })).toBe("Deploy v1.5.0 to vclubroom-prod abandoned by lee-m");
   });
 
-  it("names the output file after the job", () => {
+  it("names the output file after the job, a rollback with its version (J-5)", () => {
     expect(logFileName(base)).toBe("deploy-v1.5.0-vclubroom-prod-42.log");
+    expect(logFileName({ ...base, id: 53, kind: "rollback", version: "v1.4.1" })).toBe("rollback-v1.4.1-vclubroom-prod-53.log");
     expect(logFileName({ ...base, kind: "rollback", version: "" })).toBe("rollback-vclubroom-prod-42.log");
     expect(logFileName({ ...base, version: "v1/../x y" })).toBe("deploy-v1_.._x_y-vclubroom-prod-42.log");
   });
@@ -95,5 +112,19 @@ describe("the project page's words (CD-4)", () => {
     expect(chainLine({ promoted_from: null, promotion })).toBe("First stage of the shop chain, before shop-prod");
     expect(chainLine({ promoted_from: "shop-qa", promotion: null })).toBe("Last stage of its chain, after shop-qa");
     expect(chainLine({ promoted_from: null, promotion: null })).toBeNull();
+  });
+});
+
+describe("hasActions (pattern 6)", () => {
+  const job = { kind: "deploy" as const, version: "v1.5.0", live_before: "v1.4.2", live_after: "v1.4.2" };
+  it("offers Deploy again or Roll back after a failure, and Deploy again when nothing started", () => {
+    expect(hasActions({ ...job, state: "failed" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "failed", kind: "rollback", live_after: "v1.5.0" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "busy" }, false)).toBe(true);
+    expect(hasActions({ ...job, state: "succeeded" }, true)).toBe(false);
+  });
+  it("offers Abandon on a lost job to admins only", () => {
+    expect(hasActions({ ...job, state: "lost" }, true)).toBe(true);
+    expect(hasActions({ ...job, state: "lost" }, false)).toBe(false);
   });
 });

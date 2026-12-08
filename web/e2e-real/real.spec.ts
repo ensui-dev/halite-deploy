@@ -51,11 +51,19 @@ test("the pages say what the real API holds", async ({ page }) => {
   await expect(page.getByText("prod is offline.")).toBeVisible();
 
   await page.goto("/jobs/3");
-  await expect(page.getByRole("button", { name: "Deploy again…" })).toBeVisible();
+  await expect(page).toHaveTitle("Deploy v2.0.0 to shop · Halite Deploy");
+  await expect(page.getByRole("button", { name: "Deploy again…" })).toBeEnabled();
   await expect(page.getByText("Job 3 · Live before: v1.4.2 · Live after: v1.4.2")).toBeVisible();
   await expect(page.getByText("Health check timed out after 60 s.")).toBeVisible();
   await expect(page.getByText("v1.4.2 is still live.")).toBeVisible();
   await expect(page.getByRole("log", { name: "Output" })).toContainText("health check timed out");
+  // The whole output, as the API names it.
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download output" }).first().click();
+  expect((await download).suggestedFilename()).toBe("deploy-v2.0.0-shop-3.log");
+
+  await page.goto("/jobs/999");
+  await expect(page.getByRole("heading", { level: 1, name: "There's no job 999." })).toBeVisible();
 
   await page.goto("/history?state=not-started");
   await expect(page.getByRole("heading", { name: "No jobs match these filters." })).toBeVisible();
@@ -86,8 +94,13 @@ async function tabTo(page: Page, name: string, role: "link" | "button" = "link")
     const shown = await target.evaluateAll((els) => {
       const el = els.find((e) => e === document.activeElement);
       if (!el) return null;
-      const style = getComputedStyle(el);
-      return style.outlineStyle !== "none" || style.boxShadow !== "none";
+      // A row's link rings the whole row (the design review's H-4), so the ring may be the row's.
+      const shows = (e: Element) => {
+        const style = getComputedStyle(e);
+        return style.outlineStyle !== "none" || style.boxShadow !== "none";
+      };
+      const row = el.closest("tr, li");
+      return shows(el) || (row !== null && shows(row));
     });
     if (shown !== null) {
       expect(shown, `focus is visible on "${name}"`).toBe(true);

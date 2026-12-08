@@ -34,8 +34,6 @@ export function proxy(request: NextRequest) {
   const headers = new Headers(request.headers);
   headers.set("Content-Security-Policy", policy);
   headers.set("x-nonce", nonce);
-  // For the navigation to mark where you are (the layout renders per request anyway).
-  headers.set("x-halite-path", request.nextUrl.pathname);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
   response.headers.set("Cache-Control", "private, no-store");
@@ -44,5 +42,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Pages only: not the build's static files, which carry no data and are cached forever.
-  matcher: [{ source: "/((?!_next/static|_next/image|favicon.ico|icon.svg).*)" }],
+  matcher: [{ source: "/((?!_next/static|_next/image|favicon.ico).*)" }],
 };

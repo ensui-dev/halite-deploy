@@ -22,3 +22,16 @@ export function exact(at: number, timeZone?: string): string {
     " " +
     (new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "short" }).formatToParts(at * 1000).find((p) => p.type === "timeZoneName")?.value ?? "");
 }
+
+/**
+ * An absolute time, for things that don't change (a finished job's start, a server's last
+ * connection; CD-2, CD-5): "14:02" today, "7 Dec, 14:02" this year, "7 Dec 2025, 14:02" before.
+ */
+export function clock(at: number, now: number, timeZone?: string): string {
+  const day = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(t);
+  const time = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at * 1000);
+  if (day(at * 1000) === day(now)) return time;
+  const year = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric" }).format(t);
+  const date = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short" }).format(at * 1000);
+  return year(at * 1000) === year(now) ? `${date}, ${time}` : `${date} ${year(at * 1000)}, ${time}`;
+}
