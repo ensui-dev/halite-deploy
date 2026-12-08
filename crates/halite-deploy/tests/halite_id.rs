@@ -348,3 +348,33 @@ async fn people_confirm_it_is_them_again_through_halite_id() {
     assert!(a.body.contains("url=/projects/app-prod"), "{}", a.body);
     assert_eq!(confirmed_at(&s, "lee-m").await, now + 1);
 }
+
+#[tokio::test]
+async fn a_boosted_click_on_confirm_loads_the_page_instead_of_starting_in_the_background() {
+    // The dashboard boosts its links, so "Confirm it's you with Halite ID" arrives with
+    // HX-Request. Its redirect to Halite ID can't be followed in the background: the answer
+    // must make htmx load the address as a page, and start nothing yet.
+    let s = site().await;
+    let pending = |s: &Site| {
+        let db = s.pool.clone();
+        async move {
+            let (n,): (i64,) =
+                sqlx::query_as("SELECT count(*) FROM oidc_pending").fetch_one(&db).await.unwrap();
+            n
+        }
+    };
+    let before = pending(&s).await;
+    for path in ["/auth/again?next=/projects/app-prod", "/auth/start?next=/projects"] {
+        let resp = tower::ServiceExt::oneshot(
+            s.app.clone(),
+            Request::get(path).header("hx-request", "true").body(Body::empty()).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_eq!(resp.headers()["hx-redirect"], path);
+        assert!(resp.headers().get(header::LOCATION).is_none(), "{path}");
+        assert!(resp.headers().get(header::SET_COOKIE).is_none(), "{path}");
+    }
+    assert_eq!(pending(&s).await, before, "a boosted click starts no sign-in");
+}
