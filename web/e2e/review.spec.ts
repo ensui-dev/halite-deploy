@@ -613,3 +613,19 @@ test("the running glyph keeps the same gap to its word as the others (R-4)", asy
     await request.get(`${MOCK}/rich/off`);
   }
 });
+
+test("a /me slower than 2 s gives the frame with the failed slot, and the sections still load (R-3)", async ({ page, request }) => {
+  await request.get(`${MOCK}/slowMe/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    // /me answers after 3 s; with the shared 20 s the slot would have waited and shown lee-m.
+    await expect(page.getByRole("button", { name: "Account menu. Your account didn't load." })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Projects" }).getByRole("link", { name: "shop" }).first()).toBeVisible();
+    await expect(page.getByRole("region", { name: "Running now" })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await request.get(`${MOCK}/slowMe/off`);
+  }
+});
