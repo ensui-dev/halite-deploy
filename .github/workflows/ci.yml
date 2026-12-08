@@ -62,6 +62,12 @@ jobs:
   web:
     name: web pages (types, lint, sources, audit, build, CSP in a browser)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Microsoft's Playwright image already has Chromium and its system packages, so nothing is
+    # downloaded or installed with apt (that step once took 15 minutes). Its tag must match
+    # @playwright/test in the lockfile; the first web step checks it. Pinned by digest.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     defaults:
       run:
         working-directory: web
@@ -80,6 +86,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: The Playwright image matches the lockfile's Playwright
+        run: |
+          want=$(node -p "require('@playwright/test/package.json').version")
+          grep -q "mcr.microsoft.com/playwright:v$want-noble@sha256:" ../.github/workflows/ci.yml \
+            || { echo "::error::ci.yml's Playwright image isn't v$want-noble: update its tag and digest"; exit 1; }
       # The @halite packages come from one halite-common commit on GitHub, never a registry.
       - run: pnpm sources
       # The API's types are generated from its OpenAPI document (checked by the Rust tests).
@@ -91,12 +102,12 @@ jobs:
         env:
           HALITE_SESSION_COOKIE: halite
       # Loads every page in Chromium against a stand-in API and fails on any CSP violation.
-      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e
 
   web-real:
     name: web pages against the real API (PostgreSQL, keyboard)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
@@ -130,8 +141,22 @@ jobs:
         working-directory: web
         env:
           HALITE_SESSION_COOKIE: halite
-      - run: pnpm exec playwright install --with-deps chromium
+      # This job needs the runner's own PostgreSQL programs and Rust, so it stays on the runner
+      # and keeps Playwright's Chromium in the cache. The runner image already has Chrome's system
+      # packages; only a cache miss downloads Chromium and installs packages with apt.
+      - name: Playwright's version
+        id: playwright
         working-directory: web
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ steps.playwright.outputs.version }}-${{ runner.os }}
+      - if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+        working-directory: web
+        timeout-minutes: 5
       - run: pnpm e2e:real
         working-directory: web
 
