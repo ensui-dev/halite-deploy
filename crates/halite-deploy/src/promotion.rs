@@ -297,7 +297,7 @@ async fn promote(
         }
         Err(
             e @ (jobs::StartError::Offline(_)
-            | jobs::StartError::Busy(_)
+            | jobs::StartError::Busy { .. }
             | jobs::StartError::NotSent(_)
             | jobs::StartError::UnknownProject { .. }),
         ) => deny(e.to_string()).await,

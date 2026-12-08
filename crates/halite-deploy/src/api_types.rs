@@ -87,13 +87,16 @@ pub struct Me {
     pub role: String,
 }
 
-/// A server (revoked ones aren't listed).
+/// A server (revoked ones are listed only when asked for).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Server {
     /// Its name.
     pub name: String,
     /// Whether it's connected now.
     pub online: bool,
+    /// Whether it was revoked (never connects again). Always false unless the list was asked
+    /// for with `include_revoked=true`.
+    pub revoked: bool,
     /// The `halite-host` version it last reported.
     #[schema(required = true)]
     pub host_version: Option<String>,
@@ -239,7 +242,8 @@ pub struct Job {
     /// What it does.
     #[schema(value_type = JobKind)]
     pub kind: String,
-    /// The version deployed (empty for a rollback).
+    /// The version deployed, or the one a rollback was asked to return to. An older rollback
+    /// that didn't record it gives what it left live if it succeeded, else it's empty.
     pub version: String,
     /// Its state.
     #[schema(value_type = JobState)]
@@ -277,6 +281,12 @@ pub struct JobDetail {
     /// The version live after it, as the server reported with its result.
     #[schema(required = true)]
     pub live_after: Option<String>,
+    /// The name of the server (host) it ran on.
+    pub server: String,
+    /// Another unfinished job (sent, running or lost) of the same project, if there is one:
+    /// no new job starts for the project until it ends.
+    #[schema(required = true)]
+    pub running_job: Option<i64>,
 }
 
 /// A page of jobs, newest first.
@@ -329,6 +339,9 @@ pub struct Problem {
     /// With `validation`: the fields that need a change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<FieldError>>,
+    /// With `conflict` because another job of the project hasn't finished: that job's ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<i64>,
 }
 
 /// A field that needs a change.

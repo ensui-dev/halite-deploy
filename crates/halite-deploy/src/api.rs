@@ -30,7 +30,16 @@
 //!   the `before` cursor for the next page, sent with the same filters.
 //! - **Logs:** `GET /jobs/{id}/log` is the output as one text; `GET /jobs/{id}/log/lines`
 //!   gives it line by line with each line's `stream` (`stdout` or `stderr`), `seq`, and
-//!   `next_seq` as the `after_seq` cursor (up to 1000 lines a call).
+//!   `next_seq` as the `after_seq` cursor (up to 1000 lines a call). `GET /jobs/{id}/log.txt`
+//!   is the whole output as a `text/plain` file to save (`Content-Disposition: attachment`),
+//!   streamed, one line each with no stream marks.
+//! - **A job** (`GET /jobs/{id}`) names its `server` and, in `running_job`, another
+//!   unfinished job of its project (it can't start a new one until that ends). A rollback's
+//!   `version` is the version it was asked to return to (`""` for old rollbacks that didn't
+//!   succeed). A `conflict` because another job of the project hasn't finished carries
+//!   that job's `job_id`.
+//! - **Servers:** `GET /servers` leaves revoked servers out; `?include_revoked=true` lists
+//!   them too, with `revoked: true`.
 //! - **Versions:** a project's `versions_read_at` is when the registry was last read for
 //!   them (`null` before the first read).
 //! - **Projects defined on the host** (epic F1, story S1): a project's `display_name` and
@@ -161,6 +170,7 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/log", get(log))
         .route("/jobs/{id}/log/lines", get(log_lines))
+        .route("/jobs/{id}/log.txt", get(log_download))
         .route("/device-keys", get(key_list).post(add_key))
         .route("/device-keys/{key_id}", get(key).delete(remove_key))
         .route("/nonce", post(nonce))
@@ -462,7 +472,7 @@ fn job_json(job: &JobRow, project: &str) -> types::Job {
         id: job.id,
         project: project.to_owned(),
         kind: job.action.clone(),
-        version: job.version.clone().unwrap_or_default(),
+        version: jobs::target_version(job).unwrap_or_default(),
         state: job.state.clone(),
         by: job.requested_by.clone(),
         started_at: job.started_at.unwrap_or(job.created_at),
@@ -477,16 +487,7 @@ fn job_json(job: &JobRow, project: &str) -> types::Job {
 /// The version a rollback of this project returns to: the one before the live version, as
 /// the host reported with the last job that changed it.
 async fn rollback_target(state: &AppState, p: &ProjectRow) -> Option<String> {
-    let row: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT previous FROM jobs WHERE host_id = $1 AND project = $2 AND live IS NOT NULL ORDER BY id DESC LIMIT 1",
-    )
-    .bind(p.host_id)
-    .bind(&p.host_project)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-    row.and_then(|(v,)| v)
+    jobs::rollback_target(&state.db, p.host_id, &p.host_project).await.ok().flatten()
 }
 
 async fn project_json(
@@ -512,8 +513,22 @@ async fn project_json(
     Ok((summary, history))
 }
 
-#[utoipa::path(get, path = "/api/v1/servers", responses((status = 200, body = Vec<types::Server>), (status = 401, description = "Not signed in.", body = types::Problem)))]
-async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origin): Client) -> Response {
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ServersQuery {
+    /// Also list revoked servers (`revoked` says which); without it they're left out.
+    #[serde(default)]
+    include_revoked: bool,
+}
+
+/// The servers, revoked ones only with `include_revoked=true`.
+#[utoipa::path(get, path = "/api/v1/servers", params(ServersQuery), responses((status = 200, body = Vec<types::Server>), (status = 401, description = "Not signed in.", body = types::Problem)))]
+async fn servers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Query(q): Query<ServersQuery>,
+) -> Response {
     if let Err(r) = caller(&state, &headers, &origin).await {
         return *r;
     }
@@ -525,10 +540,11 @@ async fn servers(State(state): State<AppState>, headers: HeaderMap, Client(origi
     };
     let list: Vec<types::Server> = all
         .iter()
-        .filter(|a| a.revoked_at.is_none())
+        .filter(|a| q.include_revoked || a.revoked_at.is_none())
         .map(|a| types::Server {
             name: a.name.clone(),
             online: connected.contains(&a.id),
+            revoked: a.revoked_at.is_some(),
             host_version: a.host_version.clone(),
             // Its name until 0.7, kept for one release (D106).
             agent_version: a.host_version.clone(),
@@ -903,12 +919,23 @@ async fn job(
         Ok(found) => found,
         Err(r) => return *r,
     };
-    let live_before = match jobs::live_before(&state.db, &job).await {
+    let found = async {
+        let live_before = jobs::live_before(&state.db, &job).await?;
+        let server = jobs::host_name(&state.db, &job).await?;
+        let running_job = jobs::other_unfinished(&state.db, &job).await?;
+        Ok::<_, sqlx::Error>((live_before, server, running_job))
+    };
+    let (live_before, server, running_job) = match found.await {
         Ok(v) => v,
         Err(e) => return server_error(&e),
     };
-    let detail =
-        types::JobDetail { live_before, live_after: job.live.clone(), job: job_json(&job, &project) };
+    let detail = types::JobDetail {
+        live_before,
+        live_after: job.live.clone(),
+        server,
+        running_job,
+        job: job_json(&job, &project),
+    };
     json_answer(&headers, &detail.to_value())
 }
 
@@ -957,6 +984,89 @@ async fn log_lines(
         .map(|l| types::LogLine { seq: l.seq, stream: l.stream.clone(), text: l.line.clone() })
         .collect();
     json_answer(&headers, &types::LogLines { lines, next_seq, done }.to_value())
+}
+
+/// A job's output file name (pattern 7): `deploy-v1.5.0-vclubroom-prod-42.log`,
+/// `rollback-v1.4.1-vclubroom-prod-53.log`, or without a version when there's none
+/// (`rollback-vclubroom-prod-53.log`). Characters outside `[A-Za-z0-9._-]` become `_`.
+fn log_file_name(job: &JobRow, project: &str) -> String {
+    let version = jobs::target_version(job);
+    let id = job.id.to_string();
+    let parts: Vec<&str> = [Some(job.action.as_str()), version.as_deref(), Some(project), Some(id.as_str())]
+        .into_iter()
+        .flatten()
+        .collect();
+    let name: String = parts
+        .join("-")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect();
+    format!("{name}.log")
+}
+
+/// A job's whole output as text to save, one line each in the host's order, streamed from
+/// the database a page at a time. Lines aren't marked by stream (`/log/lines` gives that).
+#[utoipa::path(
+    get,
+    path = "/api/v1/jobs/{id}/log.txt",
+    params(("id" = i64, Path, description = "The job.")),
+    responses(
+        (
+            status = 200,
+            description = "The output so far, as a file to save: `Content-Disposition: attachment; filename=\"deploy-v1.5.0-vclubroom-prod-42.log\"` (`rollback-v1.4.1-…` for a rollback, without the version when there's none).",
+            content_type = "text/plain; charset=utf-8",
+            body = String,
+            headers(("Content-Disposition" = String, description = "`attachment` with the file name."))
+        ),
+        (status = 401, description = "Not signed in.", body = types::Problem),
+        (status = 404, description = "There's no such job.", body = types::Problem)
+    )
+)]
+async fn log_download(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Client(origin): Client,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = caller(&state, &headers, &origin).await {
+        return *r;
+    }
+    let (job, project) = match find_job(&state, &id).await {
+        Ok(found) => found,
+        Err(r) => return *r,
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
+    let pool = state.db.clone();
+    let job_id = job.id;
+    tokio::spawn(async move {
+        let mut after = -1;
+        loop {
+            let page = match jobs::log_text_page(&pool, job_id, after, LOG_LINES_PAGE).await {
+                Ok(Some(page)) => page,
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::error!("API: cannot read the output of job {job_id}: {e}");
+                    let _ = tx.send(Err(std::io::Error::other("the output couldn't be read"))).await;
+                    break;
+                }
+            };
+            let (text, last, more) = page;
+            if tx.send(Ok(Bytes::from(text))).await.is_err() || !more {
+                break;
+            }
+            after = last;
+        }
+    });
+    let disposition = format!("attachment; filename=\"{}\"", log_file_name(&job, &project));
+    let mut resp =
+        axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -1417,9 +1527,16 @@ async fn start_job(
                 _ => (StatusCode::ACCEPTED, json!({ "id": id })),
             }
         }
+        Err(e @ jobs::StartError::Busy { job, .. }) => {
+            let (status, mut value) = problem_value(StatusCode::CONFLICT, "conflict", &e.to_string());
+            // C-4: the job in the way, for "See job 61".
+            if let Some(id) = job {
+                value["job_id"] = json!(id);
+            }
+            (status, value)
+        }
         Err(
             e @ (jobs::StartError::Offline(_)
-            | jobs::StartError::Busy(_)
             | jobs::StartError::NotSent(_)
             | jobs::StartError::UnknownProject { .. }),
         ) => problem_value(StatusCode::CONFLICT, "conflict", &e.to_string()),
@@ -2080,7 +2197,7 @@ mod tests {
         version = "1",
         description = "Read with a bearer token, or as the web frontend: the frontend secret plus the person's session cookie."
     ),
-    paths(me, servers, project_list, project, job_list, job, log_lines),
+    paths(me, servers, project_list, project, job_list, job, log_lines, log_download),
     components(schemas(types::FieldError))
 )]
 struct ReadApi;

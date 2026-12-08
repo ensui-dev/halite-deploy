@@ -135,6 +135,65 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/log.txt": {
+      "get": {
+        "tags": [],
+        "summary": "A job's whole output as text to save, one line each in the host's order, streamed from\nthe database a page at a time. Lines aren't marked by stream (`/log/lines` gives that).",
+        "operationId": "log_download",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The job.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The output so far, as a file to save: `Content-Disposition: attachment; filename=\"deploy-v1.5.0-vclubroom-prod-42.log\"` (`rollback-v1.4.1-…` for a rollback, without the version when there's none).",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the file name."
+              }
+            },
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There's no such job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{id}/log/lines": {
       "get": {
         "tags": [],
@@ -305,7 +364,19 @@
     "/api/v1/servers": {
       "get": {
         "tags": [],
+        "summary": "The servers, revoked ones only with `include_revoked=true`.",
         "operationId": "servers",
+        "parameters": [
+          {
+            "name": "include_revoked",
+            "in": "query",
+            "description": "Also list revoked servers (`revoked` says which); without it they're left out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -437,7 +508,7 @@
           },
           "version": {
             "type": "string",
-            "description": "The version deployed (empty for a rollback)."
+            "description": "The version deployed, or the one a rollback was asked to return to. An older rollback\nthat didn't record it gives what it left live if it succeeded, else it's empty."
           }
         }
       },
@@ -451,7 +522,9 @@
             "type": "object",
             "required": [
               "live_before",
-              "live_after"
+              "live_after",
+              "server",
+              "running_job"
             ],
             "properties": {
               "live_after": {
@@ -467,6 +540,18 @@
                   "null"
                 ],
                 "description": "The version live before it: what the project's previous finished job left live."
+              },
+              "running_job": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Another unfinished job (sent, running or lost) of the same project, if there is one:\nno new job starts for the project until it ends."
+              },
+              "server": {
+                "type": "string",
+                "description": "The name of the server (host) it ran on."
               }
             }
           }
@@ -641,6 +726,14 @@
               "$ref": "#/components/schemas/FieldError"
             },
             "description": "With `validation`: the fields that need a change."
+          },
+          "job_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `conflict` because another job of the project hasn't finished: that job's ID."
           },
           "status": {
             "type": "integer",
@@ -935,10 +1028,11 @@
       },
       "Server": {
         "type": "object",
-        "description": "A server (revoked ones aren't listed).",
+        "description": "A server (revoked ones are listed only when asked for).",
         "required": [
           "name",
           "online",
+          "revoked",
           "host_version",
           "agent_version",
           "last_seen"
@@ -974,6 +1068,10 @@
           "online": {
             "type": "boolean",
             "description": "Whether it's connected now."
+          },
+          "revoked": {
+            "type": "boolean",
+            "description": "Whether it was revoked (never connects again). Always false unless the list was asked\nfor with `include_revoked=true`."
           }
         }
       },

@@ -378,6 +378,154 @@ async fn the_app_filters_history_and_reads_its_role() {
     assert_eq!(finished.body["done"], true);
 }
 
+/// A GET answered with text (the log download), with its headers.
+async fn call_text(s: &Site, uri: &str, token: Option<&str>) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut req = Request::get(uri);
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let resp = s.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// A rollback job on `app`, as an older or a newer control plane recorded it.
+async fn rollback_job(s: &Site, version: Option<&str>, state: &str, live: Option<&str>) -> i64 {
+    sqlx::query_as::<_, (i64,)>(
+        "INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at, finished_at) \
+         SELECT id, 'app', 'rollback', $1, 'lee-m', $2, $3, 300, CASE WHEN $2 IN ('sent', 'running', 'lost') THEN NULL ELSE 305 END \
+         FROM hosts WHERE name = 'prod' RETURNING id",
+    )
+    .bind(version)
+    .bind(state)
+    .bind(live)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap()
+    .0
+}
+
+/// J-5, J-6, J-7 and O-1: a rollback's version, the job's server and the project's other
+/// unfinished job, and revoked servers on request.
+#[tokio::test]
+async fn jobs_name_their_server_target_and_the_job_in_the_way() {
+    let s = site().await;
+    let (done, running) = seed(&s).await;
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
+
+    // J-6 and J-7: the server's name, and the other unfinished job (never the job itself).
+    let finished = call(&s, &format!("/api/v1/jobs/{done}"), Some(&token), None).await;
+    assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
+    assert_eq!(finished.body["server"], "prod");
+    assert_eq!(finished.body["running_job"], json!(running), "another job of app is running");
+    let itself = call(&s, &format!("/api/v1/jobs/{running}"), Some(&token), None).await;
+    assert_eq!(itself.body["running_job"], Value::Null, "not itself");
+    sqlx::query("UPDATE jobs SET state = 'lost' WHERE id = $1").bind(running).execute(&s.pool).await.unwrap();
+    let lost = call(&s, &format!("/api/v1/jobs/{done}"), Some(&token), None).await;
+    assert_eq!(lost.body["running_job"], json!(running), "a lost job may still be running");
+    sqlx::query("UPDATE jobs SET state = 'failed' WHERE id = $1")
+        .bind(running)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let free = call(&s, &format!("/api/v1/jobs/{done}"), Some(&token), None).await;
+    assert_eq!(free.body["running_job"], Value::Null, "nothing unfinished");
+
+    // J-5: a recorded target; an older rollback falls back to what it left live, if it succeeded.
+    let recorded = rollback_job(&s, Some("v1.1.0"), "failed", Some("v1.2.0")).await;
+    let old_ok = rollback_job(&s, None, "succeeded", Some("v1.0.0")).await;
+    let old_failed = rollback_job(&s, None, "failed", Some("v1.2.0")).await;
+    let version = |id: i64| {
+        let s = &s;
+        let token = token.clone();
+        async move { call(s, &format!("/api/v1/jobs/{id}"), Some(&token), None).await.body["version"].clone() }
+    };
+    assert_eq!(version(recorded).await, "v1.1.0");
+    assert_eq!(version(old_ok).await, "v1.0.0", "what it left live");
+    assert_eq!(version(old_failed).await, "", "unknown");
+    let listed = call(&s, "/api/v1/jobs", Some(&token), None).await;
+    let versions: Vec<&Value> =
+        listed.body["items"].as_array().unwrap().iter().map(|j| &j["version"]).collect();
+    assert_eq!(versions[..3], [&json!(""), &json!("v1.0.0"), &json!("v1.1.0")], "the list says the same");
+
+    // O-1: revoked servers only when asked for, and marked.
+    halite_deploy::hosts::add(&s.pool, &"old".parse().unwrap()).await.unwrap();
+    halite_deploy::hosts::revoke(&s.pool, &"old".parse().unwrap()).await.unwrap();
+    let servers = call(&s, "/api/v1/servers", Some(&token), None).await;
+    let names: Vec<(&Value, &Value)> =
+        servers.body.as_array().unwrap().iter().map(|v| (&v["name"], &v["revoked"])).collect();
+    assert_eq!(names, [(&json!("prod"), &json!(false))]);
+    let all = call(&s, "/api/v1/servers?include_revoked=true", Some(&token), None).await;
+    let names: Vec<(&Value, &Value)> =
+        all.body.as_array().unwrap().iter().map(|v| (&v["name"], &v["revoked"])).collect();
+    assert_eq!(names, [(&json!("old"), &json!(true)), (&json!("prod"), &json!(false))]);
+}
+
+/// L-1: the whole output as a file, across several pages of lines, with its file name.
+#[tokio::test]
+async fn the_whole_output_downloads_as_a_named_file() {
+    let s = site().await;
+    let (done, running) = seed(&s).await;
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
+
+    // 2,500 lines (more than two pages of 1,000), every fifth on stderr.
+    sqlx::query(
+        "INSERT INTO job_logs (job_id, seq, stream, line, received_at) \
+         SELECT $1, n, CASE WHEN n % 5 = 0 THEN 'stderr' ELSE 'stdout' END, 'line ' || n, 0 FROM generate_series(0, 2499) n",
+    )
+    .bind(done)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let (status, headers, text) = call_text(&s, &format!("/api/v1/jobs/{done}/log.txt"), Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"deploy-v1.2.0-app-{done}.log\"").as_str()
+    );
+    let expected: String = (0..2500).map(|n| ["line ", &n.to_string(), "\n"].concat()).collect();
+    assert!(text == expected, "every line once, in order, unmarked ({} bytes)", text.len());
+
+    // A running job's output so far; one with none is empty.
+    let (_, _, so_far) = call_text(&s, &format!("/api/v1/jobs/{running}/log.txt"), Some(&token)).await;
+    assert_eq!(so_far, "pulling images\nstarting héllo\n");
+    let rollback = rollback_job(&s, Some("v1.1.0"), "succeeded", Some("v1.1.0")).await;
+    let (status, headers, empty) =
+        call_text(&s, &format!("/api/v1/jobs/{rollback}/log.txt"), Some(&token)).await;
+    assert_eq!((status, empty.as_str()), (StatusCode::OK, ""));
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"rollback-v1.1.0-app-{rollback}.log\"").as_str()
+    );
+    let unknown = rollback_job(&s, None, "failed", None).await;
+    let (_, headers, _) = call_text(&s, &format!("/api/v1/jobs/{unknown}/log.txt"), Some(&token)).await;
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"rollback-app-{unknown}.log\"").as_str(),
+        "no version known"
+    );
+    // Characters outside [A-Za-z0-9._-] become `_` (a host project's name without a dashboard project).
+    sqlx::query("UPDATE jobs SET project = 'a pp/é', version = 'v1.2.0+b\"x' WHERE id = $1")
+        .bind(done)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (_, headers, _) = call_text(&s, &format!("/api/v1/jobs/{done}/log.txt"), Some(&token)).await;
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"deploy-v1.2.0_b_x-a_pp__-{done}.log\"").as_str()
+    );
+
+    // The same checks as /log/lines: a caller, and a job.
+    let (status, _, _) = call_text(&s, &format!("/api/v1/jobs/{done}/log.txt"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let missing = call(&s, "/api/v1/jobs/999999/log.txt", Some(&token), None).await;
+    assert_eq!((missing.status, &missing.body["code"]), (StatusCode::NOT_FOUND, &json!("not_found")));
+}
+
 fn release(version: &str, entries: usize, text_len: usize) -> halite_changelog::model::Release {
     use halite_changelog::model::{Category, Entry, FORMAT, Links, Release, Source};
     Release {

@@ -100,7 +100,7 @@ async fn consider(state: &AppState, step: &Step) -> bool {
     }
     // One attempt per arrival on the stage before: a failed promotion isn't retried.
     let tried: Option<(i64,)> = sqlx::query_as(
-        "SELECT id FROM jobs WHERE host_id = $1 AND project = $2 AND version = $3 AND requested_by = $4 AND created_at >= $5 LIMIT 1",
+        "SELECT id FROM jobs WHERE host_id = $1 AND project = $2 AND action = 'deploy' AND version = $3 AND requested_by = $4 AND created_at >= $5 LIMIT 1",
     )
     .bind(to.host_id)
     .bind(&to.host_project)
