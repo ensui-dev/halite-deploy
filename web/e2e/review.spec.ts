@@ -51,11 +51,14 @@ test("the top bar shows Deploy's mark and the tab its favicon set (F-1, F-2)", a
   const mark = page.getByRole("link", { name: "Halite Deploy" }).locator("svg");
   await expect(mark).toHaveAttribute("aria-hidden", "true");
   expect(await mark.boundingBox()).toMatchObject({ width: 24, height: 24 });
-  const tile = await mark.locator("rect").evaluate((r) => getComputedStyle(r).fill);
-  expect(tile).toBe("rgb(0, 122, 112)");
-  // The theme menu's Dark turns it dark on a light system.
+  const [tile, edge] = [mark.locator("rect").first(), mark.locator("rect").nth(1)];
+  expect(await tile.evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 122, 112)");
+  // Light has no edge.
+  expect(await edge.evaluate((r) => getComputedStyle(r).stroke)).toBe("none");
+  // The theme menu's Dark turns it dark on a light system, with the tile's 1 px edge.
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-  expect(await mark.locator("rect").evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 38, 34)");
+  expect(await tile.evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 38, 34)");
+  expect(await edge.evaluate((r) => getComputedStyle(r).stroke)).toBe("rgb(2, 133, 122)");
   const icons = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll((ls) => ls.map((l) => `${l.getAttribute("rel")} ${l.getAttribute("sizes") ?? ""} ${l.getAttribute("href")}`));
   expect(icons).toHaveLength(4);
   for (const icon of icons) {
