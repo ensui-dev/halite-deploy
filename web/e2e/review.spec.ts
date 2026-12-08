@@ -600,6 +600,7 @@ test("every state's glyph keeps the same gap to its word, Running included (R-4,
   try {
     await signIn(page);
     await page.goto("/history");
+    await expect(page.getByRole("table").getByText("Running", { exact: true })).toBeVisible();
     // The glyph's box holds all of it now (the running arc is drawn inside), so the gap is from the box to the word.
     const gaps = await page.getByRole("table").locator("tbody td:nth-child(3)").evaluateAll((tds) =>
       tds.map((td) => {
