@@ -14,8 +14,10 @@
 # A release with the pages (web/) also installs them as halite-deploy-web, with their own
 # Node.js, on 127.0.0.1:3000 (PORT in /etc/halite-deploy/web.env). It makes the secret they
 # share with the control plane (/etc/halite-deploy/frontend-secret) and sets
-# web.frontend_secret_file in config.toml if it isn't set. Route the migrated pages to that
-# port in the Cloudflare Tunnel; everything else stays on the control plane.
+# web.frontend_secret_file in config.toml if it isn't set. In the Cloudflare Tunnel, route
+# only these to that port: / (exact), /history, /jobs/{id}, /jobs/{id}/live and /_next/*.
+# Everything else stays on the control plane: projects and servers keep their server-rendered
+# pages, which take POSTs on the same paths, until the new ones can add and change them.
 #
 # The database lives in the local PostgreSQL (install it first; Debian: apt install
 # postgresql). For the default database_url the script creates the halite-deploy role and the
