@@ -404,13 +404,34 @@ async fn project_of(state: &AppState, job: &JobRow) -> Option<String> {
         .map(|(n,)| n)
 }
 
+/// A duration as the voice rules write it (as the web's `duration`): "42 s", "3 min 10 s",
+/// "1 h 5 min".
+#[must_use]
+pub fn took(ms: i64) -> String {
+    let s = (ms.max(0) + 500) / 1000;
+    let (min, h) = (s / 60, s / 3600);
+    match (h, min % 60, s % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, 0) => format!("{m} min"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, 0, _) => format!("{h} h"),
+        (h, m, _) => format!("{h} h {m} min"),
+    }
+}
+
 /// The badge for a job's state.
 #[must_use]
 pub fn state_badge(job: &JobRow) -> Markup {
     match job.state.as_str() {
-        _ if job.abandoned_by.is_some() => ui::badge(Tone::Bad, "abandoned"),
-        "succeeded" => ui::badge(Tone::Good, "succeeded"),
-        s @ ("sent" | "running" | "lost" | "rejected" | "busy") => ui::badge(Tone::Warn, s),
+        _ if job.abandoned_by.is_some() => ui::badge(Tone::Bad, "Abandoned"),
+        // Pattern 6's words, as on the new pages.
+        "succeeded" => ui::badge(Tone::Good, "Succeeded"),
+        "sent" => ui::badge(Tone::Warn, "Waiting"),
+        "running" => ui::badge(Tone::Warn, "Running"),
+        "lost" => ui::badge(Tone::Warn, "Lost"),
+        "rejected" | "busy" => ui::badge(Tone::Warn, "Not started"),
+        "failed" => ui::badge(Tone::Bad, "Failed"),
+        "broken" => ui::badge(Tone::Bad, "Broken"),
         s => ui::badge(Tone::Bad, s),
     }
 }
@@ -436,7 +457,7 @@ fn summary(job: &JobRow, project: Option<&str>, admin_csrf: Option<&str>) -> Mar
             p.muted {
                 @if let Some(live) = &job.live { "Live afterwards: " code { (live) } ". " }
                 @if let Some(prev) = &job.previous { "Before: " code { (prev) } ". " }
-                @if let Some(ms) = job.duration_ms { "Took " (format!("{:.1}", f64::from(u32::try_from(ms).unwrap_or(u32::MAX)) / 1000.0)) " s." }
+                @if let Some(ms) = job.duration_ms { "Took " (took(ms)) "." }
             }
         }
         @if let Some(by) = &job.abandoned_by { p.muted { "Abandoned by " (by) "." } }
@@ -633,5 +654,18 @@ async fn abandon(
             tracing::error!("cannot abandon job {id}: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn durations_read_as_the_voice_rules_write_them() {
+        let took = |ms| super::took(ms);
+        assert_eq!(
+            [took(42_000), took(2_500), took(190_000), took(180_000)],
+            ["42 s", "3 s", "3 min 10 s", "3 min"]
+        );
+        assert_eq!([took(3_900_000), took(3_600_000), took(-5)], ["1 h 5 min", "1 h", "0 s"]);
     }
 }

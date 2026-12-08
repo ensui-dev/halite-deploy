@@ -35,12 +35,12 @@ pub fn routes() -> Router<AppState> {
 const SETTINGS: [(&str, &str); 4] = [
     ("display_name", "Display name"),
     ("description", "Description"),
-    ("timeout", "Deploy time limit"),
+    ("timeout", "Timeout"),
     ("images", "Registry repositories"),
 ];
 
 const WHAT_RUNS_NEEDS_A_SECOND_FACTOR: &str =
-    "Changing the time limit or the registry repositories needs your second factor again.";
+    "Changing the timeout or the registry repositories needs your second factor again.";
 
 /// A project's editable settings, as text (empty for none).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,40 @@ struct Values {
     description: String,
     timeout: String,
     images: Vec<String>,
+}
+
+/// A timeout as people write it (voice rule 7): `45m` → "45 min", `1h` → "1 h", `90s` → "90 s".
+/// Anything else is shown as it is.
+#[must_use]
+pub fn timeout_words(wire: &str) -> String {
+    let Some(at) = wire.find(|c: char| !c.is_ascii_digit()).filter(|&i| i > 0) else {
+        return wire.to_owned();
+    };
+    let (n, unit) = wire.split_at(at);
+    match unit {
+        "s" => format!("{n} s"),
+        "m" => format!("{n} min"),
+        "h" => format!("{n} h"),
+        _ => wire.to_owned(),
+    }
+}
+
+/// A timeout as typed ("45 min", "45min", "45 m", "1 h", "90 sec", or the server's own `45m`)
+/// in the form `halite-host` takes. Anything else is passed on as typed, for the server to refuse
+/// with its reason.
+fn timeout_wire(typed: &str) -> String {
+    let t = typed.trim().to_ascii_lowercase();
+    let Some(at) = t.find(|c: char| !c.is_ascii_digit()).filter(|&i| i > 0) else {
+        return typed.trim().to_owned();
+    };
+    let (n, unit) = t.split_at(at);
+    let unit = match unit.trim() {
+        "s" | "sec" | "secs" | "second" | "seconds" => "s",
+        "m" | "min" | "mins" | "minute" | "minutes" => "m",
+        "h" | "hr" | "hrs" | "hour" | "hours" => "h",
+        _ => return typed.trim().to_owned(),
+    };
+    format!("{n}{unit}")
 }
 
 fn text(s: &str) -> String {
@@ -140,7 +174,7 @@ impl EditorForm {
         Values {
             display_name: text(&self.display_name),
             description: text(&self.description),
-            timeout: text(&self.timeout),
+            timeout: timeout_wire(&text(&self.timeout)),
             images: lines(&self.images),
         }
     }
@@ -164,21 +198,30 @@ fn online(state: &AppState, p: &ProjectRow) -> bool {
 }
 
 fn offline_sentence(p: &ProjectRow) -> String {
-    format!("{}'s host is offline. Changes are made on the server, so it needs to be online.", p.host_name)
+    format!("{0} is offline. Changes need {0} to be online.", p.host_name)
 }
 
-/// The editable fields, filled with `values`, with who changed each from an app.
-fn fields(p: &ProjectRow, values: &Values) -> Markup {
+/// The editable fields, filled with `values`, with who changed each from an app. Pattern 13:
+/// each label above its field, one column, the hint under the field (and named by it), then
+/// the marker. They sit straight in the form, whose grid stacks them.
+fn fields(p: &ProjectRow, values: &Values, enabled: bool) -> Markup {
     let markers = crate::project_changes::markers(p.changed.as_deref());
+    let marker = |key: &str| html! { @if let Some(m) = markers.get(key) { small.muted { (m) } } };
     html! {
-        label { "Display name" input name="display_name" maxlength="80" value=(values.display_name); }
-        @if let Some(m) = markers.get("display_name") { p.muted { (m) } }
-        label { "Description" textarea name="description" maxlength="500" rows="3" { (values.description) } }
-        @if let Some(m) = markers.get("description") { p.muted { (m) } }
-        label { "Deploy time limit (like 45m; empty for the default, 30m)" input name="timeout" value=(values.timeout); }
-        @if let Some(m) = markers.get("timeout") { p.muted { (m) } }
-        label { "Registry repositories, one per line" textarea name="images" rows="3" { (values.images.join("\n")) } }
-        @if let Some(m) = markers.get("images") { p.muted { (m) } }
+        label for="settings-display-name" { "Display name" }
+        input #settings-display-name name="display_name" maxlength="80" value=(values.display_name) disabled[!enabled];
+        (marker("display_name"))
+        label for="settings-description" { "Description" }
+        textarea #settings-description name="description" maxlength="500" rows="3" disabled[!enabled] { (values.description) }
+        (marker("description"))
+        label for="settings-timeout" { "Timeout" }
+        input #settings-timeout name="timeout" value=(timeout_words(&values.timeout)) aria-describedby="settings-timeout-hint" disabled[!enabled];
+        small.muted #settings-timeout-hint { "Like 45 min. Leave empty for the default, 30 min." }
+        (marker("timeout"))
+        label for="settings-images" { "Registry repositories" }
+        textarea #settings-images name="images" rows="3" aria-describedby="settings-images-hint" disabled[!enabled] { (values.images.join("\n")) }
+        small.muted #settings-images-hint { "One per line." }
+        (marker("images"))
     }
 }
 
@@ -188,10 +231,8 @@ fn editor(p: &ProjectRow, csrf: &str, values: &Values, base: &Values, enabled: b
         form method="post" action=(format!("/projects/{}/settings/review", p.name)) {
             input type="hidden" name="_csrf" value=(csrf);
             (base.hidden("base_"))
-            fieldset disabled[!enabled] {
-                (fields(p, values))
-                button type="submit" { "Review changes" }
-            }
+            (fields(p, values, enabled))
+            button type="submit" disabled[!enabled] { "Review changes" }
         }
     }
 }
@@ -204,7 +245,7 @@ pub fn card(state: &AppState, p: &ProjectRow, csrf: &str, saved: bool) -> Markup
     html! {
         @if saved { p role="status" { "Settings saved on " (p.host_name) "." } }
         @if enabled {
-            p { "Changes go to " (p.host_name) "'s host. The deploy script and its options change on the server." }
+            p { "Changes go to " (p.host_name) ". The deploy script and its options change on the server." }
         } @else {
             p { (offline_sentence(p)) " " a href="/servers" { "Servers" } }
         }
@@ -248,7 +289,7 @@ fn edit_page(
     let body = html! {
         h1 { "Change " (p.name) "'s settings" }
         @if let Some(problem) = problem { p.error role="alert" { (problem) } }
-        p { "Changes go to " (p.host_name) "'s host. The deploy script and its options change on the server." }
+        p { "Changes go to " (p.host_name) ". The deploy script and its options change on the server." }
         (editor(p, &session.csrf, values, base, true))
         p { a href=(format!("/projects/{}", p.name)) { "Back to " (p.name) } }
     };
@@ -259,9 +300,11 @@ fn shown(key: &str, values: &Values) -> Markup {
     let value = values.text(key);
     html! {
         @if value.is_empty() {
-            span.muted { @if key == "timeout" { "the default, 30m" } @else { "none" } }
+            span.muted { @if key == "timeout" { "the default, 30 min" } @else { "none" } }
         } @else if key == "images" {
             @for (i, image) in values.images.iter().enumerate() { @if i > 0 { br; } code { (image) } }
+        } @else if key == "timeout" {
+            (timeout_words(&value))
         } @else {
             (value)
         }
@@ -304,7 +347,7 @@ async fn review_page(state: &AppState, session: &Session, p: &ProjectRow, r: &Re
                 input type="hidden" name="_csrf" value=(session.csrf);
                 (r.new.hidden(""))
                 (r.now.hidden("base_"))
-                p { "Changes go to " (p.host_name) "'s host." }
+                p { "Changes go to " (p.host_name) "." }
                 @match confirm.field(&back) {
                     Ok(field) => {
                         @if !matches!(confirm, Confirm::Done) { p { (WHAT_RUNS_NEEDS_A_SECOND_FACTOR) } }
@@ -428,7 +471,7 @@ async fn save(
             again(StatusCode::CONFLICT, false, Some(&offline_sentence(&p))).await
         }
         Err(ChangeError::Host(ChangeFailure::Refused(reason))) => {
-            let problem = format!("{}'s host didn't accept the change. {reason}", p.host_name);
+            let problem = format!("{} didn't accept the change. {reason}", p.host_name);
             again(StatusCode::UNPROCESSABLE_ENTITY, false, Some(&problem)).await
         }
         Err(e) => again(StatusCode::GATEWAY_TIMEOUT, false, Some(&e.to_string())).await,
@@ -478,5 +521,19 @@ mod tests {
         assert!(!form(Some("45m"), Some("ghcr.io/a/app\r\n")).changed_meanwhile(&now));
         assert!(form(Some("20m"), None).changed_meanwhile(&now));
         assert!(form(None, Some("ghcr.io/b/app")).changed_meanwhile(&now));
+    }
+
+    #[test]
+    fn timeouts_are_written_in_words_and_typed_either_way() {
+        assert_eq!(
+            (timeout_words("45m"), timeout_words("1h"), timeout_words("90s")),
+            ("45 min".into(), "1 h".into(), "90 s".into())
+        );
+        assert_eq!(timeout_words("soon"), "soon");
+        for typed in ["45 min", "45min", "45 m", "45m", "45 Minutes"] {
+            assert_eq!(timeout_wire(typed), "45m", "{typed}");
+        }
+        assert_eq!((timeout_wire("1 h"), timeout_wire("90 sec")), ("1h".into(), "90s".into()));
+        assert_eq!(timeout_wire("half an hour"), "half an hour", "left for the server to refuse");
     }
 }

@@ -107,7 +107,7 @@ async fn the_history_filters_and_pages() {
     assert!(
         page.contains("<code>v1.0.0</code>")
             && page.contains("<code>v2.0.0</code>")
-            && page.contains("4.2 s")
+            && page.contains("<td>4 s</td>")
     );
     assert!(
         page.contains("old <span class=\"muted\">on prod</span>"),

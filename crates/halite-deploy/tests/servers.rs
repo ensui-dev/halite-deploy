@@ -225,7 +225,7 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let (status, page) = get(&s, &cookie, "/projects/app").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        page.contains("prod's host names other registry repositories. Deploy keeps reading the current ones until an admin accepts them.")
+        page.contains("prod names other registry repositories. Deploy keeps reading the current ones until an admin accepts them.")
             && page.contains("Review…")
             && page.contains("<code>ghcr.io/new/app</code> added")
             && page.contains("<code>ghcr.io/old/app</code> removed"),
@@ -255,7 +255,7 @@ async fn accepting_a_servers_images_needs_a_fresh_second_factor() {
     let code = format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), step + 1));
     let (status, page) = post(&s, &cookie, accept, &format!("{form}&code={code}")).await;
     assert_eq!(status, StatusCode::CONFLICT, "the list changed meanwhile");
-    assert!(page.contains("prod's host changed this list a moment ago. Check the new list."), "{page}");
+    assert!(page.contains("prod changed this list a moment ago. Check the new list."), "{page}");
     assert!(
         page.contains("ghcr.io/newer/app") && !page.contains(r#"name="code""#),
         "still confirmed: {page}"
@@ -284,8 +284,12 @@ async fn project_settings_go_to_the_host_and_what_runs_needs_a_fresh_second_fact
     let (cookie, csrf, _) = user_with_secret(&s, "admin-one", Role::Admin).await;
     let (_, page) = get(&s, &cookie, "/projects/app").await;
     assert!(page.contains("Review changes") && page.contains(r#"name="timeout""#), "{page}");
-    assert!(page.contains("prod's host is offline. Changes are made on the server"), "{page}");
-    assert!(page.contains("<fieldset disabled>"), "the editor is off while the host is offline: {page}");
+    assert!(page.contains("prod is offline. Changes need prod to be online."), "{page}");
+    assert!(
+        page.contains(r#"name="timeout" value="" aria-describedby="settings-timeout-hint" disabled>"#)
+            && page.contains(r#"<button type="submit" disabled>Review changes"#),
+        "the editor is off while the server is offline: {page}"
+    );
 
     let (status, page) = post(
         &s,
@@ -296,7 +300,7 @@ async fn project_settings_go_to_the_host_and_what_runs_needs_a_fresh_second_fact
     .await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert!(page.contains("Review changes to app") && page.contains("<td>Display name</td>"), "{page}");
-    assert!(page.contains("the default, 30m") && page.contains("<td>45m</td>"), "{page}");
+    assert!(page.contains("the default, 30 min") && page.contains("<td>45 min</td>"), "{page}");
     assert!(!page.contains("<td>Description</td>"), "only what changes is compared: {page}");
     assert!(page.contains("Save changes") && page.contains("Edit again"), "{page}");
     let (status, page) =
@@ -311,7 +315,7 @@ async fn project_settings_go_to_the_host_and_what_runs_needs_a_fresh_second_fact
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        page.contains(r#"value="Kept""#) && page.contains(r#"value="45m""#),
+        page.contains(r#"value="Kept""#) && page.contains(r#"value="45 min""#),
         "what was typed is kept: {page}"
     );
 
@@ -327,7 +331,7 @@ async fn project_settings_go_to_the_host_and_what_runs_needs_a_fresh_second_fact
     let (status, page) =
         post(&s, &cookie, "/projects/app/settings", &format!("_csrf={csrf}&display_name=The+app")).await;
     assert_eq!(status, StatusCode::CONFLICT, "the host isn't connected: {page}");
-    assert!(page.contains("prod's host is offline. Changes are made on the server"), "{page}");
+    assert!(page.contains("prod is offline. Changes need prod to be online."), "{page}");
 
     sqlx::query("UPDATE sessions SET confirmed_at = 0").execute(&s.pool).await.unwrap();
     let (status, _) =
