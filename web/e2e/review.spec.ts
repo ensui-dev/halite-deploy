@@ -45,26 +45,38 @@ test("links to the Rust app's pages load them in full (F-5)", async ({ page }) =
   expect(await kept(page)).toBeUndefined();
 });
 
+// The design's web/proposals/marks/working/web/deploy-mark.svg: the hexagon with the up arrow cut out.
+const DEPLOY_MARK_PATH = "M54.000 28.200L76.343 41.100L76.343 66.900L54.000 79.800L31.657 66.900L31.657 41.100ZM54.000 41.000L66.480 54.000H59.200V67.000H48.800V54.000H41.520Z";
+
 test("the top bar shows Deploy's mark and the tab its favicon set (F-1, F-2)", async ({ page }) => {
   await signIn(page);
   await page.goto("/");
   const mark = page.getByRole("link", { name: "Halite Deploy" }).locator("svg");
   await expect(mark).toHaveAttribute("aria-hidden", "true");
   expect(await mark.boundingBox()).toMatchObject({ width: 24, height: 24 });
-  const [tile, edge] = [mark.locator("rect").first(), mark.locator("rect").nth(1)];
-  expect(await tile.evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 122, 112)");
-  // Light has no edge.
-  expect(await edge.evaluate((r) => getComputedStyle(r).stroke)).toBe("none");
-  // The theme menu's Dark turns it dark on a light system, with the tile's 1 px edge.
+  // The working mark's small drawing: one path, no tile, edge or letters, in --halite-mark-ink.
+  await expect(mark.locator("*")).toHaveCount(1);
+  const path = mark.locator("path");
+  expect(await mark.getAttribute("viewBox")).toBe("27 27 54 54");
+  expect(await path.getAttribute("d")).toBe(DEPLOY_MARK_PATH);
+  expect(await path.evaluate((p) => getComputedStyle(p).fill)).toBe("rgb(0, 122, 112)");
+  // The theme menu's Dark turns it dark on a light system.
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-  expect(await tile.evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 38, 34)");
-  expect(await edge.evaluate((r) => getComputedStyle(r).stroke)).toBe("rgb(2, 133, 122)");
+  expect(await path.evaluate((p) => getComputedStyle(p).fill)).toBe("rgb(4, 197, 181)");
   const icons = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll((ls) => ls.map((l) => `${l.getAttribute("rel")} ${l.getAttribute("sizes") ?? ""} ${l.getAttribute("href")}`));
   expect(icons).toHaveLength(4);
   for (const icon of icons) {
     const href = icon.split(" ").pop() ?? "";
     expect(href).toMatch(/^\/_next\/static\/media\/deploy-/);
-    expect((await page.request.get(href)).status()).toBe(200);
+    const res = await page.request.get(href);
+    expect(res.status()).toBe(200);
+    // The SVG favicon is the same drawing, light and dark by the system's choice.
+    if (href.endsWith(".svg")) {
+      const svg = await res.text();
+      expect(svg.match(/<path /g)).toHaveLength(1);
+      expect(svg).toContain(`d="${DEPLOY_MARK_PATH}"`);
+      expect(svg).toContain("path{fill:#007a70}@media (prefers-color-scheme:dark){path{fill:#04c5b5}}");
+    }
   }
 });
 
