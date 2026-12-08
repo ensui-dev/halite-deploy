@@ -101,7 +101,7 @@ test("the overview's rows, projects and servers read as CD-2 draws them (O-1, O-
   await expect(failed).toHaveAccessibleDescription(/^Health check timed out\. v1\.4\.2 is still live\. · 2 h ago/);
   await expect(attention.getByRole("link", { name: "See the job" })).toHaveAttribute("href", "/jobs/45");
   await expect(attention.getByRole("link", { name: "edge is offline" })).toHaveAccessibleDescription("Never connected");
-  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toHaveAccessibleDescription(/^Running for (\d+ min )?\d+ s · by dee$/);
+  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toHaveAccessibleDescription(/^Running for (\d+ min )?\d+ s · by ana-r$/);
   const projects = page.getByRole("region", { name: "Projects" }).getByRole("table");
   await expect(projects.getByRole("columnheader")).toHaveText(["Project", "Server", "Live", "Last job"]);
   await expect(projects.getByRole("row", { name: /shop prod v1\.4\.2 Succeeded/ })).toBeVisible();

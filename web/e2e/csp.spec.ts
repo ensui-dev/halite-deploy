@@ -56,7 +56,7 @@ test("the servers page shows what the API answers", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Servers" })).toBeVisible();
   await expect(page.getByRole("link", { name: "prod" })).toBeVisible();
   await expect(page.getByText("Never connected")).toBeVisible();
-  await expect(page.getByRole("button", { name: "dee Your role: admin" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "lee-m Your role: admin" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Halite Deploy" }).getByRole("link", { name: "Servers" })).toHaveAttribute("aria-current", "page");
   // An admin sees the Admin group.
   await expect(page.getByRole("link", { name: "Users" }).first()).toBeAttached();
