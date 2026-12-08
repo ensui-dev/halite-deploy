@@ -100,8 +100,9 @@ let ended = 0;
 
 // Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
 // slow: every answer but /me (which the frame waits for) takes 4 s, so the pages show their
-// loading shells; empty: no projects or servers yet.
-const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false, slow: false, empty: false };
+// loading shells; slowMe: only /me takes 3 s, past the frame's 2 s limit for it (R-3); empty: no
+// projects or servers yet.
+const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false, slow: false, slowMe: false, empty: false };
 const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "ana-r", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
 function controlled(url, body) {
   if (!control.finished) return body;
@@ -205,6 +206,10 @@ function handle(req, res, waited = false) {
     return send(200, control);
   }
   if (req.url === "/__ended") return send(200, { ended });
+  if (control.slowMe && !waited && req.url === "/api/v1/me") {
+    setTimeout(() => handle(req, res, true), 3_000);
+    return;
+  }
   if (control.slow && !waited && !(req.url ?? "").includes("/session/") && req.url !== "/api/v1/me") {
     setTimeout(() => handle(req, res, true), 4_000);
     return;
