@@ -13,6 +13,12 @@
   fill: var(--halite-mark-ink);
 }
 
+/* Dark only: the tokens set --halite-mark-edge in the dark blocks, light sets none. */
+.edge {
+  fill: none;
+  stroke: var(--halite-mark-edge, none);
+}
+
 @media (forced-colors: active) {
   .tile {
     fill: CanvasText;
@@ -20,5 +26,9 @@
 
   .ink {
     fill: Canvas;
+  }
+
+  .edge {
+    stroke: none;
   }
 }
