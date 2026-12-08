@@ -90,7 +90,7 @@ export function JobLive({ initial, viewer, role, now }: { initial: Initial; view
 
   return (
     <>
-      <PageHeader title={title} back={{ href: `/projects/${encodeURIComponent(job.project)}`, label: job.project }} />
+      <PageHeader title={title} back={{ href: `/projects/${encodeURIComponent(job.project)}`, label: job.project, reload: true }} />
       <div className={styles.heading}>
         <Status
           kind={status.kind}

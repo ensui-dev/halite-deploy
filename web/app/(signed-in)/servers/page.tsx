@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { read, type Api } from "@/lib/api";
 import styles from "./servers.module.css";
+import { AppLink } from "@/components/app-link";
 
 export const metadata: Metadata = { title: "Servers" };
 
@@ -31,9 +32,9 @@ async function ServerList() {
     <ul className={styles.list}>
       {r.data.map((s) => (
         <li key={s.name} className={styles.row}>
-          <a className={styles.name} href={`/servers/${encodeURIComponent(s.name)}`}>
+          <AppLink className={styles.name} href={`/servers/${encodeURIComponent(s.name)}`}>
             {s.name}
-          </a>
+          </AppLink>
           <Status kind={s.online ? "online" : "offline"} word={s.online ? "Online" : "Offline"} {...(s.online ? {} : { detail: lastSeen(s.last_seen) })} />
           <span className={`${styles.version} detail`}>{s.host_version ? `Host ${s.host_version}` : "Host version unknown"}</span>
         </li>

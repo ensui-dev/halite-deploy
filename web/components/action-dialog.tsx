@@ -1,6 +1,7 @@
 "use client";
 
 import { Button, ConfirmDialog } from "@halite/ui";
+import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import { confirmCode, type ActionResult } from "@/lib/actions";
 import { majorAcknowledgement } from "@/lib/jobs";
@@ -39,6 +40,7 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
   const [code, setCode] = useState("");
   const [pending, start] = useTransition();
   const [acknowledged, setAcknowledged] = useState(false);
+  const router = useRouter();
 
   const openDialog = () => {
     setKey(crypto.randomUUID());
@@ -56,8 +58,9 @@ export function ActionDialog({ trigger, triggerVariant = "secondary", unavailabl
     const r = await run(key, acknowledged);
     if (r.ok) {
       setOpen(false);
-      if (r.jobId !== undefined) window.location.assign(`/jobs/${r.jobId}`);
-      else window.location.reload();
+      // The job page is this app's: open it without a page load. Otherwise show the change here.
+      if (r.jobId !== undefined) router.push(`/jobs/${r.jobId}`);
+      else router.refresh();
       return;
     }
     if (r.code === "reauthentication_required") {

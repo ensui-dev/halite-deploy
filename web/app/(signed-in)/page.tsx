@@ -1,6 +1,7 @@
-import { EmptyState, ErrorPanel, Link, PageHeader, Section, Skeleton, Status } from "@halite/ui";
+import { EmptyState, ErrorPanel, PageHeader, Section, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { AppLink, TextLink } from "@/components/app-link";
 import { JobRows } from "@/components/job-rows";
 import rows from "@/components/job-rows.module.css";
 import { When } from "@/components/when";
@@ -43,7 +44,7 @@ async function Overview() {
   const admin = "data" in viewer && viewer.data.role === "admin";
   if (projects.data.length === 0) {
     return (
-      <EmptyState title="No projects yet" {...(admin ? { action: <Link href="/servers">Add server</Link> } : {})}>
+      <EmptyState title="No projects yet" {...(admin ? { action: <TextLink href="/servers">Add server</TextLink> } : {})}>
         Projects appear once a server connects and lists them.
       </EmptyState>
     );
@@ -59,9 +60,9 @@ async function Overview() {
           <ul className={rows.rows}>
             {recent.map((j) => (
               <li key={`job-${j.id}`} className={rows.row}>
-                <a className={rows.title} href={`/jobs/${j.id}`}>
+                <AppLink className={rows.title} href={`/jobs/${j.id}`}>
                   {jobTitle(j)} {j.state === "lost" ? "is lost" : "failed"}
-                </a>
+                </AppLink>
                 <span className="detail">
                   <Status {...jobStatus(j.state)} /> · <When at={j.started_at} now={now} />
                 </span>
@@ -69,9 +70,9 @@ async function Overview() {
             ))}
             {offline.map((s) => (
               <li key={`server-${s.name}`} className={rows.row}>
-                <a className={rows.title} href={`/servers/${encodeURIComponent(s.name)}`}>
+                <AppLink className={rows.title} href={`/servers/${encodeURIComponent(s.name)}`}>
                   {s.name} is offline
-                </a>
+                </AppLink>
                 <span className="detail">
                   <Status kind="offline" word="Offline" />
                   {s.last_seen ? (
@@ -103,9 +104,9 @@ async function Overview() {
             const last = p.last_deploy ? jobStatus(p.last_deploy.outcome) : null;
             return (
               <li key={p.name} className={rows.row}>
-                <a className={rows.title} href={`/projects/${encodeURIComponent(p.name)}`}>
+                <AppLink className={rows.title} href={`/projects/${encodeURIComponent(p.name)}`}>
                   {p.display_name ?? p.name}
-                </a>
+                </AppLink>
                 <span className="detail">
                   {p.current_version ? `${p.current_version} on ${p.server}` : `Nothing live on ${p.server}`}
                   {last ? (
@@ -120,7 +121,7 @@ async function Overview() {
           })}
         </ul>
         <p className={styles.more}>
-          <Link href="/projects">See all projects</Link>
+          <TextLink href="/projects">See all projects</TextLink>
         </p>
       </Section>
 
@@ -129,7 +130,7 @@ async function Overview() {
           <p className="body">
             {servers.data.length === 1 ? "1 server" : `${servers.data.length} servers`}: {servers.data.length - offline.length} online,{" "}
             {offline.length} offline. 
-            <Link href="/servers">See the servers</Link>
+            <TextLink href="/servers">See the servers</TextLink>
           </p>
         </Section>
       ) : null}

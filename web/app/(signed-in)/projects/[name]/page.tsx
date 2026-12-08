@@ -1,8 +1,9 @@
-import { Banner, Button, ErrorPanel, Link, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
+import { Banner, Button, ErrorPanel, PageHeader, Section, Skeleton, Status, StatusGlyph } from "@halite/ui";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { ActionDialog } from "@/components/action-dialog";
+import { TextLink } from "@/components/app-link";
 import { JobRows } from "@/components/job-rows";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
@@ -41,7 +42,7 @@ async function ProjectView({ params }: { params: Params }) {
     if (r.problem.code === "not_found") notFound();
     return (
       <>
-        <PageHeader title={decoded} back={{ href: "/projects", label: "Projects" }} />
+        <PageHeader title={decoded} back={{ href: "/projects", label: "Projects", reload: true }} />
         <ErrorPanel title="Couldn't load the project" {...(r.problem.detail ? { message: r.problem.detail } : {})} />
       </>
     );
@@ -66,7 +67,7 @@ async function ProjectView({ params }: { params: Params }) {
     <>
       <PageHeader
         title={p.display_name ?? p.name}
-        back={{ href: "/projects", label: "Projects" }}
+        back={{ href: "/projects", label: "Projects", reload: true }}
         {...(deployer
           ? {
               actions: target ? (
@@ -186,7 +187,7 @@ async function ProjectView({ params }: { params: Params }) {
           <>
             <JobRows jobs={p.history.slice(0, 10)} now={now} />
             <p className={styles.more}>
-              <Link href={`/history?project=${encodeURIComponent(p.name)}`}>See all in History</Link>
+              <TextLink href={`/history?project=${encodeURIComponent(p.name)}`}>See all in History</TextLink>
             </p>
           </>
         )}

@@ -1,6 +1,7 @@
-import { EmptyState, ErrorPanel, Link, PageHeader, Skeleton, Status } from "@halite/ui";
+import { EmptyState, ErrorPanel, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { AppLink, TextLink } from "@/components/app-link";
 import { FilterBar } from "@/components/filter-bar";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
@@ -55,9 +56,9 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
       />
       {jobs.data.items.length === 0 ? (
         filtered ? (
-          <EmptyState title="No jobs match these filters." action={<Link href="/history">Clear filters</Link>} />
+          <EmptyState title="No jobs match these filters." action={<TextLink href="/history">Clear filters</TextLink>} />
         ) : query.before ? (
-          <EmptyState title="No older jobs." action={<Link href="/history">Back to the newest</Link>} />
+          <EmptyState title="No older jobs." action={<TextLink href="/history">Back to the newest</TextLink>} />
         ) : (
           <EmptyState title="No jobs yet">Deploys and rollbacks appear here once someone starts one.</EmptyState>
         )
@@ -80,9 +81,9 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
                 return (
                   <tr key={j.id}>
                     <td>
-                      <a className={styles.key} href={`/jobs/${j.id}`}>
+                      <AppLink className={styles.key} href={`/jobs/${j.id}`}>
                         {jobTitle(j)}
-                      </a>
+                      </AppLink>
                     </td>
                     <td>{j.project}</td>
                     <td>
@@ -103,9 +104,9 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
               const s = jobStatus(j.state, j.abandoned_by);
               return (
                 <li key={j.id} className={styles.item}>
-                  <a className={styles.key} href={`/jobs/${j.id}`}>
+                  <AppLink className={styles.key} href={`/jobs/${j.id}`}>
                     {jobTitle(j)}
-                  </a>
+                  </AppLink>
                   <span className="detail">
                     <Status kind={s.kind} word={s.word} /> · {j.by} · <When at={j.started_at} now={now} />
                     {j.duration_ms === null ? null : ` · ${duration(j.duration_ms)}`}
@@ -116,7 +117,7 @@ async function JobList({ searchParams }: { searchParams: Promise<Query> }) {
           </ul>
           {jobs.data.next ? (
             <p className={styles.more}>
-              <Link href={`/history?${older}`}>Show older jobs</Link>
+              <TextLink href={`/history?${older}`}>Show older jobs</TextLink>
             </p>
           ) : null}
         </>

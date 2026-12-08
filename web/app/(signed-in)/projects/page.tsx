@@ -1,6 +1,7 @@
-import { EmptyState, ErrorPanel, Link, PageHeader, Skeleton, Status } from "@halite/ui";
+import { EmptyState, ErrorPanel, PageHeader, Skeleton, Status } from "@halite/ui";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { AppLink, TextLink } from "@/components/app-link";
 import { FilterBar } from "@/components/filter-bar";
 import styles from "@/components/table.module.css";
 import { When } from "@/components/when";
@@ -52,7 +53,7 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
         ]}
       />
       {shown.length === 0 ? (
-        <EmptyState title="No projects match these filters." action={<Link href="/projects">Clear filters</Link>} />
+        <EmptyState title="No projects match these filters." action={<TextLink href="/projects">Clear filters</TextLink>} />
       ) : (
         <>
           <table className={styles.table}>
@@ -68,9 +69,9 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
               {shown.map((p) => (
                 <tr key={p.name}>
                   <td>
-                    <a className={styles.key} href={href(p)}>
+                    <AppLink className={styles.key} href={href(p)}>
                       {p.name}
-                    </a>
+                    </AppLink>
                   </td>
                   <td>{p.server}</td>
                   <td>{p.current_version ?? <span className={styles.muted}>Not known yet</span>}</td>
@@ -84,9 +85,9 @@ async function ProjectList({ searchParams }: { searchParams: Promise<Query> }) {
           <ul className={styles.list}>
             {shown.map((p) => (
               <li key={p.name} className={styles.item}>
-                <a className={styles.key} href={href(p)}>
+                <AppLink className={styles.key} href={href(p)}>
                   {p.name}
-                </a>
+                </AppLink>
                 <span className="detail">
                   {p.current_version ? `${p.current_version} on ${p.server}` : `On ${p.server}`}
                   {p.last_deploy ? (
