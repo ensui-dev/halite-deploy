@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, resultPanel, sentence, versionStatus } from "./jobs";
+import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, refusal, resultPanel, sentence, versionStatus } from "./jobs";
 
 const base: Api["JobDetail"] = {
   id: 42,
@@ -58,6 +58,35 @@ describe("the job page's copy (CD-5)", () => {
       rest: "Check `halite-host`'s config file on vclubroom-prod-1.",
     });
     expect(resultPanel({ ...busy, state: "rejected", message: "job 11 was already used for project blog" }, "ana-r")?.first).toBe("vclubroom-prod-1 refused: job 11 was already used for project blog.");
+  });
+
+  it("puts halite-host's setup refusals in pattern 6's words, and leaves the rest in the host's (J-6)", () => {
+    const job = { server: "vclubroom-prod-1", project: "vclubroom-prod" };
+    const busy = { ...base, state: "busy" as const, live_after: null };
+    expect(refusal({ ...job, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" })).toEqual([
+      "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1.",
+      "Set `release_candidates` for it in `halite-host`'s config file on vclubroom-prod-1.",
+    ]);
+    // The host's own error goes to the output, not the panel.
+    expect(refusal({ ...job, message: "cannot start the script: Permission denied (os error 13)" })).toEqual([
+      "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script.",
+      "Check its path and permissions in `halite-host`'s config file on vclubroom-prod-1.",
+    ]);
+    expect(refusal({ ...job, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" })).toEqual([
+      "vclubroom-prod-1 couldn't record the job, so it didn't run it.",
+      "Check the disk and `halite-host`'s state folder on vclubroom-prod-1.",
+    ]);
+    expect(refusal({ ...job, message: "project vclubroom-prod isn't configured on this host" })[0]).toBe("vclubroom-prod-1 refused: its `halite-host` doesn't manage this project.");
+    // A fault, a lock error and a script's own exit-2 reason stay in the host's words.
+    for (const message of ["job 11 was already used for project blog", "cannot use the lock file /var/lib/halite-host/locks/vclubroom-prod.lock: Permission denied (os error 13)", "✖ failed: tag not found"]) {
+      expect(refusal({ ...job, message })[0]).toBe(`vclubroom-prod-1 refused: ${message.replace(/[.]?$/, ".")}`);
+    }
+    // In the starter's panel, after "… didn't start.".
+    const started = resultPanel({ ...busy, by: "lee-m", state: "rejected", message: "cannot start the script: No such file or directory (os error 2)" }, "lee-m");
+    expect(started).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in `halite-host`'s config file on vclubroom-prod-1.",
+    });
     expect(resultPanel({ ...busy, kind: "rollback", version: "v1.4.1" }, "lee-m")?.first).toBe("Roll back to v1.4.1 didn't start.");
   });
 

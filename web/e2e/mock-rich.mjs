@@ -1,5 +1,5 @@
 // More jobs for the stand-in API: every state, long names, a 3,500-line output, a rollback with
-// its version. Job pages 50 to 61 always answer; the lists use them once /__control/rich/on.
+// its version. Job pages 50 to 64 always answer; the lists use them once /__control/rich/on.
 const now = Math.floor(Date.now() / 1000);
 const job = (id, o) => ({
   id, project: "vclubroom-prod", kind: "deploy", version: "v1.5.0", state: "succeeded", by: "lee-m",
@@ -33,7 +33,20 @@ const details = {
   50: { live_before: "v1.4.2", live_after: "v1.4.2", server: "vclubroom-prod-1", running_job: null },
 };
 
+/**
+ * Job pages only (never in the lists): halite-host's other refusals (J-6), as the host words
+ * them: a release candidate the project doesn't take, a script that couldn't start, a job the
+ * host couldn't record.
+ */
+const refusals = {
+  62: job(62, { version: "v1.6.0-rc.1", state: "rejected", by: "ana-r", started_at: now - 600, finished_at: now - 600, duration_ms: null, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" }),
+  63: job(63, { state: "rejected", by: "ana-r", started_at: now - 500, finished_at: now - 500, duration_ms: null, message: "cannot start the script: Permission denied (os error 13)" }),
+  64: job(64, { state: "rejected", by: "ana-r", started_at: now - 400, finished_at: now - 400, duration_ms: null, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" }),
+};
+const refusalDetail = { live_before: "v2.0.0", live_after: null, server: "vclubroom-prod-1", running_job: null };
+
 export function richDetail(id) {
+  if (refusals[id]) return { ...refusals[id], ...refusalDetail };
   const j = richJobs.find((x) => x.id === id);
   return j ? { ...j, ...details[id] } : undefined;
 }
@@ -49,7 +62,8 @@ export function richLog(id) {
     });
   }
   if (id === 61 || id === 60 || id === 56) return [{ seq: 1, stream: "stdout", text: "Pulling registry.example.dev/vclubroom" }];
-  if (id === 55 || id === 53) return [];
+  if (id === 63) return [{ seq: 1, stream: "stderr", text: "cannot start the script: Permission denied (os error 13)" }];
+  if (id === 55 || id === 53 || id === 62 || id === 64) return [];
   return [
     { seq: 1, stream: "stdout", text: "Pulling registry.example.dev/vclubroom:1.5.0" },
     { seq: 2, stream: "stdout", text: "Pulled in 6.1 s" },
