@@ -130,7 +130,7 @@ async fn the_list_shows_what_is_live_and_the_last_deploy() {
     let s = site().await;
     let id = host(&s, "prod", &["vclubroom"]).await;
     halite_deploy::projects::add(&s.pool, "vclubroom", id, "vclubroom", &[]).await.unwrap();
-    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.3', 'mario-f', 'succeeded', 'v1.2.3', 1)")
+    sqlx::query("INSERT INTO jobs (host_id, project, action, version, requested_by, state, live, created_at) VALUES ($1, 'vclubroom', 'deploy', 'v1.2.3', 'lee-m', 'succeeded', 'v1.2.3', 1)")
         .bind(id)
         .execute(&s.pool)
         .await

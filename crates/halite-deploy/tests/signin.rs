@@ -159,10 +159,10 @@ async fn sign_in(b: &mut Browser, login: &str, secret: &str, offset: i64) -> Pag
 #[tokio::test]
 async fn setup_sign_in_home_and_sign_out() {
     let mut b = Browser::new().await;
-    let secret = set_up(&mut b, "mario-f").await;
+    let secret = set_up(&mut b, "lee-m").await;
     assert_eq!(b.get("/").await.location.as_deref(), Some("/login"));
 
-    let p = b.post("/login", &[("login", "Mario-F"), ("password", "a long enough passphrase")]).await;
+    let p = b.post("/login", &[("login", "Lee-M"), ("password", "a long enough passphrase")]).await;
     assert_eq!(p.location.as_deref(), Some("/login/code"), "logins are case-insensitive");
     assert_eq!(b.get("/").await.location.as_deref(), Some("/login/code"), "half signed in can't see pages");
     let p = b.post("/login/code", &[("code", &code(&secret, 0))]).await;
@@ -170,7 +170,7 @@ async fn setup_sign_in_home_and_sign_out() {
     let home = b.get("/").await;
     assert_eq!(home.status, StatusCode::OK);
     assert!(
-        home.body.contains(r#"<span class="login">mario-f</span><span class="role">admin</span>"#),
+        home.body.contains(r#"<span class="login">lee-m</span><span class="role">admin</span>"#),
         "{}",
         home.body
     );
@@ -191,20 +191,20 @@ async fn setup_sign_in_home_and_sign_out() {
 #[tokio::test]
 async fn wrong_details_fail_alike_and_repeated_failures_lock_out() {
     let mut b = Browser::new().await;
-    let secret = set_up(&mut b, "mario-f").await;
-    for (login, pw) in [("mario-f", "not the password"), ("nobody-here", "a long enough passphrase")] {
+    let secret = set_up(&mut b, "lee-m").await;
+    for (login, pw) in [("lee-m", "not the password"), ("nobody-here", "a long enough passphrase")] {
         let p = b.post("/login", &[("login", login), ("password", pw)]).await;
         assert_eq!(p.status, StatusCode::UNAUTHORIZED);
         assert!(p.body.contains("Wrong login, password or code."));
     }
-    let p = b.post("/login", &[("login", "mario-f"), ("password", "a long enough passphrase")]).await;
+    let p = b.post("/login", &[("login", "lee-m"), ("password", "a long enough passphrase")]).await;
     assert_eq!(p.location.as_deref(), Some("/login/code"));
     let p = b.post("/login/code", &[("code", "000000")]).await;
     assert!(p.body.contains("Wrong login, password or code."));
     for _ in 0..3 {
-        b.post("/login", &[("login", "mario-f"), ("password", "still not it")]).await;
+        b.post("/login", &[("login", "lee-m"), ("password", "still not it")]).await;
     }
-    let locked = b.post("/login", &[("login", "mario-f"), ("password", "a long enough passphrase")]).await;
+    let locked = b.post("/login", &[("login", "lee-m"), ("password", "a long enough passphrase")]).await;
     assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS, "{}", locked.body);
     assert!(locked.body.contains("Too many attempts; try again in 1 minute(s)."));
     let _ = secret;
@@ -213,16 +213,16 @@ async fn wrong_details_fail_alike_and_repeated_failures_lock_out() {
 #[tokio::test]
 async fn posts_from_other_origins_are_refused() {
     let mut b = Browser::new().await;
-    set_up(&mut b, "mario-f").await;
+    set_up(&mut b, "lee-m").await;
     for origin in [Some("https://evil.example"), None, Some("http://localhost:9999")] {
         let p = b
-            .post_from("/login", &[("login", "mario-f"), ("password", "a long enough passphrase")], origin)
+            .post_from("/login", &[("login", "lee-m"), ("password", "a long enough passphrase")], origin)
             .await;
         assert_eq!(p.status, StatusCode::FORBIDDEN, "{origin:?}");
     }
     // `Origin: null` (sent by browsers for form posts under some referrer policies) or no
     // Origin passes only with the browser's own Sec-Fetch-Site: same-origin.
-    let form = [("login", "mario-f"), ("password", "wrong but not refused by origin")];
+    let form = [("login", "lee-m"), ("password", "wrong but not refused by origin")];
     for (origin, site, refused) in [
         (Some("null"), Some("same-origin"), false),
         (None, Some("same-origin"), false),
@@ -297,10 +297,10 @@ async fn disabling_a_user_signs_them_out() {
     let mut b = Browser::new().await;
     // Someone else is the owner (the first admin), who couldn't be disabled.
     accounts::add(&b.pool, "owner-x", Role::Admin).await.unwrap();
-    let secret = set_up(&mut b, "mario-f").await;
-    sign_in(&mut b, "mario-f", &secret, 0).await;
+    let secret = set_up(&mut b, "lee-m").await;
+    sign_in(&mut b, "lee-m", &secret, 0).await;
     assert_eq!(b.get("/").await.status, StatusCode::OK);
-    accounts::disable(&b.pool, "mario-f").await.unwrap();
+    accounts::disable(&b.pool, "lee-m").await.unwrap();
     assert_eq!(b.get("/").await.location.as_deref(), Some("/login"));
 }
 
@@ -314,7 +314,7 @@ async fn https_dashboards_use_host_prefixed_secure_cookies() {
         "https://halite.test",
         None,
     ));
-    let link = accounts::add(&pool, "mario-f", Role::Admin).await.unwrap();
+    let link = accounts::add(&pool, "lee-m", Role::Admin).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
     accounts::complete_setup(&pool, &link, "a long enough passphrase".into(), &secret, &code(&secret, -1))
         .await
@@ -322,7 +322,7 @@ async fn https_dashboards_use_host_prefixed_secure_cookies() {
     let req = Request::post("/login")
         .header(header::ORIGIN, "https://halite.test")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("login=mario-f&password=a%20long%20enough%20passphrase"))
+        .body(Body::from("login=lee-m&password=a%20long%20enough%20passphrase"))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -332,9 +332,9 @@ async fn https_dashboards_use_host_prefixed_secure_cookies() {
 #[tokio::test]
 async fn sign_in_events_are_audited() {
     let mut b = Browser::new().await;
-    let secret = set_up(&mut b, "mario-f").await;
-    b.post("/login", &[("login", "mario-f"), ("password", "not the password")]).await;
-    let home = sign_in(&mut b, "mario-f", &secret, 0).await;
+    let secret = set_up(&mut b, "lee-m").await;
+    b.post("/login", &[("login", "lee-m"), ("password", "not the password")]).await;
+    let home = sign_in(&mut b, "lee-m", &secret, 0).await;
     assert_eq!(home.location.as_deref(), Some("/"));
     let page = b.get("/").await;
     let csrf = value_after(&page.body, r#"name="_csrf" value=""#);
@@ -346,7 +346,7 @@ async fn sign_in_events_are_audited() {
         .rev()
         .map(|e| (e.actor, e.action, e.outcome))
         .collect();
-    let expect = |a: &str, o: &str| ("mario-f".to_owned(), a.to_owned(), o.to_owned());
+    let expect = |a: &str, o: &str| ("lee-m".to_owned(), a.to_owned(), o.to_owned());
     assert_eq!(
         events,
         [
@@ -362,13 +362,13 @@ async fn sign_in_events_are_audited() {
 #[tokio::test]
 async fn logins_matching_no_account_are_never_written_to_the_audit_log() {
     let mut b = Browser::new().await;
-    set_up(&mut b, "mario-f").await;
+    set_up(&mut b, "lee-m").await;
     b.post("/login", &[("login", "my secret passphrase"), ("password", "oops")]).await;
-    b.post("/login", &[("login", "mario-f"), ("password", "wrong again!!")]).await;
+    b.post("/login", &[("login", "lee-m"), ("password", "wrong again!!")]).await;
     let events = halite_deploy::audit::recent(&b.pool, 10).await.unwrap();
     let actors: Vec<&str> =
         events.iter().filter(|e| e.action == "signin.password").map(|e| e.actor.as_str()).collect();
-    assert_eq!(actors, ["mario-f", "unknown-login"]);
+    assert_eq!(actors, ["lee-m", "unknown-login"]);
     assert!(
         events
             .iter()
@@ -384,7 +384,7 @@ async fn failures_from_one_address_do_not_lock_the_owner_out_elsewhere() {
         .unwrap();
     let state = AppState::new(pool.clone(), About::new("halite-deploy", "0.1.0"), ORIGIN, Some("x-client"));
     let app = router(state);
-    accounts::add(&pool, "mario-f", Role::Admin).await.unwrap();
+    accounts::add(&pool, "lee-m", Role::Admin).await.unwrap();
     let attempt = |from: &'static str, password: &'static str| {
         let app = app.clone();
         async move {
@@ -392,7 +392,7 @@ async fn failures_from_one_address_do_not_lock_the_owner_out_elsewhere() {
                 .header(header::ORIGIN, ORIGIN)
                 .header("x-client", from)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!("login=mario-f&password={password}")))
+                .body(Body::from(format!("login=lee-m&password={password}")))
                 .unwrap();
             app.oneshot(req).await.unwrap().status()
         }

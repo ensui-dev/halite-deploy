@@ -87,7 +87,7 @@ mod tests {
         Session {
             user: UserRow {
                 id: 1,
-                login: "mario-f".into(),
+                login: "lee-m".into(),
                 role: "admin".into(),
                 owner: false,
                 ready: true,
@@ -172,10 +172,9 @@ mod tests {
 mod qr_tests {
     #[test]
     fn qr_is_inline_svg_without_styles_or_scripts() {
-        let m = super::qr(
-            "otpauth://totp/Halite%20Deploy:mario-f?secret=ABCDEFGHIJKLMNOP&issuer=Halite%20Deploy",
-        )
-        .into_string();
+        let m =
+            super::qr("otpauth://totp/Halite%20Deploy:lee-m?secret=ABCDEFGHIJKLMNOP&issuer=Halite%20Deploy")
+                .into_string();
         assert!(m.starts_with(r#"<div class="qr""#) && m.contains("<svg") && m.contains("</svg>"), "{m}");
         assert!(
             !m.contains("style=") && !m.contains("<script") && !m.contains("<?xml"),

@@ -166,7 +166,7 @@ const MFA: &[&str] = &["pwd", "otp", "mfa"];
 #[tokio::test]
 async fn people_sign_in_through_halite_id_with_its_roles() {
     let s = site().await;
-    let a = sign_in(&s, "mario-f", &["deployer"], MFA).await;
+    let a = sign_in(&s, "lee-m", &["deployer"], MFA).await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.body);
     assert!(a.body.contains(r#"content="0;url=/projects""#), "moves on to the page asked for: {}", a.body);
     let session = a.cookies.iter().find(|c| c.starts_with("halite=")).expect("a session cookie");
@@ -178,7 +178,7 @@ async fn people_sign_in_through_halite_id_with_its_roles() {
     let s1 = accounts::session(&s.pool, token).await.unwrap().unwrap();
     assert_eq!(
         (s1.stage.as_str(), s1.user.login.as_str(), s1.user.role.as_str()),
-        ("full", "mario-f", "deployer")
+        ("full", "lee-m", "deployer")
     );
     let account = get_page(&s, "/account", Some(&format!("halite={token}"))).await;
     assert!(
@@ -189,8 +189,8 @@ async fn people_sign_in_through_halite_id_with_its_roles() {
     assert!(account.body.contains(&format!("{}/account", s.provider.issuer)));
 
     // The role follows Halite ID at each sign-in.
-    sign_in(&s, "mario-f", &["viewer", "admin"], MFA).await;
-    assert_eq!(accounts::find(&s.pool, "mario-f").await.unwrap().role, "admin");
+    sign_in(&s, "lee-m", &["viewer", "admin"], MFA).await;
+    assert_eq!(accounts::find(&s.pool, "lee-m").await.unwrap().role, "admin");
     let audited = halite_deploy::audit::recent(&s.pool, 10).await.unwrap();
     assert!(audited.iter().any(|e| e.action == "signin.halite-id"
         && e.outcome == "ok"
@@ -200,20 +200,20 @@ async fn people_sign_in_through_halite_id_with_its_roles() {
 #[tokio::test]
 async fn sign_ins_without_a_second_factor_or_a_role_are_refused() {
     let s = site().await;
-    let a = sign_in(&s, "mario-f", &["deployer"], &["pwd"]).await;
+    let a = sign_in(&s, "lee-m", &["deployer"], &["pwd"]).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
     assert!(a.body.contains("needs a sign-in with a second factor"), "{}", a.body);
-    let a = sign_in(&s, "mario-f", &["user"], MFA).await;
+    let a = sign_in(&s, "lee-m", &["user"], MFA).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
     assert!(a.body.contains("no role in Halite Deploy"), "{}", a.body);
-    assert!(accounts::find(&s.pool, "mario-f").await.is_err(), "no account was created");
+    assert!(accounts::find(&s.pool, "lee-m").await.is_err(), "no account was created");
 }
 
 #[tokio::test]
 async fn the_answer_must_come_back_to_the_browser_that_started() {
     let s = site().await;
     let (state, nonce, cookie) = start(&s).await;
-    *s.provider.next.lock().unwrap() = claims(&s.provider.issuer, &nonce, "mario-f", &["viewer"], MFA);
+    *s.provider.next.lock().unwrap() = claims(&s.provider.issuer, &nonce, "lee-m", &["viewer"], MFA);
     let uri = format!("/auth/callback?code=hco_x&state={state}");
     let a = get_page(&s, &uri, None).await;
     assert_eq!(a.status, StatusCode::BAD_REQUEST, "no state cookie");
@@ -247,8 +247,8 @@ async fn only_the_local_admin_signs_in_with_a_password() {
             .body(Body::from(format!("login={login}&password=a+long+enough+passphrase")))
             .unwrap()
     };
-    accounts::add(&s.pool, "mario-f", Role::Deployer).await.unwrap();
-    let a = send(&s, post("mario-f")).await;
+    accounts::add(&s.pool, "lee-m", Role::Deployer).await.unwrap();
+    let a = send(&s, post("lee-m")).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
     assert!(a.body.contains("Sign in with Halite ID. Only the local admin"), "{}", a.body);
     // The local admin goes through the usual password check (here: not set up, so refused).
@@ -283,13 +283,13 @@ async fn people_confirm_it_is_them_again_through_halite_id() {
             .unwrap();
     // Signed in here through an hour-old Halite ID session: not recently confirmed.
     let (state, nonce, cookie) = start(&s).await;
-    let mut c = claims(&s.provider.issuer, &nonce, "mario-f", &["admin"], MFA);
+    let mut c = claims(&s.provider.issuer, &nonce, "lee-m", &["admin"], MFA);
     c["auth_time"] = json!(now - 3600);
     *s.provider.next.lock().unwrap() = c;
     let a = get_page(&s, &format!("/auth/callback?code=hco_x&state={state}"), Some(&cookie)).await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.body);
     let session = session_cookie(&a);
-    assert_eq!(confirmed_at(&s, "mario-f").await, now - 3600);
+    assert_eq!(confirmed_at(&s, "lee-m").await, now - 3600);
 
     // Confirming again asks Halite ID for a fresh sign-in.
     let again = |s: &Site, session: String| {
@@ -326,11 +326,11 @@ async fn people_confirm_it_is_them_again_through_halite_id() {
     let a =
         get_page(&s, &format!("/auth/callback?code=hco_x&state={}", query(&to, "state")), Some(&sso)).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN, "{}", a.body);
-    assert_eq!(confirmed_at(&s, "mario-f").await, now - 3600);
+    assert_eq!(confirmed_at(&s, "lee-m").await, now - 3600);
 
     // An old sign-in there (the provider ignored prompt=login) doesn't either.
     let (to, sso) = again(&s, session.clone()).await;
-    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "mario-f", &["admin"], MFA);
+    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "lee-m", &["admin"], MFA);
     c["auth_time"] = json!(now - 3600);
     *s.provider.next.lock().unwrap() = c;
     let a =
@@ -339,12 +339,12 @@ async fn people_confirm_it_is_them_again_through_halite_id() {
 
     // The same person, just now: confirmed, and back to the page.
     let (to, sso) = again(&s, session).await;
-    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "mario-f", &["admin"], MFA);
+    let mut c = claims(&s.provider.issuer, &query(&to, "nonce"), "lee-m", &["admin"], MFA);
     c["auth_time"] = json!(now + 1);
     *s.provider.next.lock().unwrap() = c;
     let a =
         get_page(&s, &format!("/auth/callback?code=hco_x&state={}", query(&to, "state")), Some(&sso)).await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.body);
     assert!(a.body.contains("url=/projects/app-prod"), "{}", a.body);
-    assert_eq!(confirmed_at(&s, "mario-f").await, now + 1);
+    assert_eq!(confirmed_at(&s, "lee-m").await, now + 1);
 }

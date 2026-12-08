@@ -300,12 +300,12 @@ fn wire_format_is_tagged_json() {
         job_id: 42,
         project: "vclubroom".parse().unwrap(),
         version: "v1.2.3".parse().unwrap(),
-        by: "mario-f".parse().unwrap(),
+        by: "lee-m".parse().unwrap(),
         major: false,
     };
     assert_eq!(
         serde_json::to_string(&deploy).unwrap(),
-        r#"{"type":"deploy","job_id":42,"project":"vclubroom","version":"v1.2.3","by":"mario-f","major":false}"#
+        r#"{"type":"deploy","job_id":42,"project":"vclubroom","version":"v1.2.3","by":"lee-m","major":false}"#
     );
     assert_eq!(serde_json::to_string(&ServerMessage::Ping {}).unwrap(), r#"{"type":"ping"}"#);
     let status = HostMessage::StatusReport {

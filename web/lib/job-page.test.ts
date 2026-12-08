@@ -8,7 +8,7 @@ const base: Api["JobDetail"] = {
   kind: "deploy",
   version: "v1.5.0",
   state: "succeeded",
-  by: "mario-f",
+  by: "lee-m",
   started_at: 1765100000,
   finished_at: 1765100042,
   duration_ms: 42000,
@@ -39,7 +39,7 @@ describe("the job page's copy (CD-5)", () => {
 
   it("tells the person who started it plainly that it didn't start, and others calmly", () => {
     const busy = { ...base, state: "busy" as const, live_after: null };
-    expect(resultCopy(busy, "mario-f")).toEqual({
+    expect(resultCopy(busy, "lee-m")).toEqual({
       title: "Deploy v1.5.0 didn't start",
       lines: ["Another job was running on vclubroom-prod, so nothing ran."],
     });

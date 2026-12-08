@@ -252,7 +252,7 @@ async fn hello_heartbeat_ping_jobs_and_shutdown() {
         job_id: 9,
         project: "vclubroom".parse().unwrap(),
         version: "v1.2.3".parse().unwrap(),
-        by: "mario-f".parse().unwrap(),
+        by: "lee-m".parse().unwrap(),
         major: false,
     };
     peer.send(&deploy).await;
@@ -265,7 +265,7 @@ async fn hello_heartbeat_ping_jobs_and_shutdown() {
             other => panic!("{other:?}"),
         }
     }
-    assert_eq!(lines, ["done v1.2.3 --by mario-f"], "the test script echoes its arguments");
+    assert_eq!(lines, ["done v1.2.3 --by lee-m"], "the test script echoes its arguments");
     running.shutdown().await;
     peer.expect_closed().await;
 }
@@ -385,7 +385,7 @@ fn deploy_message(job_id: u64) -> ServerMessage {
         job_id,
         project: "vclubroom".parse().unwrap(),
         version: "v1.2.3".parse().unwrap(),
-        by: "mario-f".parse().unwrap(),
+        by: "lee-m".parse().unwrap(),
         major: false,
     }
 }

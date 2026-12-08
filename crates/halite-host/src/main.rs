@@ -623,12 +623,12 @@ mod tests {
             Command::Check { config: PathBuf::from("/a") }
         );
         assert_eq!(
-            parse(&args(&["deploy", "vclubroom", "v1.2.3", "--by", "mario-f", "--major", "--config", "/a"])),
+            parse(&args(&["deploy", "vclubroom", "v1.2.3", "--by", "lee-m", "--major", "--config", "/a"])),
             Command::Deploy {
                 config: PathBuf::from("/a"),
                 project: "vclubroom".parse().unwrap(),
                 version: "v1.2.3".parse().unwrap(),
-                by: Some("mario-f".parse().unwrap()),
+                by: Some("lee-m".parse().unwrap()),
                 major: true,
             }
         );

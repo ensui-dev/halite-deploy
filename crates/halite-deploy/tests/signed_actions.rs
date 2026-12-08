@@ -216,12 +216,12 @@ async fn signed(
 async fn a_registered_phone_deploys_once_per_idempotency_key() {
     let (s, mut peer) = site().await;
     let p = &s.provider;
-    let token = p.access("42", "mario-f", &["deployer"], now() - 10);
+    let token = p.access("42", "lee-m", &["deployer"], now() - 10);
     let jti = "jti-42-".to_owned() + &(now() - 10).to_string();
     let phone = Phone::new();
 
     // Registering needs a recent sign-in.
-    let stale = p.access("42", "mario-f", &["deployer"], now() - 3600);
+    let stale = p.access("42", "lee-m", &["deployer"], now() - 3600);
     assert_eq!(register(&s, &stale, &phone).await.1["code"], "reauthentication_required");
     let bad = json!({ "name": "", "public_key": b64url(&phone.spki()) }).to_string();
     let (status, v) =
@@ -280,11 +280,11 @@ async fn a_registered_phone_deploys_once_per_idempotency_key() {
     assert_eq!(status, StatusCode::ACCEPTED, "{job}");
     assert_eq!(
         (job["kind"].as_str(), job["version"].as_str(), job["by"].as_str()),
-        (Some("deploy"), Some("v1.3.0"), Some("mario-f"))
+        (Some("deploy"), Some("v1.3.0"), Some("lee-m"))
     );
     match next_job(&mut peer).await {
         ServerMessage::Deploy { version, by, .. } => {
-            assert_eq!((version.to_string(), by.as_str()), ("v1.3.0".to_owned(), "mario-f"));
+            assert_eq!((version.to_string(), by.as_str()), ("v1.3.0".to_owned(), "lee-m"));
         }
         other => panic!("expected a deploy, got {other:?}"),
     }
@@ -345,7 +345,7 @@ async fn roles_and_rollback_targets_are_checked() {
     .await;
     assert_eq!((status, &v["code"]), (StatusCode::FORBIDDEN, &json!("insufficient_role")));
 
-    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let deployer = p.access("42", "lee-m", &["deployer"], auth_time);
     let jti = format!("jti-42-{auth_time}");
     let (_, key) = register(&s, &deployer, &phone).await;
     let key_id = key["key_id"].as_str().unwrap().to_owned();
@@ -383,8 +383,8 @@ async fn an_idempotency_key_runs_one_request_at_a_time() {
     use halite_deploy::device_keys::{Earlier, claim, release, remember};
     let plane = plane(fast()).await;
     let pool = &plane.pool;
-    halite_deploy::accounts::add(pool, "mario-f", halite_deploy::accounts::Role::Deployer).await.unwrap();
-    let user = halite_deploy::accounts::find(pool, "mario-f").await.unwrap().id;
+    halite_deploy::accounts::add(pool, "lee-m", halite_deploy::accounts::Role::Deployer).await.unwrap();
+    let user = halite_deploy::accounts::find(pool, "lee-m").await.unwrap().id;
     assert_eq!(claim(pool, user, "k", "h1").await.unwrap(), Earlier::New);
     assert_eq!(claim(pool, user, "k", "h1").await.unwrap(), Earlier::InProgress, "a racing retry waits");
     assert_eq!(claim(pool, user, "k", "h2").await.unwrap(), Earlier::Conflict, "another request");
@@ -426,7 +426,7 @@ async fn a_later_chain_stage_takes_deploys_only_by_promotion_or_an_admins_bypass
     let phone = Phone::new();
     let deploy = "/api/v1/projects/vclubroom/deploy";
     let body = r#"{"version":"v1.3.0","confirm_major":false}"#;
-    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let deployer = p.access("42", "lee-m", &["deployer"], auth_time);
     let (_, key) = register(&s, &deployer, &phone).await;
     let key_id = key["key_id"].as_str().unwrap().to_owned();
     let jti = format!("jti-42-{auth_time}");
@@ -487,7 +487,7 @@ async fn a_phone_approves_and_promotes_through_the_gates() {
     let p = &s.provider;
     let auth_time = now() - 10;
     let phone = Phone::new();
-    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let deployer = p.access("42", "lee-m", &["deployer"], auth_time);
     let (_, key) = register(&s, &deployer, &phone).await;
     let key_id = key["key_id"].as_str().unwrap().to_owned();
     let jti = format!("jti-42-{auth_time}");
@@ -556,7 +556,7 @@ async fn a_phone_approves_and_promotes_through_the_gates() {
     assert_eq!((status, &job["kind"]), (StatusCode::ACCEPTED, &json!("deploy")), "{job}");
     match next_job(&mut prod).await {
         ServerMessage::Deploy { version, by, .. } => {
-            assert_eq!((version.to_string(), by.as_str()), ("v1.3.0".into(), "mario-f"));
+            assert_eq!((version.to_string(), by.as_str()), ("v1.3.0".into(), "lee-m"));
         }
         other => panic!("{other:?}"),
     }
@@ -578,7 +578,7 @@ async fn an_admin_revokes_a_server_from_the_phone() {
     let phone = Phone::new();
     let revoke = "/api/v1/servers/prod/revoke";
 
-    let deployer = p.access("42", "mario-f", &["deployer"], auth_time);
+    let deployer = p.access("42", "lee-m", &["deployer"], auth_time);
     let (_, key) = register(&s, &deployer, &phone).await;
     let key_id = key["key_id"].as_str().unwrap().to_owned();
     let jti = format!("jti-42-{auth_time}");

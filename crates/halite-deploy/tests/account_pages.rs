@@ -117,8 +117,8 @@ fn enc(s: &str) -> String {
 #[tokio::test]
 async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_elsewhere() {
     let s = site().await;
-    let (cookie, csrf, secret) = user_with_secret(&s, "mario-f", Role::Viewer).await;
-    let other = second_session(&s, "mario-f", &secret, step_now()).await;
+    let (cookie, csrf, secret) = user_with_secret(&s, "lee-m", Role::Viewer).await;
+    let other = second_session(&s, "lee-m", &secret, step_now()).await;
     let (_, page) = get(&s, &cookie, "/account").await;
     assert!(
         page.contains("re signed in")
@@ -128,7 +128,7 @@ async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_el
     );
     assert!(
         page.contains(r#"href="/account" preload aria-current="page""#)
-            && page.contains(r#"<span class="login">mario-f</span>"#)
+            && page.contains(r#"<span class="login">lee-m</span>"#)
     );
 
     let form = |current: &str, new: &str, confirm: &str, c: &str| {
@@ -153,13 +153,13 @@ async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_el
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("Wrong current password or code."));
-    allow_reuse(&s, "mario-f").await;
+    allow_reuse(&s, "lee-m").await;
     let (status, body) =
         post(&s, &cookie, "/account/password", &form(PASS, "another long passphrase", "different", "000000"))
             .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("don&#39;t match") || body.contains("don't match"));
-    allow_reuse(&s, "mario-f").await;
+    allow_reuse(&s, "lee-m").await;
     let (status, body) =
         post(&s, &cookie, "/account/password", &form(PASS, "short", "short", &code(&secret, step_now())))
             .await;
@@ -183,7 +183,7 @@ async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_el
         "this one stays"
     );
     assert!(
-        accounts::sign_in_password(&s.pool, "mario-f", "another long passphrase".into(), &Origin::default())
+        accounts::sign_in_password(&s.pool, "lee-m", "another long passphrase".into(), &Origin::default())
             .await
             .is_ok()
     );
@@ -195,30 +195,30 @@ async fn changing_the_password_needs_the_current_one_and_a_code_and_signs_out_el
 #[tokio::test]
 async fn pairing_a_new_authenticator_replaces_the_old_one() {
     let s = site().await;
-    let (cookie, csrf, old) = user_with_secret(&s, "mario-f", Role::Viewer).await;
+    let (cookie, csrf, old) = user_with_secret(&s, "lee-m", Role::Viewer).await;
     let (status, page) = get(&s, &cookie, "/account/totp").await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("<svg") && page.contains("otpauth://totp/"), "QR code and link shown");
     let new = page.split(r#"name="secret" value=""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
     let form =
         |c: &str, nc: &str| format!("_csrf={csrf}&current={}&code={c}&secret={new}&new_code={nc}", enc(PASS));
-    allow_reuse(&s, "mario-f").await;
+    allow_reuse(&s, "lee-m").await;
     let (status, body) = post(&s, &cookie, "/account/totp", &form(&code(&old, step_now()), "000000")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("doesn&#39;t match") || body.contains("doesn't match"));
     assert!(body.contains(&new), "the same new key is kept for another try");
-    allow_reuse(&s, "mario-f").await;
+    allow_reuse(&s, "lee-m").await;
     let (status, _) =
         post(&s, &cookie, "/account/totp", &form(&code(&old, step_now()), &code(&new, step_now()))).await;
     assert_eq!(status, StatusCode::OK);
     // The old authenticator no longer signs in; the new one does.
     let pending =
-        accounts::sign_in_password(&s.pool, "mario-f", PASS.into(), &Origin::default()).await.unwrap();
-    allow_reuse(&s, "mario-f").await;
+        accounts::sign_in_password(&s.pool, "lee-m", PASS.into(), &Origin::default()).await.unwrap();
+    allow_reuse(&s, "lee-m").await;
     assert!(
         accounts::sign_in_code(&s.pool, &pending, &code(&old, step_now()), &Origin::default()).await.is_err()
     );
-    allow_reuse(&s, "mario-f").await;
+    allow_reuse(&s, "lee-m").await;
     assert!(
         accounts::sign_in_code(&s.pool, &pending, &code(&new, step_now()), &Origin::default()).await.is_ok()
     );
@@ -227,9 +227,9 @@ async fn pairing_a_new_authenticator_replaces_the_old_one() {
 #[tokio::test]
 async fn sessions_can_be_signed_out_one_by_one_or_all_others() {
     let s = site().await;
-    let (cookie, csrf, secret) = user_with_secret(&s, "mario-f", Role::Viewer).await;
-    let a = second_session(&s, "mario-f", &secret, step_now()).await;
-    let b = second_session(&s, "mario-f", &secret, step_now()).await;
+    let (cookie, csrf, secret) = user_with_secret(&s, "lee-m", Role::Viewer).await;
+    let a = second_session(&s, "lee-m", &secret, step_now()).await;
+    let b = second_session(&s, "lee-m", &secret, step_now()).await;
     let (_, page) = get(&s, &cookie, "/account").await;
     let id = page.split("/account/sessions/").nth(1).unwrap().split('/').next().unwrap().to_owned();
     let (status, _) =

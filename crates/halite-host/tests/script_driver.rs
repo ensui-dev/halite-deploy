@@ -59,7 +59,7 @@ fn project(dir: &Path, body: &str, extra: &str) -> ProjectConfig {
 }
 
 fn deploy(version: &str) -> Action {
-    Action::Deploy { version: version.parse().unwrap(), by: "mario-f".parse().unwrap(), major: false }
+    Action::Deploy { version: version.parse().unwrap(), by: "lee-m".parse().unwrap(), major: false }
 }
 
 fn logs(rx: &mut mpsc::Receiver<HostMessage>) -> Vec<(u32, Stream, String)> {
@@ -94,7 +94,7 @@ async fn deploys_stream_their_output_and_report_what_is_live() {
     assert_eq!(second.live.unwrap().to_string(), "v1.1.0");
     assert_eq!(second.previous.unwrap().to_string(), "v1.0.0");
 
-    let back = script::run_job(3, p.clone(), Action::Rollback { by: "mario-f".parse().unwrap() }, tx).await;
+    let back = script::run_job(3, p.clone(), Action::Rollback { by: "lee-m".parse().unwrap() }, tx).await;
     assert_eq!(back.outcome, Outcome::Succeeded);
     assert_eq!(back.live.unwrap().to_string(), "v1.0.0");
 

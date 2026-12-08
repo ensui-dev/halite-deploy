@@ -365,14 +365,14 @@ fn result(job_id: u64, outcome: Outcome, live: Option<&str>) -> HostMessage {
 async fn a_job_goes_to_the_host_and_its_output_and_result_are_recorded() {
     let p = plane(fast()).await;
     let (mut peer, host_id, _) = connected_peer(&p, "prod").await;
-    let by = "mario-f".parse().unwrap();
+    let by = "lee-m".parse().unwrap();
     let project = "vclubroom".parse().unwrap();
     let job = jobs::start(&p.pool, &p.hub, host_id, &project, &deploy("v1.2.3"), &by).await.unwrap();
     match peer.recv().await {
         ServerMessage::Deploy { job_id, project, version, by, major } => {
             assert_eq!(
                 (job_id, project.as_str(), version.to_string(), by.as_str(), major),
-                (job, "vclubroom", "v1.2.3".into(), "mario-f", false)
+                (job, "vclubroom", "v1.2.3".into(), "lee-m", false)
             );
         }
         other => panic!("{other:?}"),
@@ -533,7 +533,7 @@ async fn the_real_host_runs_a_job_end_to_end() {
         host_id,
         &"vclubroom".parse().unwrap(),
         &deploy("v1.0.0"),
-        &"mario-f".parse().unwrap(),
+        &"lee-m".parse().unwrap(),
     )
     .await
     .unwrap();
@@ -584,7 +584,7 @@ async fn enrolments_renewals_and_refusals_are_audited() {
 async fn jobs_starting_and_finishing_are_audited() {
     let p = plane(fast()).await;
     let (mut peer, host_id, _) = connected_peer(&p, "prod").await;
-    let by = "mario-f".parse().unwrap();
+    let by = "lee-m".parse().unwrap();
     let project = "vclubroom".parse().unwrap();
     let job = jobs::start(&p.pool, &p.hub, host_id, &project, &deploy("v1.2.3"), &by).await.unwrap();
     let _ = peer.recv().await;
@@ -602,8 +602,8 @@ async fn jobs_starting_and_finishing_are_audited() {
     assert_eq!(
         jobs_only,
         [
-            t("mario-f", "job.start", "ok"),
-            t("mario-f", "job.start", "denied"),
+            t("lee-m", "job.start", "ok"),
+            t("lee-m", "job.start", "denied"),
             t("host:prod", "job.finish", "failed")
         ]
     );

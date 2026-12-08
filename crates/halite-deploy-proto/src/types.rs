@@ -674,7 +674,7 @@ mod tests {
         for bad in ["", "-x", "X", "a b", "../etc", "a/b", "a_b", "é", &"x".repeat(64)] {
             assert!(bad.parse::<ProjectName>().is_err(), "{bad:?}");
         }
-        assert!("mario-f".parse::<Login>().is_ok());
+        assert!("lee-m".parse::<Login>().is_ok());
         assert!("x".repeat(40).parse::<Login>().is_err());
         assert!("main@abc1234".parse::<Label>().is_ok());
         for bad in ["", "reverted ok", "a\tb", "<script>", &"x".repeat(65)] {
