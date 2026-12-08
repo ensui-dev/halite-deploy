@@ -95,9 +95,12 @@ const answers = {
   "/api/v1/jobs/44/log/lines?after_seq=1": { lines: [{ seq: 2, stream: "stderr", text: "health check timed out" }], next_seq: 2, done: true },
 };
 const calls = {};
+// Sessions the web ended (Sign out), read by the tests at /__ended.
+let ended = 0;
 
 // Switches a test flips through /__control/<name>/<on|off> (no secret: the port is local to the run).
-// slow: every answer waits 4 s (loading shells); empty: no projects or servers yet.
+// slow: every answer but /me (which the frame waits for) takes 4 s, so the pages show their
+// loading shells; empty: no projects or servers yet.
 const control = { finished: false, down: false, rich: false, idAccount: false, confirmed: false, slow: false, empty: false };
 const blogFailed = { id: 46, project: "blog", kind: "deploy", version: "v0.3.0", state: "failed", by: "ana-r", started_at: Math.floor(Date.now() / 1000) - 30, finished_at: Math.floor(Date.now() / 1000), duration_ms: 30000, message: "The container exited", abandoned_by: null, abandoned_at: null };
 function controlled(url, body) {
@@ -113,6 +116,10 @@ function post(url, req, send) {
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
     const body = raw ? JSON.parse(raw) : {};
+    if (url === "/api/v1/session/end") {
+      ended += 1;
+      return send(204, null);
+    }
     if (url === "/api/v1/session/confirm") {
       if (control.idAccount) return send(409, { code: "confirm_with_halite_id", detail: "Your account signs in with Halite ID: confirm it's you there." });
       if (body.code === "123456") {
@@ -197,7 +204,8 @@ function handle(req, res, waited = false) {
     control[switched[1]] = switched[2] === "on";
     return send(200, control);
   }
-  if (control.slow && !waited && !(req.url ?? "").includes("/session/")) {
+  if (req.url === "/__ended") return send(200, { ended });
+  if (control.slow && !waited && !(req.url ?? "").includes("/session/") && req.url !== "/api/v1/me") {
     setTimeout(() => handle(req, res, true), 4_000);
     return;
   }
