@@ -13,6 +13,20 @@ const PUBLIC_URL = process.env.HALITE_PUBLIC_URL ?? "";
  * when the page asks the API (it answers 401).
  */
 export function proxy(request: NextRequest) {
+  // The Rust app's pages boost their links with htmx: a link from one of them to a page here
+  // arrives as an in-page request, whose answer htmx would paste into that page, where these
+  // scripts can't run (a blank page). Ask htmx for a full page load instead. Its preload
+  // requests ignore the header and just get an empty answer.
+  if (request.headers.get("hx-request") === "true") {
+    return new NextResponse(null, {
+      status: 200,
+      headers: {
+        "HX-Redirect": request.nextUrl.pathname + request.nextUrl.search,
+        "Cache-Control": "private, no-store",
+        Vary: "HX-Request",
+      },
+    });
+  }
   if (!COOKIE || !request.cookies.has(COOKIE)) {
     return NextResponse.redirect(new URL("/login", PUBLIC_URL || request.url), 303);
   }

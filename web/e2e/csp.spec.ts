@@ -213,3 +213,13 @@ test("a major version needs its acknowledgement before it can be deployed", asyn
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Roll back to v1.4.1…" })).toBeVisible();
 });
+
+test("a boosted link from the Rust app's pages gets a full page load, not a pasted page", async ({ request }) => {
+  for (const path of ["/", "/history?state=failed"]) {
+    const response = await request.get(path, { headers: { "HX-Request": "true", "HX-Boosted": "true" }, maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    expect(response.headers()["hx-redirect"]).toBe(path);
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    expect(await response.text()).toBe("");
+  }
+});
