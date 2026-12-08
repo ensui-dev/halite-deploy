@@ -579,3 +579,22 @@ test("a hovered title underlines its version and project too (R-1)", async ({ pa
     await request.get(`${MOCK}/rich/off`);
   }
 });
+
+test("the running glyph keeps the same gap to its word as the others (R-4)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    // The visible gap: from the glyph's outer edge (the running arc reaches 0.15em past it) to the word.
+    const gap = (word: string) =>
+      page.getByRole("table").getByText(word, { exact: true }).first().evaluate((label) => {
+        const glyph = label.previousElementSibling ?? label.parentElement?.previousElementSibling;
+        const g = glyph?.querySelector("svg")?.getBoundingClientRect();
+        const reach = getComputedStyle(glyph as Element, "::after").content === "none" ? 0 : 0.15 * parseFloat(getComputedStyle(label).fontSize);
+        return Math.round(label.getBoundingClientRect().left - ((g?.right ?? 0) + reach));
+      });
+    expect(Math.abs((await gap("Running")) - (await gap("Succeeded")))).toBeLessThanOrEqual(1);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
