@@ -13,7 +13,7 @@ export const richJobs = [
   job(56, { project: "vclubroom-staging", state: "lost", started_at: now - 900, finished_at: null, duration_ms: null }),
   job(55, { project: "vclubroom-qa", state: "busy", started_at: now - 7200, finished_at: now - 7200, duration_ms: null }),
   job(54, { version: "v2.0.0", state: "failed", started_at: now - 7300, finished_at: now - 7236, duration_ms: 64000, message: "Health check timed out after 60 s" }),
-  job(53, { project: "status-page", state: "rejected", started_at: now - 7400, finished_at: now - 7400, duration_ms: null, message: "it doesn't manage this project" }),
+  job(53, { project: "status-page", state: "rejected", started_at: now - 7400, finished_at: now - 7400, duration_ms: null, message: "project status-page isn't configured on this host" }),
   job(52, { project: "status-page", version: "v3.2.0", state: "broken", started_at: now - 90000, finished_at: now - 89000, duration_ms: null, message: "the host restarted", abandoned_by: "lee-m", abandoned_at: now - 180 }),
   job(51, { project: "status-page", version: "v3.2.0", state: "broken", started_at: now - 95000, finished_at: now - 94000, duration_ms: null, message: "the host restarted" }),
   job(50, { version: "v1.4.3", state: "failed", started_at: now - 100000, finished_at: now - 99940, duration_ms: 60000, message: "Health check timed out after 60 s" }),

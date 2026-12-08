@@ -240,8 +240,10 @@ test("busy: Deploy again is off while the other job runs, with a link to it (J-7
 test("a rejected job names the server and the program; a rollback names its version (J-5, J-6)", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/53");
+  // The server refuses, not the project (pattern 6).
+  await expect(page.locator("main p", { hasText: "vclubroom-prod-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
   await expect(page.getByText("Check halite-host's config file on vclubroom-prod-1.")).toBeVisible();
-  await expect(page.locator("code", { hasText: "halite-host" })).toHaveCSS("font-family", /mono/i);
+  await expect(page.locator("code", { hasText: "halite-host" }).first()).toHaveCSS("font-family", /mono/i);
   await page.goto("/jobs/57");
   await expect(page.getByRole("heading", { level: 1, name: "Roll back vclubroom-prod to v1.4.1" })).toBeVisible();
   await expect(page.getByText("Rolled back to v1.4.1. vclubroom-prod is running v1.4.1.")).toBeVisible();
