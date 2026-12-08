@@ -98,7 +98,7 @@ export function HistoryList({ initial, next: firstNext, query, now }: { initial:
           </fieldset>
         </details>
         <div className={`${table.panel} ${table.tableOnly}`}>
-          <table className={table.table}>
+          <table className={`${table.table} ${styles.dense}`}>
             <thead>
               <tr>
                 <th scope="col">What</th>
@@ -126,7 +126,7 @@ export function HistoryList({ initial, next: firstNext, query, now }: { initial:
                       </AppLink>
                     </td>
                     <td className={styles.project}>
-                      <span className={table.truncate} title={j.project}>
+                      <span className={`${table.truncate} ${styles.projectName}`} title={j.project}>
                         {j.project}
                       </span>
                     </td>

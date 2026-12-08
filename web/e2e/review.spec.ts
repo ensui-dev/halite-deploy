@@ -518,3 +518,26 @@ test("a lost project's last job has its time; waiting and running don't (O-4)", 
     await request.get(`${MOCK}/rich/off`);
   }
 });
+
+test("History's What takes the spare width: a long title takes two lines at most (H-1, H-5)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await signIn(page);
+    await page.goto("/history");
+    const lines = (name: string) =>
+      page.getByRole("table").getByRole("link", { name }).evaluate((a) => {
+        // Lines: the link's fragments, a new one wherever a fragment starts lower down.
+        const tops = [...a.querySelectorAll("span"), a].flatMap((e) => [...e.getClientRects()].map((r) => r.top)).sort((x, y) => x - y);
+        return tops.filter((t, i) => i === 0 || t - (tops[i - 1] ?? t) > 8).length;
+      });
+    const long = "Deploy v12.40.3-rc.17+build.2026.12.08 to vclubroom-production-eu-west-1-blue";
+    expect(await lines(long)).toBeLessThanOrEqual(2);
+    await expect(page.getByRole("table").getByTitle("vclubroom-production-eu-west-1-blue")).toHaveCSS("max-width", "192px");
+    await page.getByRole("button", { name: "Show older jobs" }).click();
+    await expect(page.getByRole("table").locator("tbody a")).toHaveCount(11);
+    expect(await lines(long)).toBeLessThanOrEqual(2);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
