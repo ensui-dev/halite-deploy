@@ -23,12 +23,12 @@
     "api:check": "pnpm api && git diff --exit-code lib/api/schema.d.ts"
   },
   "dependencies": {
-    "@halite/chrome": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/chrome",
-    "@halite/config": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/config",
-    "@halite/icons": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/icons",
-    "@halite/session": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/session",
-    "@halite/tokens": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/tokens",
-    "@halite/ui": "github:ensui-dev/halite-common#9b3d9d4b7d4989ca33b9829614d792a1bdd123e4&path:web/packages/ui",
+    "@halite/chrome": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/chrome",
+    "@halite/config": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/config",
+    "@halite/icons": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/icons",
+    "@halite/session": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/session",
+    "@halite/tokens": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/tokens",
+    "@halite/ui": "github:ensui-dev/halite-common#8c7751c4118ee00d9e99f230d009be9e1d61d0ac&path:web/packages/ui",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
