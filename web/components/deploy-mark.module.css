@@ -1,12 +1,8 @@
-/* The mark's colours follow the theme menu as well as the system (tokens set per theme). */
+/* The mark's colour follows the theme menu as well as the system (tokens set it per theme). */
 .mark {
   display: block;
   inline-size: 24px;
   block-size: 24px;
-}
-
-.tile {
-  fill: var(--halite-mark-tile);
 }
 
 .ink {
@@ -14,11 +10,7 @@
 }
 
 @media (forced-colors: active) {
-  .tile {
-    fill: CanvasText;
-  }
-
   .ink {
-    fill: Canvas;
+    fill: CanvasText;
   }
 }

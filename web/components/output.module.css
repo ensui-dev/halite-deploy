@@ -26,6 +26,21 @@
   align-items: center;
 }
 
+/* Follow on is selected, not "press me": the accent tint, as a segmented control's chosen
+   option (components.md); off stays quiet (L-2). */
+.follow[aria-pressed="true"],
+.follow[aria-pressed="true"][data-hovered] {
+  background: var(--halite-color-accent-subtle);
+  color: var(--halite-color-text-default);
+}
+
+@media (forced-colors: active) {
+  .follow[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 .textActions {
   display: inline-flex;
   gap: var(--halite-space-scale-1);

@@ -9,6 +9,7 @@ import table from "@/components/table.module.css";
 import { useLive } from "@/components/use-live";
 import { ClockTime, When } from "@/components/when";
 import { inProgress, jobStatus } from "@/lib/jobs";
+import type { Api } from "@/lib/api";
 import type { OverviewData } from "@/lib/overview";
 import { attentionDetail, runningDetail, serversLine } from "@/lib/overview-copy";
 import { refreshOverview } from "@/lib/refresh";
@@ -130,7 +131,13 @@ export function OverviewLive({ initial }: { initial: OverviewData }) {
 
 type Project = OverviewData["projects"][number];
 
-/** The project's last job as glyph, word and time: "Failed 2 h ago"; a job in progress has no time. */
+/**
+ * Waiting and running say only their word; every other last job has its time: "Failed 2 h ago",
+ * "Lost 15 min ago" (lost is still in progress, but when it was lost matters, O-4).
+ */
+const untimed = (outcome: Api["JobState"]) => inProgress(outcome) && outcome !== "lost";
+
+/** The project's last job as glyph, word and time: "Failed 2 h ago", "Lost 15 min ago"; waiting and running have no time. */
 function LastJob({ p, now }: { p: Project; now: number }) {
   if (!p.last_deploy) return <span className={table.muted}>No jobs yet</span>;
   const s = jobStatus(p.last_deploy.outcome);
@@ -139,7 +146,7 @@ function LastJob({ p, now }: { p: Project; now: number }) {
       <StatusGlyph kind={s.kind} />
       <span>
         {s.word}
-        {inProgress(p.last_deploy.outcome) ? null : (
+        {untimed(p.last_deploy.outcome) ? null : (
           <>
             {" "}
             <When at={p.last_deploy.at} now={now} />
@@ -197,7 +204,7 @@ function Projects({ projects, now }: { projects: Project[]; now: number }) {
                   {s && p.last_deploy ? (
                     <>
                       {` · ${s.word}`}
-                      {inProgress(p.last_deploy.outcome) ? null : (
+                      {untimed(p.last_deploy.outcome) ? null : (
                         <>
                           {" "}
                           <When at={p.last_deploy.at} now={now} />

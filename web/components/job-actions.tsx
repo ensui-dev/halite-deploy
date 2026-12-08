@@ -39,6 +39,7 @@ export function JobActions({ job, admin }: { job: Api["JobDetail"]; admin: boole
         confirmLabel={`Roll back to ${back}`}
         pendingLabel="Rolling back…"
         rollbackOf={job.project}
+        rollbackAfter={job.live_after ?? job.version}
         run={(key) => rollBack(job.project, back, key)}
       >
         <p>

@@ -5,7 +5,12 @@ import { signIn } from "./pages";
 // The behaviours the design review of the web pages asked for, beyond what each page shows.
 
 /** Waits until the page is hydrated and its lazy parts have loaded, before pressing anything. */
-const ready = (page: Page) => page.waitForLoadState("networkidle");
+async function ready(page: Page) {
+  await page.waitForLoadState("networkidle");
+  // networkidle can have fired before React hydrated what the server sent; a button pressed then
+  // does nothing. React sets its props on an element when it hydrates it.
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].every((b) => Object.keys(b).some((k) => k.startsWith("__reactProps$"))));
+}
 
 /** Marks the window, so a full page load (which makes a new one) can be told from a client-side move. */
 async function mark(page: Page) {
@@ -45,23 +50,38 @@ test("links to the Rust app's pages load them in full (F-5)", async ({ page }) =
   expect(await kept(page)).toBeUndefined();
 });
 
+// The design's web/proposals/marks/working/web/deploy-mark.svg: the hexagon with the up arrow cut out.
+const DEPLOY_MARK_PATH = "M54.000 28.200L76.343 41.100L76.343 66.900L54.000 79.800L31.657 66.900L31.657 41.100ZM54.000 41.000L66.480 54.000H59.200V67.000H48.800V54.000H41.520Z";
+
 test("the top bar shows Deploy's mark and the tab its favicon set (F-1, F-2)", async ({ page }) => {
   await signIn(page);
   await page.goto("/");
   const mark = page.getByRole("link", { name: "Halite Deploy" }).locator("svg");
   await expect(mark).toHaveAttribute("aria-hidden", "true");
   expect(await mark.boundingBox()).toMatchObject({ width: 24, height: 24 });
-  const tile = await mark.locator("rect").evaluate((r) => getComputedStyle(r).fill);
-  expect(tile).toBe("rgb(0, 122, 112)");
+  // The working mark's small drawing: one path, no tile, edge or letters, in --halite-mark-ink.
+  await expect(mark.locator("*")).toHaveCount(1);
+  const path = mark.locator("path");
+  expect(await mark.getAttribute("viewBox")).toBe("27 27 54 54");
+  expect(await path.getAttribute("d")).toBe(DEPLOY_MARK_PATH);
+  expect(await path.evaluate((p) => getComputedStyle(p).fill)).toBe("rgb(0, 122, 112)");
   // The theme menu's Dark turns it dark on a light system.
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-  expect(await mark.locator("rect").evaluate((r) => getComputedStyle(r).fill)).toBe("rgb(0, 38, 34)");
+  expect(await path.evaluate((p) => getComputedStyle(p).fill)).toBe("rgb(4, 197, 181)");
   const icons = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll((ls) => ls.map((l) => `${l.getAttribute("rel")} ${l.getAttribute("sizes") ?? ""} ${l.getAttribute("href")}`));
   expect(icons).toHaveLength(4);
   for (const icon of icons) {
     const href = icon.split(" ").pop() ?? "";
     expect(href).toMatch(/^\/_next\/static\/media\/deploy-/);
-    expect((await page.request.get(href)).status()).toBe(200);
+    const res = await page.request.get(href);
+    expect(res.status()).toBe(200);
+    // The SVG favicon is the same drawing, light and dark by the system's choice.
+    if (href.endsWith(".svg")) {
+      const svg = await res.text();
+      expect(svg.match(/<path /g)).toHaveLength(1);
+      expect(svg).toContain(`d="${DEPLOY_MARK_PATH}"`);
+      expect(svg).toContain("path{fill:#007a70}@media (prefers-color-scheme:dark){path{fill:#04c5b5}}");
+    }
   }
 });
 
@@ -101,7 +121,7 @@ test("the overview's rows, projects and servers read as CD-2 draws them (O-1, O-
   await expect(failed).toHaveAccessibleDescription(/^Health check timed out\. v1\.4\.2 is still live\. · 2 h ago/);
   await expect(attention.getByRole("link", { name: "See the job" })).toHaveAttribute("href", "/jobs/45");
   await expect(attention.getByRole("link", { name: "edge is offline" })).toHaveAccessibleDescription("Never connected");
-  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toHaveAccessibleDescription(/^Running for (\d+ min )?\d+ s · by dee$/);
+  await expect(page.getByRole("region", { name: "Running now" }).getByRole("link", { name: "Deploy v0.3.0 to blog" })).toHaveAccessibleDescription(/^Running for (\d+ min )?\d+ s · by ana-r$/);
   const projects = page.getByRole("region", { name: "Projects" }).getByRole("table");
   await expect(projects.getByRole("columnheader")).toHaveText(["Project", "Server", "Live", "Last job"]);
   await expect(projects.getByRole("row", { name: /shop prod v1\.4\.2 Succeeded/ })).toBeVisible();
@@ -240,8 +260,27 @@ test("busy: Deploy again is off while the other job runs, with a link to it (J-7
 test("a rejected job names the server and the program; a rollback names its version (J-5, J-6)", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/53");
-  await expect(page.getByText("Check halite-host's config file on vclubroom-prod-1.")).toBeVisible();
-  await expect(page.locator("code", { hasText: "halite-host" })).toHaveCSS("font-family", /mono/i);
+  // The server refuses, not the project (pattern 6).
+  // The starter's panel: the bold lead "<title> didn't start.", then the refusal and its check line.
+  await expect(page.locator("main p strong", { hasText: "Deploy v1.5.0 didn't start." })).toBeVisible();
+  await expect(page.locator("main p", { hasText: "edge-1 refused: its halite-host doesn't manage this project." })).toBeVisible();
+  await expect(page.getByText("Check halite-host's config file on edge-1.")).toBeVisible();
+  await expect(page.locator("code", { hasText: "halite-host" }).first()).toHaveCSS("font-family", /mono/i);
+  // halite-host's other setup refusals, in pattern 6's words (round 2 decisions), with the same lead.
+  for (const [id, lead, words] of [
+    [62, "Deploy v1.6.0-rc.1 didn't start.", "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set release_candidates for it in halite-host's config file on vclubroom-prod-1."],
+    [63, "Deploy v1.5.0 didn't start.", "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in halite-host's config file on vclubroom-prod-1."],
+    [64, "Deploy v1.5.0 didn't start.", "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and halite-host's state folder on vclubroom-prod-1."],
+  ] as const) {
+    await page.goto(`/jobs/${id}`);
+    const panel = page.locator("main p", { hasText: words });
+    await expect(panel).toHaveText(`${lead} ${words}`);
+    await expect(panel.locator("strong")).toHaveText(lead);
+  }
+  // The host's own error is in the output, not the panel.
+  await page.goto("/jobs/63");
+  await expect(page.getByRole("log", { name: "Output" })).toContainText("Permission denied (os error 13)");
+  await expect(page.locator("main p", { hasText: "os error" })).toHaveCount(0);
   await page.goto("/jobs/57");
   await expect(page.getByRole("heading", { level: 1, name: "Roll back vclubroom-prod to v1.4.1" })).toBeVisible();
   await expect(page.getByText("Rolled back to v1.4.1. vclubroom-prod is running v1.4.1.")).toBeVisible();
@@ -284,8 +323,21 @@ test("Follow is a toggle in the output's header while the job runs (L-2)", async
   await ready(page);
   const follow = page.getByRole("button", { name: "Follow" });
   await expect(follow).toHaveAttribute("aria-pressed", "true");
+  // On is selected (the accent tint), not an outlined "press me"; off is quiet.
+  const subtle = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--halite-color-accent-subtle)";
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  });
+  await expect(follow).toHaveCSS("background-color", subtle);
+  await expect(follow).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
   await follow.click();
   await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await page.mouse.move(0, 0);
+  await expect(follow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.goto("/jobs/58");
   await expect(page.getByRole("button", { name: "Follow" })).toHaveCount(0);
 });
@@ -331,6 +383,13 @@ test("a conflict links the job that holds the project (C-4)", async ({ page, req
     await dialog.getByRole("button", { name: "Deploy v1.4.3" }).click();
     await expect(dialog.getByRole("alert")).toContainText("Another job for vclubroom-prod hasn't finished yet. See job 61");
     await expect(dialog.getByRole("link", { name: "See job 61" })).toHaveAttribute("href", "/jobs/61");
+    // Sending again can't work until job 61 ends: the confirm button is off, saying what to do; the
+    // conflict itself is said once, in the red line.
+    const confirm = dialog.getByRole("button", { name: "Deploy v1.4.3" });
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toHaveAccessibleDescription("Close this and try again once job 61 finishes.");
+    await expect(dialog.getByText("Close this and try again once job 61 finishes.")).toBeVisible();
+    await expect(dialog.getByText(/busy|hasn.t finished/)).toHaveCount(1);
   } finally {
     await request.get(`${MOCK}/confirmed/off`);
   }
@@ -346,6 +405,9 @@ test("a moved rollback target is refetched and offered (C-4)", async ({ page, re
     await page.getByRole("dialog").getByRole("button", { name: "Roll back to v1.4.2" }).click();
     const moved = page.getByRole("dialog", { name: "The version before the live one is now v1.4.0. Roll back to v1.4.0?" });
     await expect(moved).toBeVisible();
+    // The body names the new target too.
+    await expect(moved.getByText("The server restarts vclubroom-prod with v1.4.0. You can deploy v2.0.0 again afterwards.")).toBeVisible();
+    await expect(moved.getByText(/with v1\.4\.2/)).toHaveCount(0);
     await moved.getByRole("button", { name: "Roll back to v1.4.0" }).click();
     await expect(page).toHaveURL(/\/jobs\/58$/);
   } finally {
@@ -441,5 +503,156 @@ test("relative times keep up without a reload (T-1)", async ({ page, request }) 
     await expect(time).toHaveText(`${before + 2} min ago`);
   } finally {
     await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("Sign out posting: it ends the session, clears the cookie and goes to sign-in (F-4)", async ({ page, request }) => {
+  const before = ((await (await request.get(`${MOCK.replace("/__control", "")}/__ended`)).json()) as { ended: number }).ended;
+  await signIn(page);
+  // Sign-in is the Rust app's page.
+  await page.route("**/login", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign in</title><h1>Sign in</h1>" }));
+  await page.goto("/");
+  await ready(page);
+  await page.getByRole("button", { name: "lee-m Your role: admin" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Your account" })).toHaveAttribute("href", "/account");
+  // Not a link any more: an action that posts.
+  await expect(menu.getByRole("menuitem", { name: "Sign out" })).not.toHaveAttribute("href", /./);
+  await menu.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect((await page.context().cookies()).filter((c) => c.name === "halite")).toEqual([]);
+  const after = ((await (await request.get(`${MOCK.replace("/__control", "")}/__ended`)).json()) as { ended: number }).ended;
+  expect(after).toBe(before + 1);
+});
+
+test("when the account can't load, the slot keeps its place and its menu; Admin waits for the role (R-2)", async ({ page, request }) => {
+  await request.get(`${MOCK}/down/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    await expect(page.getByRole("alert").filter({ hasText: "Halite Deploy had a problem" })).toBeVisible();
+    const slot = page.getByRole("button", { name: "Your account didn't load" });
+    await expect(slot).toBeVisible();
+    await slot.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem", { name: "Your account" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+  } finally {
+    await request.get(`${MOCK}/down/off`);
+  }
+});
+
+test("the loading shell's rail already has the Admin section (R-3)", async ({ page, request }) => {
+  await request.get(`${MOCK}/slow/on`);
+  try {
+    await signIn(page);
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.getByRole("status", { name: /^Loading/ }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Users" }).first()).toBeAttached();
+    await expect(page.getByRole("button", { name: "lee-m Your role: admin" })).toBeVisible();
+  } finally {
+    await request.get(`${MOCK}/slow/off`);
+  }
+});
+
+test("a lost project's last job has its time; waiting and running don't (O-4)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    const projects = page.getByRole("region", { name: "Projects" }).getByRole("table");
+    const lastJob = (project: string) => projects.locator("tbody tr").filter({ has: page.getByRole("link", { name: project, exact: true }) }).locator("td").last();
+    await expect(lastJob("vclubroom-staging")).toHaveText(/^Lost 1\d min ago$/);
+    await expect(lastJob("vclubroom-qa")).toHaveText("Running");
+    await expect(lastJob("vclubroom-production-eu-west-1-blue")).toHaveText("Waiting");
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("History's What takes the spare width: a long title takes two lines at most (H-1, H-5)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await signIn(page);
+    await page.goto("/history");
+    const lines = (name: string) =>
+      page.getByRole("table").getByRole("link", { name }).evaluate((a) => {
+        // Lines: the link's fragments, a new one wherever a fragment starts lower down.
+        const tops = [...a.querySelectorAll("span"), a].flatMap((e) => [...e.getClientRects()].map((r) => r.top)).sort((x, y) => x - y);
+        return tops.filter((t, i) => i === 0 || t - (tops[i - 1] ?? t) > 8).length;
+      });
+    const long = "Deploy v12.40.3-rc.17+build.2026.12.08 to vclubroom-production-eu-west-1-blue";
+    expect(await lines(long)).toBeLessThanOrEqual(2);
+    await expect(page.getByRole("table").getByTitle("vclubroom-production-eu-west-1-blue")).toHaveCSS("max-width", "192px");
+    await page.getByRole("button", { name: "Show older jobs" }).click();
+    await expect(page.getByRole("table").locator("tbody a")).toHaveCount(11);
+    expect(await lines(long)).toBeLessThanOrEqual(2);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("a hovered title underlines its version and project too (R-1)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    const link = page.getByRole("table").getByRole("link", { name: "Deploy v1.5.0 to vclubroom-prod" }).first();
+    await link.hover();
+    const decorations = await link.evaluate((a) => {
+      const line = getComputedStyle(a).textDecorationLine;
+      const parts = [...a.querySelectorAll("span")].filter((s) => getComputedStyle(s).display === "inline-block");
+      return { link: line, parts: parts.map((s) => getComputedStyle(s).textDecorationLine) };
+    });
+    expect(decorations.link).toContain("underline");
+    expect(decorations.parts.length).toBeGreaterThan(0);
+    for (const part of decorations.parts) expect(part).toContain("underline");
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("every state's glyph keeps the same gap to its word, Running included (R-4, S-2)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await signIn(page);
+    await page.goto("/history");
+    await expect(page.getByRole("table").getByText("Running", { exact: true })).toBeVisible();
+    // The glyph's box holds all of it now (the running arc is drawn inside), so the gap is from the box to the word.
+    const gaps = await page.getByRole("table").locator("tbody td:nth-child(3)").evaluateAll((tds) =>
+      tds.map((td) => {
+        const word = [...td.querySelectorAll("span")].find((s) => s.children.length === 0 && s.textContent);
+        const glyph = word?.previousElementSibling;
+        const box = glyph?.getBoundingClientRect();
+        const svg = glyph?.querySelector("svg")?.getBoundingClientRect();
+        const overshoot = getComputedStyle(glyph as Element, "::after").content !== "none";
+        return { word: word?.textContent, gap: Math.round((word?.getBoundingClientRect().left ?? 0) - (box?.right ?? 0)), inside: !!svg && !!box && svg.left >= box.left - 0.5 && svg.right <= box.right + 0.5, overshoot };
+      }),
+    );
+    expect(new Set(gaps.map((g) => g.word))).toContain("Running");
+    for (const g of gaps) expect(g, g.word ?? "").toMatchObject({ gap: gaps[0]?.gap, inside: true, overshoot: false });
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
+
+test("a /me slower than 2 s gives the frame with the failed slot, and the sections still load (R-3)", async ({ page, request }) => {
+  await request.get(`${MOCK}/slowMe/on`);
+  try {
+    await signIn(page);
+    await page.goto("/");
+    // /me answers after 3 s; with the shared 20 s the slot would have waited and shown lee-m.
+    await expect(page.getByRole("button", { name: "Account menu. Your account didn't load." })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Projects" }).getByRole("link", { name: "shop" }).first()).toBeVisible();
+    await expect(page.getByRole("region", { name: "Running now" })).toBeVisible();
+    // No failed hole (Next.js's own route announcer is an empty alert).
+    await expect(page.getByRole("alert").filter({ hasText: /\S/ })).toHaveCount(0);
+  } finally {
+    await request.get(`${MOCK}/slowMe/off`);
   }
 });

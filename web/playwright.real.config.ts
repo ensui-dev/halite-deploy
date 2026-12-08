@@ -9,6 +9,8 @@ const API_PORT = 18081;
 const WEB_PORT = 13001;
 export const SESSION_COOKIE = "halite";
 export const COOKIE_FILE = join(import.meta.dirname, "test-results", "e2e-session");
+/** A second signed-in person's cookie (a viewer), for the test that signs out. */
+export const SIGN_OUT_COOKIE_FILE = `${COOKIE_FILE}-sign-out`;
 process.env.E2E_FRONTEND_SECRET ??= randomBytes(24).toString("base64url");
 const env = {
   HALITE_API_URL: `http://127.0.0.1:${API_PORT}`,

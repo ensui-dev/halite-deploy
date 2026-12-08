@@ -138,7 +138,7 @@ export function Output({ lines, base, hasEarlier, onEarlier, inProgress, lost, p
         {lines.length ? (
           <div className={styles.bar}>
             {inProgress ? (
-              <Button variant={follow ? "secondary" : "quiet"} size="compact" aria-pressed={follow} onPress={toggleFollow}>
+              <Button variant="quiet" size="compact" className={styles.follow ?? ""} aria-pressed={follow} onPress={toggleFollow}>
                 {!follow && unseen ? `${unseen.toLocaleString("en-GB")} new ${unseen === 1 ? "line" : "lines"} · Follow` : "Follow"}
               </Button>
             ) : null}

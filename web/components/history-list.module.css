@@ -4,6 +4,19 @@
   transition: opacity var(--halite-motion-transition-feedback-duration) var(--halite-motion-transition-feedback-easing);
 }
 
+/* What is the key column and takes the spare width (its cell is 100 %); Project truncates at
+   12rem, so a long title wraps to two lines at most at wide widths (H-1, H-5). */
+.project .projectName {
+  max-inline-size: 12rem;
+}
+
+/* Six columns: the cells sit closer (8 px a side, the panel keeps its own inset), so What keeps
+   two lines at 1280 px even once older rows widen When and Took. */
+.dense th,
+.dense td {
+  padding-inline: var(--halite-space-scale-2);
+}
+
 .list {
   display: flex;
   flex-direction: column;

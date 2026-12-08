@@ -90,60 +90,6 @@ type Detail = Api["JobDetail"];
 /** What the job page's poll gets (`/jobs/{id}/live`): the job, and its output after `after_seq`. */
 export type JobUpdate = { job: Detail; output: Api["LogLines"] };
 
-/** A finished job's result panel (CD-5): its tone, glyph, first sentence (in `label` weight) and the rest. */
-export type ResultPanel = {
-  tone: "success" | "danger" | "warning" | "calm";
-  glyph: StatusKind;
-  /** Text in backticks is a program's name, set in `mono`: "Check `halite-host`'s config file". */
-  first: string;
-  rest?: string;
-  /** An abandoned job: the page writes "Abandoned by lee-m, 3 min ago." with the time. */
-  abandoned?: { by: string; at: number | null };
-};
-
-/**
- * What the job page says about the result (CD-5, pattern 6), or null while there's nothing to
- * say yet (waiting or running: the status row says it). The person who started a job that
- * didn't start is told plainly: "Deploy v1.5.0 didn't start."
- */
-export function resultPanel(job: Detail, viewer: string | undefined): ResultPanel | null {
-  const live = job.live_after ?? job.live_before;
-  switch (job.state) {
-    case "sent":
-    case "running":
-      return null;
-    case "lost":
-      return { tone: "warning", glyph: "lost", first: "The server disconnected during the job.", rest: "It reports the result when it reconnects." };
-    case "succeeded":
-      return job.kind === "rollback"
-        ? { tone: "success", glyph: "succeeded", first: job.version ? `Rolled back to ${job.version}.` : "Rolled back.", rest: `${job.project} is running ${job.live_after ?? job.version ?? "the previous version"}.` }
-        : { tone: "success", glyph: "succeeded", first: `Deployed ${job.version}.`, rest: `${job.project} is running it.` };
-    case "failed": {
-      const first = job.message ? sentence(job.message) : job.kind === "rollback" ? "The rollback failed." : "The deploy failed.";
-      const changed = job.live_after && job.live_before && job.live_after !== job.live_before;
-      const rest = changed ? `${job.project} is now running ${job.live_after}.` : live ? `${live} is still live.` : undefined;
-      return rest ? { tone: "danger", glyph: "failed", first, rest } : { tone: "danger", glyph: "failed", first };
-    }
-    case "rejected":
-    case "busy": {
-      const reason =
-        job.state === "busy"
-          ? [`Another job was running on ${job.project}, so nothing ran.`]
-          : [`${job.project} refused${job.message ? `: ${sentence(job.message)}` : "."}`, `Check \`halite-host\`'s config file on ${job.server}.`];
-      if (job.by === viewer) {
-        const what = job.kind === "rollback" ? (job.version ? `Roll back to ${job.version}` : `Roll back ${job.project}`) : `Deploy ${job.version}`;
-        return { tone: "calm", glyph: "not-started", first: `${what} didn't start.`, rest: reason.join(" ") };
-      }
-      const [first = "", ...rest] = reason;
-      return rest.length ? { tone: "calm", glyph: "not-started", first, rest: rest.join(" ") } : { tone: "calm", glyph: "not-started", first };
-    }
-    case "broken":
-      return job.abandoned_by
-        ? { tone: "danger", glyph: "failed", first: "", abandoned: { by: job.abandoned_by, at: job.abandoned_at } }
-        : { tone: "danger", glyph: "failed", first: `The job stopped and can't finish${job.message ? `: ${sentence(job.message)}` : "."}` };
-  }
-}
-
 /** Nothing ran: rejected or busy (pattern 6's "Not started"). */
 export function notStarted(state: JobState): boolean {
   return state === "rejected" || state === "busy";

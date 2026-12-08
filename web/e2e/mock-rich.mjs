@@ -1,5 +1,5 @@
 // More jobs for the stand-in API: every state, long names, a 3,500-line output, a rollback with
-// its version. Job pages 50 to 61 always answer; the lists use them once /__control/rich/on.
+// its version. Job pages 50 to 64 always answer; the lists use them once /__control/rich/on.
 const now = Math.floor(Date.now() / 1000);
 const job = (id, o) => ({
   id, project: "vclubroom-prod", kind: "deploy", version: "v1.5.0", state: "succeeded", by: "lee-m",
@@ -13,7 +13,7 @@ export const richJobs = [
   job(56, { project: "vclubroom-staging", state: "lost", started_at: now - 900, finished_at: null, duration_ms: null }),
   job(55, { project: "vclubroom-qa", state: "busy", started_at: now - 7200, finished_at: now - 7200, duration_ms: null }),
   job(54, { version: "v2.0.0", state: "failed", started_at: now - 7300, finished_at: now - 7236, duration_ms: 64000, message: "Health check timed out after 60 s" }),
-  job(53, { project: "status-page", state: "rejected", started_at: now - 7400, finished_at: now - 7400, duration_ms: null, message: "it doesn't manage this project" }),
+  job(53, { project: "status-page", state: "rejected", started_at: now - 7400, finished_at: now - 7400, duration_ms: null, message: "project status-page isn't configured on this host" }),
   job(52, { project: "status-page", version: "v3.2.0", state: "broken", started_at: now - 90000, finished_at: now - 89000, duration_ms: null, message: "the host restarted", abandoned_by: "lee-m", abandoned_at: now - 180 }),
   job(51, { project: "status-page", version: "v3.2.0", state: "broken", started_at: now - 95000, finished_at: now - 94000, duration_ms: null, message: "the host restarted" }),
   job(50, { version: "v1.4.3", state: "failed", started_at: now - 100000, finished_at: now - 99940, duration_ms: 60000, message: "Health check timed out after 60 s" }),
@@ -27,13 +27,27 @@ const details = {
   56: { live_before: "v1.4.2", live_after: null, server: "vclubroom-staging-1", running_job: null },
   55: { live_before: "v1.5.0", live_after: null, server: "vclubroom-qa-1", running_job: 61 },
   54: { live_before: "v1.4.2", live_after: "v2.0.0", server: "vclubroom-prod-1", running_job: null },
-  53: { live_before: "v3.1.0", live_after: null, server: "vclubroom-prod-1", running_job: null },
+  53: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   52: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   51: { live_before: "v3.1.0", live_after: null, server: "edge-1", running_job: null },
   50: { live_before: "v1.4.2", live_after: "v1.4.2", server: "vclubroom-prod-1", running_job: null },
 };
 
+/**
+ * Job pages only (never in the lists): halite-host's other refusals (J-6), as the host words
+ * them: a release candidate the project doesn't take, a script that couldn't start, a job the
+ * host couldn't record. lee-m, who the stand-in signs in as, started them, so the panel leads
+ * with "<title> didn't start." as for job 53 (pattern 6).
+ */
+const refusals = {
+  62: job(62, { version: "v1.6.0-rc.1", state: "rejected", started_at: now - 600, finished_at: now - 600, duration_ms: null, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" }),
+  63: job(63, { state: "rejected", started_at: now - 500, finished_at: now - 500, duration_ms: null, message: "cannot start the script: Permission denied (os error 13)" }),
+  64: job(64, { state: "rejected", started_at: now - 400, finished_at: now - 400, duration_ms: null, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" }),
+};
+const refusalDetail = { live_before: "v2.0.0", live_after: null, server: "vclubroom-prod-1", running_job: null };
+
 export function richDetail(id) {
+  if (refusals[id]) return { ...refusals[id], ...refusalDetail };
   const j = richJobs.find((x) => x.id === id);
   return j ? { ...j, ...details[id] } : undefined;
 }
@@ -49,7 +63,8 @@ export function richLog(id) {
     });
   }
   if (id === 61 || id === 60 || id === 56) return [{ seq: 1, stream: "stdout", text: "Pulling registry.example.dev/vclubroom" }];
-  if (id === 55 || id === 53) return [];
+  if (id === 63) return [{ seq: 1, stream: "stderr", text: "cannot start the script: Permission denied (os error 13)" }];
+  if (id === 55 || id === 53 || id === 62 || id === 64) return [];
   return [
     { seq: 1, stream: "stdout", text: "Pulling registry.example.dev/vclubroom:1.5.0" },
     { seq: 2, stream: "stdout", text: "Pulled in 6.1 s" },

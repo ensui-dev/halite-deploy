@@ -1,6 +1,7 @@
 //! The real API for the web frontend's end-to-end tests (`web/playwright.real.config.ts`): a
 //! throwaway PostgreSQL database with a server, two projects and their jobs, and an admin who
-//! is signed in. It writes that admin's session cookie value to `E2E_COOKIE_FILE` and serves on
+//! is signed in. It writes that admin's session cookie value to `E2E_COOKIE_FILE` (and a signed-in
+//! viewer's, for signing out, to `E2E_COOKIE_FILE-sign-out`) and serves on
 //! `127.0.0.1:E2E_API_PORT` with the frontend secret from `HALITE_FRONTEND_SECRET`, until it's
 //! stopped. For tests only: never run against a real database.
 
@@ -33,6 +34,9 @@ async fn main() {
         std::fs::create_dir_all(dir).expect("the cookie file's directory");
     }
     std::fs::write(&cookie_file, &session).expect("the cookie file");
+    // A second person, for the test that signs out (so the other tests keep their session).
+    let leaving = sign_in(&pool, "ana-r", Role::Viewer).await;
+    std::fs::write(format!("{cookie_file}-sign-out"), &leaving).expect("the second cookie file");
     let origin = format!("http://127.0.0.1:{port}");
     let state = AppState::new(pool, About::new("halite-deploy", "0.0.0"), &origin, None)
         .with_frontend_secret(&secret);
@@ -46,7 +50,7 @@ fn now() -> i64 {
     i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()).unwrap_or(0)
 }
 
-/// An admin with an authenticator, signed in with both factors; returns the session's cookie value.
+/// A person with an authenticator, signed in with both factors; returns the session's cookie value.
 async fn sign_in(pool: &PgPool, login: &str, role: Role) -> String {
     let link = accounts::add(pool, login, role).await.expect("the user");
     let secret = totp::base32_encode(&totp::new_secret());
