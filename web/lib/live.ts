@@ -9,3 +9,6 @@ export function nextDelay(failures: number): number {
   if (failures <= 0) return EVERY_MS;
   return RETRY_MS[Math.min(failures - 1, RETRY_MS.length - 1)] ?? EVERY_MS;
 }
+
+/** How often relative times ("3 min ago") are brought up to date while the page is visible (T-1). */
+export const TICK_MS = 30_000;

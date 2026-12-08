@@ -428,3 +428,18 @@ test("offline, a failed hole says so and has no button (E-1)", async ({ page, co
   await context.setOffline(false);
 });
 
+test("relative times keep up without a reload (T-1)", async ({ page, request }) => {
+  await request.get(`${MOCK}/rich/on`);
+  try {
+    await page.clock.install();
+    await signIn(page);
+    await page.goto("/history");
+    const time = page.getByRole("table").getByRole("row", { name: /Deploy v1\.5\.0 to vclubroom-prod/ }).locator("time");
+    await expect(time).toHaveText(/^\d+ min ago$/);
+    const before = Number((await time.textContent())?.split(" ")[0]);
+    await page.clock.runFor(2 * 60_000);
+    await expect(time).toHaveText(`${before + 2} min ago`);
+  } finally {
+    await request.get(`${MOCK}/rich/off`);
+  }
+});
