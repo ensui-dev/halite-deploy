@@ -12,7 +12,7 @@ describe("jobs (pattern 6)", () => {
     expect(jobStatus("rejected")).toEqual({ kind: "not-started", word: "Not started" });
     expect(jobStatus("busy")).toEqual({ kind: "not-started", word: "Not started" });
     expect(jobStatus("broken")).toEqual({ kind: "failed", word: "Broken" });
-    expect(jobStatus("broken", "mario-f").word).toBe("Abandoned");
+    expect(jobStatus("broken", "lee-m").word).toBe("Abandoned");
     expect(jobStatus("sent").word).toBe("Waiting");
   });
 

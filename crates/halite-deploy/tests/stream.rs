@@ -61,7 +61,7 @@ async fn the_frame_arrives_before_the_slow_hole() {
 async fn signed_in() -> (axum::Router, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
-    let link = accounts::add(&pool, "mario-f", Role::Admin).await.unwrap();
+    let link = accounts::add(&pool, "lee-m", Role::Admin).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
     let base =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
@@ -70,7 +70,7 @@ async fn signed_in() -> (axum::Router, String, tempfile::TempDir) {
         .await
         .unwrap();
     let pending =
-        accounts::sign_in_password(&pool, "mario-f", "a long enough passphrase".into(), &Origin::default())
+        accounts::sign_in_password(&pool, "lee-m", "a long enough passphrase".into(), &Origin::default())
             .await
             .unwrap();
     let full = accounts::sign_in_code(&pool, &pending, &code(base), &Origin::default()).await.unwrap();

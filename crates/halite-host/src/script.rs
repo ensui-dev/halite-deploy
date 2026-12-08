@@ -539,7 +539,7 @@ mod tests {
 
     #[tokio::test]
     async fn data_refreshes_need_the_projects_declaration_and_pass_the_reference() {
-        let by: Login = "mario-f".parse().unwrap();
+        let by: Login = "lee-m".parse().unwrap();
         let export = Action::ExportData { by: by.clone(), unscrubbed: false };
         let undeclared = project("");
         let finished = execute(&undeclared, &export, |_, _| {}).await;
@@ -547,17 +547,14 @@ mod tests {
         assert!(finished.message.unwrap().to_string().starts_with("p doesn't take data refreshes"));
 
         let declared = project("refresh_data = true");
-        assert_eq!(arguments(&declared, &export), ["refresh-data", "export", "--by", "mario-f"]);
+        assert_eq!(arguments(&declared, &export), ["refresh-data", "export", "--by", "lee-m"]);
         let open = Action::ExportData { by: by.clone(), unscrubbed: true };
-        assert_eq!(
-            arguments(&declared, &open),
-            ["refresh-data", "export", "--by", "mario-f", "--unscrubbed"]
-        );
+        assert_eq!(arguments(&declared, &open), ["refresh-data", "export", "--by", "lee-m", "--unscrubbed"]);
         let reference: DataRef = "s3://bucket/app/2026-12-03.dump".parse().unwrap();
         let import = Action::ImportData { reference: reference.clone(), by };
         assert_eq!(
             arguments(&declared, &import),
-            ["refresh-data", "import", "s3://bucket/app/2026-12-03.dump", "--by", "mario-f"]
+            ["refresh-data", "import", "s3://bucket/app/2026-12-03.dump", "--by", "lee-m"]
         );
 
         // A successful export reports its reference and that it scrubbed the copy.
@@ -614,7 +611,7 @@ echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
     #[tokio::test]
     async fn candidate_versions_need_the_projects_declaration() {
         let rc: Version = "v1.5.0-rc.2".parse().unwrap();
-        let by: Login = "mario-f".parse().unwrap();
+        let by: Login = "lee-m".parse().unwrap();
         let deploy = Action::Deploy { version: rc, by, major: false };
         let undeclared = project("");
         assert!(!undeclared.release_candidates);
@@ -624,7 +621,7 @@ echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
         assert!(message.starts_with("p doesn't accept candidate versions such as v1.5.0-rc.2"), "{message}");
         let declared = project("release_candidates = true");
         assert!(declared.release_candidates);
-        assert_eq!(arguments(&declared, &deploy), vec!["v1.5.0-rc.2", "--by", "mario-f"]);
+        assert_eq!(arguments(&declared, &deploy), vec!["v1.5.0-rc.2", "--by", "lee-m"]);
         let finished = execute(&declared, &deploy, |_, _| {}).await;
         assert!(
             finished.message.unwrap().to_string().starts_with("cannot start the script"),
@@ -636,14 +633,14 @@ echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
     fn arguments_follow_the_contract_and_never_start_with_an_option() {
         let p = project("major_flag = \"--major\"");
         let v: Version = "v2.0.0".parse().unwrap();
-        let by: Login = "mario-f".parse().unwrap();
+        let by: Login = "lee-m".parse().unwrap();
         let forms = [
-            (Action::Deploy { version: v, by: by.clone(), major: false }, vec!["v2.0.0", "--by", "mario-f"]),
+            (Action::Deploy { version: v, by: by.clone(), major: false }, vec!["v2.0.0", "--by", "lee-m"]),
             (
                 Action::Deploy { version: v, by: by.clone(), major: true },
-                vec!["v2.0.0", "--by", "mario-f", "--major"],
+                vec!["v2.0.0", "--by", "lee-m", "--major"],
             ),
-            (Action::Rollback { by: by.clone() }, vec!["rollback", "--by", "mario-f"]),
+            (Action::Rollback { by: by.clone() }, vec!["rollback", "--by", "lee-m"]),
             (Action::Status, vec!["status", "--json"]),
         ];
         for (action, expected) in forms {
@@ -654,7 +651,7 @@ echo '{"reference": "s3://bucket/app/2026-12-03.dump", "scrubbed": true}'"#,
         let without_guard = project("by_flag = \"--user\"");
         assert_eq!(
             arguments(&without_guard, &Action::Deploy { version: v, by, major: true }),
-            vec!["v2.0.0", "--user", "mario-f"],
+            vec!["v2.0.0", "--user", "lee-m"],
             "no major flag configured: none passed"
         );
     }

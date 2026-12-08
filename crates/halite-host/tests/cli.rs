@@ -81,23 +81,23 @@ fn read(dir: &Path, file: &str) -> String {
 #[test]
 fn deploy_rollback_and_status_from_the_command_line() {
     let s = setup(REFERENCE);
-    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "mario");
+    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "lee");
     let (stdout, _) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
     assert!(stdout.contains("✓ pulled images for v1.0.0"), "{stdout}");
     assert!(stdout.contains("vclubroom succeeded; live: v1.0.0"), "{stdout}");
 
-    assert_eq!(host(&s, &["deploy", "vclubroom", "v1.1.0"], "mario").status.code(), Some(0));
-    let out = host(&s, &["rollback", "vclubroom"], "mario");
+    assert_eq!(host(&s, &["deploy", "vclubroom", "v1.1.0"], "lee").status.code(), Some(0));
+    let out = host(&s, &["rollback", "vclubroom"], "lee");
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert_eq!(read(s.dir.path(), "live"), "v1.0.0");
 
-    let (stdout, _) = text(&host(&s, &["status"], "mario"));
+    let (stdout, _) = text(&host(&s, &["status"], "lee"));
     assert_eq!(
         stdout.trim(),
         "vclubroom: live v1.0.0, previous v1.1.0, healthy (backend healthy, proxy running)"
     );
-    let (json, _) = text(&host(&s, &["status", "vclubroom", "--json"], "mario"));
+    let (json, _) = text(&host(&s, &["status", "vclubroom", "--json"], "lee"));
     let v: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
     assert_eq!(v["live"], "v1.0.0");
     assert_eq!(v["services"]["proxy"], "running");
@@ -108,7 +108,7 @@ fn exit_codes_and_the_final_line_pass_through() {
     let s = setup(
         "#!/bin/sh\n[ \"$1\" = status ] && exit 1\necho '✖ the backends never got healthy' >&2\nexit 4\n",
     );
-    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "mario");
+    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "lee");
     let (_, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(4));
     assert!(stderr.contains("vclubroom broken (✖ the backends never got healthy)"), "{stderr}");
@@ -117,9 +117,9 @@ fn exit_codes_and_the_final_line_pass_through() {
 #[test]
 fn the_invoking_user_is_recorded_unless_by_is_given() {
     let s = setup("#!/bin/sh\n[ \"$1\" = status ] && exit 1\necho \"$*\" > \"$HOME/args\"\n");
-    host(&s, &["deploy", "vclubroom", "v1.0.0"], "Mario.F");
-    assert_eq!(read(s.dir.path(), "args"), "v1.0.0 --by mario-f");
-    host(&s, &["deploy", "vclubroom", "v2.0.0", "--major", "--by", "ops"], "Mario.F");
+    host(&s, &["deploy", "vclubroom", "v1.0.0"], "Lee.M");
+    assert_eq!(read(s.dir.path(), "args"), "v1.0.0 --by lee-m");
+    host(&s, &["deploy", "vclubroom", "v2.0.0", "--major", "--by", "ops"], "Lee.M");
     assert_eq!(read(s.dir.path(), "args"), "v2.0.0 --by ops", "no major flag configured, so none passed");
 }
 
@@ -127,7 +127,7 @@ fn the_invoking_user_is_recorded_unless_by_is_given() {
 fn a_deploy_already_running_on_the_server_makes_it_busy() {
     let s = setup(REFERENCE);
     let _held = ProjectLock::try_acquire(&s.dir.path().join("state"), &"vclubroom".parse().unwrap()).unwrap();
-    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "mario");
+    let out = host(&s, &["deploy", "vclubroom", "v1.0.0"], "lee");
     assert_eq!(out.status.code(), Some(3));
     assert!(text(&out).1.contains("a deploy of vclubroom is already running on this server"));
     assert_eq!(read(s.dir.path(), "live"), "", "the script never ran");
@@ -136,10 +136,10 @@ fn a_deploy_already_running_on_the_server_makes_it_busy() {
 #[test]
 fn unknown_projects_and_bad_arguments_are_refused() {
     let s = setup(REFERENCE);
-    let out = host(&s, &["deploy", "other", "v1.0.0"], "mario");
+    let out = host(&s, &["deploy", "other", "v1.0.0"], "lee");
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out).1.contains("project other isn't configured"));
-    let out = host(&s, &["deploy", "vclubroom", "latest"], "mario");
+    let out = host(&s, &["deploy", "vclubroom", "latest"], "lee");
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out).1.contains("invalid version"));
 }

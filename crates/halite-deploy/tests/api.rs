@@ -130,7 +130,7 @@ async fn seed(s: &Site) -> (i64, i64) {
         let pool = s.pool.clone();
         let (version, state) = (version.to_owned(), state.to_owned());
         async move {
-            sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (host_id, project, action, version, requested_by, state, created_at, started_at, finished_at) VALUES ($1, 'app', 'deploy', $2, 'mario-f', $3, $4, $4, CASE WHEN $3 IN ('sent', 'running') THEN NULL ELSE $4 + 5 END) RETURNING id")
+            sqlx::query_as::<_, (i64,)>("INSERT INTO jobs (host_id, project, action, version, requested_by, state, created_at, started_at, finished_at) VALUES ($1, 'app', 'deploy', $2, 'lee-m', $3, $4, $4, CASE WHEN $3 IN ('sent', 'running') THEN NULL ELSE $4 + 5 END) RETURNING id")
                 .bind(host).bind(version).bind(state).bind(at)
                 .fetch_one(&pool).await.unwrap().0
         }
@@ -156,7 +156,7 @@ async fn seed(s: &Site) -> (i64, i64) {
 async fn the_app_reads_servers_projects_and_jobs() {
     let s = site().await;
     let (done, running) = seed(&s).await;
-    let token = s.provider.access("42", "mario-f", &["viewer"], |_| {});
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
 
     let servers = call(&s, "/api/v1/servers", Some(&token), None).await;
     assert_eq!(servers.status, StatusCode::OK, "{}", servers.body);
@@ -175,7 +175,7 @@ async fn the_app_reads_servers_projects_and_jobs() {
     let items = jobs.body["items"].as_array().unwrap();
     assert_eq!((items.len(), &items[0]["id"]), (2, &json!(running)), "newest first");
     assert_eq!(items[0]["kind"], "deploy");
-    assert_eq!(items[0]["by"], "mario-f");
+    assert_eq!(items[0]["by"], "lee-m");
     assert_eq!(jobs.body["next"], Value::Null);
 
     let detail = call(&s, "/api/v1/projects/app", Some(&token), None).await;
@@ -231,7 +231,7 @@ async fn the_app_reads_servers_projects_and_jobs() {
     assert_eq!(call(&s, "/api/v1/nothing", Some(&token), None).await.body["code"], "not_found");
 
     // The account was created from the token, with the token's role, and audited.
-    let user = accounts::find(&s.pool, "mario-f").await.unwrap();
+    let user = accounts::find(&s.pool, "lee-m").await.unwrap();
     assert_eq!(user.role(), Role::Viewer);
     let audited = halite_audit::recent(&s.pool, 20).await.unwrap();
     assert!(audited.iter().any(|e| e.detail.as_deref().is_some_and(|d| d.contains("from the Halite app"))));
@@ -241,7 +241,7 @@ async fn the_app_reads_servers_projects_and_jobs() {
 async fn unchanged_answers_are_304() {
     let s = site().await;
     seed(&s).await;
-    let token = s.provider.access("42", "mario-f", &["viewer"], |_| {});
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
     let first = call(&s, "/api/v1/projects", Some(&token), None).await;
     let etag = first.headers[header::ETAG].to_str().unwrap().to_owned();
     assert_eq!(first.headers[header::CACHE_CONTROL], "private, no-cache");
@@ -272,23 +272,21 @@ async fn bad_tokens_and_accounts_are_refused() {
         |c| c["exp"] = json!(1000),
         |c| c["iss"] = json!("https://evil.example"),
     ] {
-        renew(
-            &call(&s, "/api/v1/servers", Some(&p.access("42", "mario-f", &["viewer"], change)), None).await,
-        );
+        renew(&call(&s, "/api/v1/servers", Some(&p.access("42", "lee-m", &["viewer"], change)), None).await);
     }
 
-    let no_mfa = p.access("42", "mario-f", &["viewer"], |c| c["amr"] = json!(["pwd"]));
+    let no_mfa = p.access("42", "lee-m", &["viewer"], |c| c["amr"] = json!(["pwd"]));
     assert_eq!(call(&s, "/api/v1/servers", Some(&no_mfa), None).await.body["code"], "second_factor_required");
-    let no_role = p.access("42", "mario-f", &["owner"], |_| {});
+    let no_role = p.access("42", "lee-m", &["owner"], |_| {});
     assert_eq!(call(&s, "/api/v1/servers", Some(&no_role), None).await.body["code"], "no_role");
 
     // A disabled account, and a login tied to another identity.
-    let ok = p.access("42", "mario-f", &["deployer"], |_| {});
+    let ok = p.access("42", "lee-m", &["deployer"], |_| {});
     assert_eq!(call(&s, "/api/v1/servers", Some(&ok), None).await.status, StatusCode::OK);
-    accounts::disable(&s.pool, "mario-f").await.unwrap();
+    accounts::disable(&s.pool, "lee-m").await.unwrap();
     let refused = call(&s, "/api/v1/servers", Some(&ok), None).await;
     assert_eq!((refused.status, &refused.body["code"]), (StatusCode::FORBIDDEN, &json!("account_refused")));
-    let impostor = p.access("43", "mario-f", &["admin"], |_| {});
+    let impostor = p.access("43", "lee-m", &["admin"], |_| {});
     assert_eq!(call(&s, "/api/v1/servers", Some(&impostor), None).await.body["code"], "account_refused");
 }
 
@@ -317,18 +315,18 @@ async fn without_halite_id_there_is_no_api() {
 async fn the_app_filters_history_and_reads_its_role() {
     let s = site().await;
     let (done, running) = seed(&s).await;
-    let token = s.provider.access("42", "mario-f", &["deployer"], |_| {});
+    let token = s.provider.access("42", "lee-m", &["deployer"], |_| {});
 
     let me = call(&s, "/api/v1/me", Some(&token), None).await;
     assert_eq!(me.status, StatusCode::OK, "{}", me.body);
-    assert_eq!((me.body["login"].as_str(), me.body["role"].as_str()), (Some("mario-f"), Some("deployer")));
+    assert_eq!((me.body["login"].as_str(), me.body["role"].as_str()), (Some("lee-m"), Some("deployer")));
 
     let ids = |a: &Answer| -> Vec<i64> {
         a.body["items"].as_array().unwrap().iter().map(|j| j["id"].as_i64().unwrap()).collect()
     };
     let by_state = call(&s, "/api/v1/jobs?state=succeeded", Some(&token), None).await;
     assert_eq!(ids(&by_state), vec![done]);
-    let by_project = call(&s, "/api/v1/jobs?project=app&requested_by=mario-f", Some(&token), None).await;
+    let by_project = call(&s, "/api/v1/jobs?project=app&requested_by=lee-m", Some(&token), None).await;
     assert_eq!(ids(&by_project), vec![running, done]);
     let nobody = call(&s, "/api/v1/jobs?requested_by=someone-else", Some(&token), None).await;
     assert_eq!(ids(&nobody), Vec::<i64>::new());
@@ -493,7 +491,7 @@ async fn ci_uploads_changelogs_and_the_app_reads_them() {
     assert_eq!(f.status, StatusCode::NO_CONTENT);
 
     // The app reads it, by slug or a stage's name.
-    let token = s.provider.access("42", "mario-f", &["viewer"], |_| {});
+    let token = s.provider.access("42", "lee-m", &["viewer"], |_| {});
     let read = call(&s, "/api/v1/changelogs/shop", Some(&token), None).await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
     assert_eq!(read.body["projects"], json!(["shop-qa", "shop-prod"]));

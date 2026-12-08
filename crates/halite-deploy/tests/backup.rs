@@ -36,7 +36,7 @@ fn mode(p: &Path) -> u32 {
 async fn a_backup_restores_everything_including_sealed_secrets() {
     let (dir, config, pool) = plane().await;
     let data = config.data_dir.clone();
-    accounts::add(&pool, "mario-f", accounts::Role::Admin).await.unwrap();
+    accounts::add(&pool, "lee-m", accounts::Role::Admin).await.unwrap();
     let keys = secrets::Sealer::load_or_create(&data).unwrap();
     halite_deploy::versions::set_credentials(&pool, &keys, "ghcr.io", "bot", "token-123").await.unwrap();
     let serving = backup::lock(&data).unwrap();
@@ -60,7 +60,7 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     let fresh = config_at(&dir.path().join("new-server")).await;
     backup::restore(&fresh, &made, None).unwrap();
     let restored = db::open(&fresh.data_dir, &fresh.database_url).await.unwrap();
-    assert_eq!(accounts::find(&restored, "mario-f").await.unwrap().login, "mario-f");
+    assert_eq!(accounts::find(&restored, "lee-m").await.unwrap().login, "lee-m");
     let keys2 = secrets::Sealer::load_or_create(&fresh.data_dir).unwrap();
     let row: (Vec<u8>,) =
         sqlx::query_as("SELECT secret FROM registry_credentials").fetch_one(&restored).await.unwrap();
@@ -76,7 +76,7 @@ async fn a_backup_restores_everything_including_sealed_secrets() {
     assert!(aside.join("database.dump").is_file() && aside.join("secret.key").is_file());
     let back = db::open(&data, &config.database_url).await.unwrap();
     assert!(accounts::find(&back, "later-user").await.is_err(), "the state from the backup");
-    assert!(accounts::find(&back, "mario-f").await.is_ok());
+    assert!(accounts::find(&back, "lee-m").await.is_ok());
 }
 
 #[tokio::test]
