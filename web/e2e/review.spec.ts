@@ -165,6 +165,7 @@ test("Show older jobs adds the next page below and keeps the place in the URL (H
   try {
     await signIn(page);
     await page.goto("/history");
+    await ready(page);
     const links = page.getByRole("table").locator("tbody a");
     await expect(links).toHaveCount(6);
     const more = page.getByRole("button", { name: "Show older jobs" });
@@ -185,6 +186,7 @@ test("Show older jobs adds the next page below and keeps the place in the URL (H
 test("By applies on Enter, not per keystroke (H-6)", async ({ page }) => {
   await signIn(page);
   await page.goto("/history");
+  await ready(page);
   const by = page.getByRole("searchbox", { name: "By" });
   await expect(by).toHaveAttribute("placeholder", "A login, for example lee-m");
   await by.pressSequentially("le");
@@ -217,6 +219,7 @@ test("at medium widths History keeps the table and puts Project, By and Took beh
   await page.setViewportSize({ width: 700, height: 800 });
   await signIn(page);
   await page.goto("/history");
+  await ready(page);
   const table = page.getByRole("table");
   await expect(table).toBeVisible();
   await expect(table.getByRole("columnheader", { name: "What" })).toBeVisible();
