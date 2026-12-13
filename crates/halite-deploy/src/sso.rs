@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{OriginalUri, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -150,13 +150,45 @@ struct StartQuery {
     next: Option<String>,
 }
 
-async fn start(State(state): State<AppState>, Query(q): Query<StartQuery>) -> Response {
+async fn start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<StartQuery>,
+) -> Response {
+    if let Some(r) = full_load(&headers, &uri) {
+        return r;
+    }
     begin(&state, q.next.as_deref(), None).await
+}
+
+/// A round trip to Halite ID has to be a full page load. The dashboard's pages boost their
+/// links (htmx), so a click on "Confirm it's you with Halite ID" arrives as an in-page request;
+/// its redirect to Halite ID, another origin, can't be followed that way, and the click did
+/// nothing but leave a pending sign-in behind. Asked like that, the answer tells htmx to load
+/// this same address as a page, which then starts the round trip.
+fn full_load(headers: &HeaderMap, uri: &axum::http::Uri) -> Option<Response> {
+    if headers.get("hx-request").and_then(|v| v.to_str().ok()) != Some("true") {
+        return None;
+    }
+    let to = uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned());
+    Some(
+        (StatusCode::OK, [("hx-redirect", to), (header::CACHE_CONTROL.as_str(), "no-store".to_owned())])
+            .into_response(),
+    )
 }
 
 /// Confirms the signed-in person again through Halite ID (`prompt=login`), for actions that
 /// need a recent second factor; comes back to `next`.
-async fn again(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StartQuery>) -> Response {
+async fn again(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<StartQuery>,
+) -> Response {
+    if let Some(r) = full_load(&headers, &uri) {
+        return r;
+    }
     let Some((secret, session)) = crate::signin::current(&state, &headers).await else {
         return Redirect::to("/login").into_response();
     };
