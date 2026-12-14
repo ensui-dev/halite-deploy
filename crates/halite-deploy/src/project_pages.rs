@@ -922,7 +922,7 @@ fn webhook_card(state: &AppState, p: &ProjectRow, chain: Option<&Chain>, csrf: &
     ui::card(
         "Registry webhook",
         &html! {
-                    p { "Point a registry or forge webhook at this address so new versions appear at once." }
+                    p { "Point a registry or Git host webhook at this address so new versions appear at once." }
                     @if chain.is_some_and(|c| c.stages.first() == Some(&p.name)) {
                         p { strong { "This project is the first stage of chain " (chain.map_or("", |c| c.name.as_str())) ": " } "a new version the webhook reports is deployed here automatically, unless it's another major version." }
                     } @else {
@@ -1326,7 +1326,7 @@ async fn new_webhook(
     }
 }
 
-/// A registry or forge webhook: if signed with the project's secret, re-reads its
+/// A registry or Git host webhook: if signed with the project's secret, re-reads its
 /// versions (in the background). For the first stage of a deployment chain, a new
 /// version is also deployed (see the `auto_deploy` module); otherwise it never deploys.
 async fn webhook(
