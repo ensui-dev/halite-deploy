@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { COOKIE_FILE, SESSION_COOKIE } from "../playwright.real.config";
+import { COOKIE_FILE, SESSION_COOKIE, SIGN_OUT_COOKIE_FILE } from "../playwright.real.config";
 
 // The seeded data (e2e-server.rs): server prod, not connected; shop went v1.4.1 (job 1),
 // v1.4.2 (job 2), then v2.0.0 failed and left v1.4.2 live (job 3); blog's v0.3.0 is running
-// (job 4). Signed in as dee, an admin.
+// (job 4). Signed in as dee, an admin; ana-r, a viewer, is signed in to sign out.
 
 async function signIn(page: Page) {
   const value = readFileSync(COOKIE_FILE, "utf8").trim();
@@ -126,4 +126,28 @@ test("the deploy loop works with the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByRole("log", { name: "Output" })).toBeFocused();
   await page.keyboard.press("Home");
+});
+
+test("Sign out ends the session in the real API, clears the cookie and goes to sign-in (F-4)", async ({ page }) => {
+  const value = readFileSync(SIGN_OUT_COOKIE_FILE, "utf8").trim();
+  const cookie = { name: SESSION_COOKIE, value, url: "http://127.0.0.1:13001" };
+  await page.context().addCookies([cookie]);
+  // Sign-in is the Rust app's page; here it's a stand-in.
+  await page.route("**/login", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign in</title><h1>Sign in</h1>" }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "ana-r Your role: viewer" }).click();
+  await page.getByRole("menu").getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect((await page.context().cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
+
+  // The session is gone in the Rust app: the old cookie only gets sign-in.
+  await page.context().addCookies([cookie]);
+  await page.goto("/history");
+  await expect(page).toHaveURL(/\/login$/);
+  // The other person's session is untouched.
+  await signIn(page);
+  await page.goto("/history");
+  await expect(page.getByRole("heading", { level: 1, name: "History" })).toBeVisible();
 });

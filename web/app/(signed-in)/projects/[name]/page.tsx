@@ -80,6 +80,7 @@ async function ProjectView({ params }: { params: Params }) {
                   confirmLabel={`Roll back to ${target}`}
                   pendingLabel="Rolling back…"
                   rollbackOf={p.name}
+                  rollbackAfter={live}
                   run={rollBack.bind(null, p.name, target)}
                 >
                   <p>

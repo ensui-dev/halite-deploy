@@ -82,3 +82,17 @@ export async function rollbackTarget(project: string): Promise<string | null> {
   if (!r.ok && r.problem.kind === "signed-out") redirect("/login");
   return r.ok ? r.data.rollback_target : null;
 }
+
+/**
+ * Sign out (the account menu's): ends the session in the Rust app (`POST /api/v1/session/end`),
+ * clears the session cookie as the Rust app's own sign-out does, and goes to sign-in, the page
+ * the Rust app sends a signed-out person to. The cookie goes and the person reaches sign-in even
+ * if the API didn't answer; an already-ended session has nothing left to end.
+ */
+export async function signOut(): Promise<void> {
+  await api("POST", "/api/v1/session/end");
+  const name = apiSettings().cookieName;
+  const secure = name.startsWith("__Host-") || (process.env.HALITE_PUBLIC_URL ?? "").startsWith("https://");
+  (await cookies()).set(name, "", { path: "/", httpOnly: true, sameSite: "strict", secure, maxAge: 0 });
+  redirect("/login");
+}

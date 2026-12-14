@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "./api";
-import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, resultPanel, sentence, versionStatus } from "./jobs";
+import { announcement, chainLine, detailsLine, hasActions, inProgress, logFileName, sentence, versionStatus } from "./jobs";
+import { refusal, resultPanel } from "./result";
 
 const base: Api["JobDetail"] = {
   id: 42,
@@ -23,8 +24,8 @@ const base: Api["JobDetail"] = {
 
 describe("the job page's copy (CD-5)", () => {
   it("says what a success left live, in one panel", () => {
-    expect(resultPanel(base, "dee")).toEqual({ tone: "success", glyph: "succeeded", first: "Deployed v1.5.0.", rest: "vclubroom-prod is running it." });
-    expect(resultPanel({ ...base, kind: "rollback", version: "v1.4.1", live_after: "v1.4.1" }, "dee")).toMatchObject({
+    expect(resultPanel(base, "ana-r")).toEqual({ tone: "success", glyph: "succeeded", first: "Deployed v1.5.0.", rest: "vclubroom-prod is running it." });
+    expect(resultPanel({ ...base, kind: "rollback", version: "v1.4.1", live_after: "v1.4.1" }, "ana-r")).toMatchObject({
       first: "Rolled back to v1.4.1.",
       rest: "vclubroom-prod is running v1.4.1.",
     });
@@ -32,14 +33,14 @@ describe("the job page's copy (CD-5)", () => {
 
   it("says a failure kept the previous version live, unless the job left another one", () => {
     const failed = { ...base, state: "failed" as const, message: "Health check timed out after 60 s" };
-    expect(resultPanel({ ...failed, live_after: "v1.4.2" }, "dee")).toEqual({
+    expect(resultPanel({ ...failed, live_after: "v1.4.2" }, "ana-r")).toEqual({
       tone: "danger",
       glyph: "failed",
       first: "Health check timed out after 60 s.",
       rest: "v1.4.2 is still live.",
     });
-    expect(resultPanel(failed, "dee")?.rest).toBe("vclubroom-prod is now running v1.5.0.");
-    expect(resultPanel({ ...failed, live_after: null }, "dee")?.rest).toBe("v1.4.2 is still live.");
+    expect(resultPanel(failed, "ana-r")?.rest).toBe("vclubroom-prod is now running v1.5.0.");
+    expect(resultPanel({ ...failed, live_after: null }, "ana-r")?.rest).toBe("v1.4.2 is still live.");
   });
 
   it("tells the person who started it plainly that it didn't start, and others calmly", () => {
@@ -50,20 +51,66 @@ describe("the job page's copy (CD-5)", () => {
       first: "Deploy v1.5.0 didn't start.",
       rest: "Another job was running on vclubroom-prod, so nothing ran.",
     });
-    expect(resultPanel(busy, "dee")).toEqual({ tone: "calm", glyph: "not-started", first: "Another job was running on vclubroom-prod, so nothing ran." });
-    const refused = resultPanel({ ...busy, state: "rejected", message: "it doesn't manage this project" }, "dee");
+    expect(resultPanel(busy, "ana-r")).toEqual({ tone: "calm", glyph: "not-started", first: "Another job was running on vclubroom-prod, so nothing ran." });
+    // The server refuses, not the project (J-6); halite-host's own reason reads as pattern 6.
+    const refused = resultPanel({ ...busy, state: "rejected", message: "project vclubroom-prod isn't configured on this host" }, "ana-r");
     expect(refused).toMatchObject({
-      first: "vclubroom-prod refused: it doesn't manage this project.",
+      first: "vclubroom-prod-1 refused: its `halite-host` doesn't manage this project.",
       rest: "Check `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(resultPanel({ ...busy, state: "rejected", message: "job 11 was already used for project blog" }, "ana-r")?.first).toBe("vclubroom-prod-1 refused: job 11 was already used for project blog.");
+  });
+
+  it("puts halite-host's setup refusals in pattern 6's words, and leaves the rest in the host's (J-6)", () => {
+    const job = { server: "vclubroom-prod-1", project: "vclubroom-prod" };
+    const busy = { ...base, state: "busy" as const, live_after: null };
+    expect(refusal({ ...job, message: "vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration" })).toEqual([
+      "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1.",
+      "Set `release_candidates` for it in `halite-host`'s config file on vclubroom-prod-1.",
+    ]);
+    // The host's own error goes to the output, not the panel.
+    expect(refusal({ ...job, message: "cannot start the script: Permission denied (os error 13)" })).toEqual([
+      "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script.",
+      "Check its path and permissions in `halite-host`'s config file on vclubroom-prod-1.",
+    ]);
+    expect(refusal({ ...job, message: "the host can't record this job, so it won't run it: No space left on device (os error 28)" })).toEqual([
+      "vclubroom-prod-1 couldn't record the job, so it didn't run it.",
+      "Check the disk and `halite-host`'s state folder on vclubroom-prod-1.",
+    ]);
+    expect(refusal({ ...job, message: "project vclubroom-prod isn't configured on this host" })[0]).toBe("vclubroom-prod-1 refused: its `halite-host` doesn't manage this project.");
+    // A fault, a lock error and a script's own exit-2 reason stay in the host's words.
+    for (const message of ["job 11 was already used for project blog", "cannot use the lock file /var/lib/halite-host/locks/vclubroom-prod.lock: Permission denied (os error 13)", "✖ failed: tag not found"]) {
+      expect(refusal({ ...job, message })[0]).toBe(`vclubroom-prod-1 refused: ${message.replace(/[.]?$/, ".")}`);
+    }
+    // In the starter's panel, all of them as job 53: the lead "<title> didn't start." (in label
+    // weight), then the refusal sentence and its check line.
+    const started = (message: string, version = "v1.5.0") => resultPanel({ ...busy, by: "lee-m", version, state: "rejected", message }, "lee-m");
+    expect(started("vclubroom-prod doesn't accept candidate versions such as v1.6.0-rc.1: release_candidates isn't set for it in the host's configuration", "v1.6.0-rc.1")).toEqual({
+      tone: "calm",
+      glyph: "not-started",
+      first: "Deploy v1.6.0-rc.1 didn't start.",
+      rest: "vclubroom-prod-1 refused: vclubroom-prod doesn't take release candidates such as v1.6.0-rc.1. Set `release_candidates` for it in `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(started("cannot start the script: No such file or directory (os error 2)")).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 couldn't start vclubroom-prod's deploy script. Check its path and permissions in `halite-host`'s config file on vclubroom-prod-1.",
+    });
+    expect(started("the host can't record this job, so it won't run it: No space left on device (os error 28)")).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 couldn't record the job, so it didn't run it. Check the disk and `halite-host`'s state folder on vclubroom-prod-1.",
+    });
+    expect(started("project vclubroom-prod isn't configured on this host")).toMatchObject({
+      first: "Deploy v1.5.0 didn't start.",
+      rest: "vclubroom-prod-1 refused: its `halite-host` doesn't manage this project. Check `halite-host`'s config file on vclubroom-prod-1.",
     });
     expect(resultPanel({ ...busy, kind: "rollback", version: "v1.4.1" }, "lee-m")?.first).toBe("Roll back to v1.4.1 didn't start.");
   });
 
   it("explains lost and broken jobs, and leaves abandoned ones to the page", () => {
-    expect(resultPanel({ ...base, state: "lost" }, "dee")).toMatchObject({ tone: "warning", first: "The server disconnected during the job." });
-    expect(resultPanel({ ...base, state: "broken", message: "the host restarted" }, "dee")?.first).toBe("The job stopped and can't finish: the host restarted.");
-    expect(resultPanel({ ...base, state: "broken", abandoned_by: "dee", abandoned_at: 5 }, "dee")?.abandoned).toEqual({ by: "dee", at: 5 });
-    expect(resultPanel({ ...base, state: "running" }, "dee")).toBeNull();
+    expect(resultPanel({ ...base, state: "lost" }, "ana-r")).toMatchObject({ tone: "warning", first: "The server disconnected during the job." });
+    expect(resultPanel({ ...base, state: "broken", message: "the host restarted" }, "ana-r")?.first).toBe("The job stopped and can't finish: the host restarted.");
+    expect(resultPanel({ ...base, state: "broken", abandoned_by: "ana-r", abandoned_at: 5 }, "ana-r")?.abandoned).toEqual({ by: "ana-r", at: 5 });
+    expect(resultPanel({ ...base, state: "running" }, "ana-r")).toBeNull();
   });
 
   it("writes the details line, with what's live when nothing ran (J-4)", () => {

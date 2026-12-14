@@ -1,7 +1,8 @@
-import { AccountSkeleton, AccountSlot } from "@halite/chrome";
+import { AccountSlot } from "@halite/chrome";
 import { connection } from "next/server";
 import { Suspense, type ReactNode } from "react";
 import { DeployAdminNav, DeployFrame } from "@/components/frame";
+import { signOut } from "@/lib/actions";
 import { me } from "@/lib/api";
 
 /**
@@ -19,34 +20,24 @@ export default function SignedInLayout({ children }: { children: ReactNode }) {
 
 async function PerRequest({ children }: { children: ReactNode }) {
   await connection();
+  // Who's viewing first (one call on this machine, shared with the page through the request's
+  // cache), so the frame arrives whole: the loading shells below show the full rail, Admin
+  // included (R-3). `/me` has 2 s (lib/api); past that, or if it fails, the slot shows that the
+  // account didn't load (S-1) and the Admin section stays out until the role is known.
+  const who = await me();
+  const known = "data" in who ? who.data : null;
   return (
     <DeployFrame
       account={
-        <Suspense fallback={<AccountSkeleton />}>
-          <Account />
-        </Suspense>
+        known ? (
+          <AccountSlot name={known.login} role={`Your role: ${known.role}`} accountHref="/account" onSignOut={signOut} />
+        ) : (
+          <AccountSlot state="failed" accountHref="/account" onSignOut={signOut} />
+        )
       }
-      admin={
-        <Suspense fallback={null}>
-          <Admin />
-        </Suspense>
-      }
+      admin={known?.role === "admin" ? <DeployAdminNav /> : null}
     >
       {children}
     </DeployFrame>
   );
-}
-
-async function Account() {
-  const who = await me();
-  if ("problem" in who) return null;
-  // Sign out still opens Your account: the Rust app signs out only on a form POST with the
-  // session's CSRF token, which this app never sees, and the API has no way to end a session yet.
-  return <AccountSlot name={who.data.login} role={`Your role: ${who.data.role}`} accountHref="/account" signOutHref="/account" />;
-}
-
-async function Admin() {
-  const who = await me();
-  if ("problem" in who || who.data.role !== "admin") return null;
-  return <DeployAdminNav />;
 }
