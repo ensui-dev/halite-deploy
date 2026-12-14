@@ -1,6 +1,8 @@
 //! Streamed pages: the frame first, slow holes after (PPR-style); lazy holes during
 //! in-page navigation; fragments only for signed-in users.
 
+mod common;
+
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -63,8 +65,7 @@ async fn signed_in() -> (axum::Router, String, tempfile::TempDir) {
     let pool = db::open(&dir.path().join("data"), &halite_db::testing::database_url().await).await.unwrap();
     let link = accounts::add(&pool, "lee-m", Role::Admin).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
-    let base =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let base = common::settled_step();
     let code = |s: u64| format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), s));
     accounts::complete_setup(&pool, &link, "a long enough passphrase".into(), &secret, &code(base - 1))
         .await
