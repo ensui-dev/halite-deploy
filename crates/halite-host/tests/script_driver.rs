@@ -150,17 +150,32 @@ async fn scripts_get_only_their_configured_environment() {
 async fn a_script_past_its_limit_is_stopped_with_everything_it_started() {
     let dir = tempfile::tempdir().unwrap();
     let body = "#!/bin/sh\n[ \"$1\" = status ] && exit 1\nsleep 60 &\necho $! > \"$HOME/child\"\necho started\nwait\n";
-    let p = project(dir.path(), body, "timeout = \"1s\"");
+    // 3 s, not 1 s: on a loaded machine the script could be stopped before it had written the
+    // child's PID, and then there was nothing to check.
+    let p = project(dir.path(), body, "timeout = \"3s\"");
     let (tx, _rx) = mpsc::channel(64);
     let started = std::time::Instant::now();
     let f = script::run_job(1, p, deploy("v1.0.0"), tx).await;
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
     assert_eq!(f.outcome, Outcome::Broken);
-    assert!(f.message.unwrap().as_str().contains("timed out after 1 s"));
+    assert!(f.message.unwrap().as_str().contains("timed out after 3 s"));
     let child = std::fs::read_to_string(dir.path().join("child")).unwrap().trim().to_owned();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let alive = std::fs::read_to_string(format!("/proc/{child}/stat")).is_ok_and(|s| !s.contains(") Z "));
-    assert!(!alive, "the background child {child} was stopped too");
+    assert!(!alive(&child), "the background child {child} was stopped too");
+}
+
+/// Whether a process is still running (a zombie doesn't count). Linux reads /proc; elsewhere
+/// (macOS has no /proc) `ps` gives its state, where a leading `Z` is a zombie, the same rule.
+fn alive(pid: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    } else {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
+    }
 }
 
 #[tokio::test]
