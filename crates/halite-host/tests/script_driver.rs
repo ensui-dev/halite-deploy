@@ -165,16 +165,16 @@ async fn a_script_past_its_limit_is_stopped_with_everything_it_started() {
 }
 
 /// Whether a process is still running (a zombie doesn't count). Linux reads /proc; elsewhere
-/// (macOS has no /proc) `kill -0` asks, where the orphan is reaped by launchd once stopped.
+/// (macOS has no /proc) `ps` gives its state, where a leading `Z` is a zombie, the same rule.
 fn alive(pid: &str) -> bool {
     if cfg!(target_os = "linux") {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
     } else {
-        std::process::Command::new("kill")
-            .args(["-0", pid])
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
             .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .output()
+            .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
     }
 }
 
