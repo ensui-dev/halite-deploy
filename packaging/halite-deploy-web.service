@@ -25,6 +25,8 @@ WorkingDirectory=/usr/local/lib/halite-deploy-web/app
 Restart=always
 RestartSec=5
 TimeoutStopSec=15s
+# Node.js exits with 143 (128 + SIGTERM) when systemd stops it; that's a clean stop, not a failure.
+SuccessExitStatus=143
 UMask=0077
 # Next.js's runtime cache: app/.next/cache links here (the installer makes the link).
 CacheDirectory=halite-deploy-web
