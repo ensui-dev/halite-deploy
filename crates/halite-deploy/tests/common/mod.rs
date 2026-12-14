@@ -199,3 +199,17 @@ pub async fn eventually(mut check: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// The current TOTP step, never in the last few seconds of a step. The sign-in helpers set up
+/// with the previous step's code; the server accepts one step either side of its own clock, so
+/// a step change between computing the code and checking it would refuse that code. Waits out
+/// the end of the step if needed (as `settled_now` in signin.rs does).
+pub fn settled_step() -> u64 {
+    loop {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        if now % halite_auth::totp::STEP < halite_auth::totp::STEP - 5 {
+            return now / halite_auth::totp::STEP;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}

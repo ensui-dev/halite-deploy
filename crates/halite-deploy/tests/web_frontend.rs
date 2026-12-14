@@ -1,6 +1,8 @@
 //! The API called by the web frontend (D57): the frontend secret plus the person's session
 //! cookie, never the cookie alone; signed actions refused that way.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use halite_auth::totp;
@@ -35,8 +37,7 @@ async fn site(secret: Option<&str>) -> Site {
 async fn user(site: &Site, login: &str, role: Role) -> (String, String, String) {
     let link = accounts::add(&site.pool, login, role).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
-    let base =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let base = common::settled_step();
     let code = |s: u64| format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), s));
     accounts::complete_setup(&site.pool, &link, "a long enough passphrase".into(), &secret, &code(base - 1))
         .await

@@ -1,6 +1,8 @@
 //! The servers page: listing, admin actions (add with enrolment command, new command,
 //! revoke, with a fresh second factor), role and CSRF checks, audit, and live updates over server-sent events.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,8 +54,7 @@ async fn user(site: &Site, login: &str, role: Role) -> (String, String) {
 async fn user_with_secret(site: &Site, login: &str, role: Role) -> (String, String, String) {
     let link = accounts::add(&site.pool, login, role).await.unwrap();
     let secret = totp::base32_encode(&totp::new_secret());
-    let base =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / totp::STEP;
+    let base = common::settled_step();
     let code = |s: u64| format!("{:06}", totp::code_at(&totp::base32_decode(&secret).unwrap(), s));
     accounts::complete_setup(&site.pool, &link, "a long enough passphrase".into(), &secret, &code(base - 1))
         .await
